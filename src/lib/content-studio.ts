@@ -1,0 +1,628 @@
+import { greeting } from "./blog-identity";
+import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
+
+export interface RecentTitleIntroSnapshot {
+  title: string;
+  intro: string;
+  titleArchetype: string | null;
+  introArchetype: string | null;
+}
+
+export interface StudioTitleCandidate {
+  id: string;
+  text: string;
+  archetype: string;
+  score: number;
+  reasons: string[];
+  rejected: boolean;
+  rejectionReasons: string[];
+  similarity: number;
+}
+
+export interface StudioIntroCandidate {
+  id: string;
+  hook: string;
+  lead: string;
+  archetype: string;
+  assembled: string;
+  score: number;
+  reasons: string[];
+  rejected: boolean;
+  rejectionReasons: string[];
+  similarity: number;
+}
+
+export interface RawStudioTitleCandidate {
+  id: string;
+  text: string;
+  archetype: string;
+}
+
+export interface RawStudioIntroCandidate {
+  id: string;
+  hook: string;
+  lead: string;
+  archetype: string;
+}
+
+export interface RawContentStudioCandidates {
+  titles: RawStudioTitleCandidate[];
+  intros: RawStudioIntroCandidate[];
+}
+
+export interface ContentStudioContext {
+  primaryQuery: string;
+  entity: string | { canonicalName: string; aliases?: readonly string[] };
+  intent: string;
+  angle: string;
+  assignedTitleArchetype: string;
+  assignedIntroArchetype: string;
+  experienceProfile?: {
+    id?: string;
+    outcomeTone?: string;
+    signals?: readonly string[];
+    detailAxes?: readonly string[];
+    introDirection?: string;
+    avoidPhrases?: readonly string[];
+  };
+  experienceArchetype?: string;
+  experienceId?: string;
+  experienceOutcome?: string;
+  experienceOutcomeTone?: string;
+  experienceDetailAxes?: readonly string[];
+  recentSnapshots: readonly RecentTitleIntroSnapshot[];
+}
+
+export interface ContentStudioSelection {
+  schemaVersion: 1;
+  model: string;
+  fallback: boolean;
+  fallbackReason: string | null;
+  titles: StudioTitleCandidate[];
+  intros: StudioIntroCandidate[];
+  selectedTitleId: string;
+  selectedTitle: string;
+  selectedTitleArchetype: string;
+  selectedIntroId: string;
+  selectedIntro: string;
+  selectedIntroArchetype: string;
+}
+
+export type GenerationChoices = ContentStudioSelection;
+
+export interface SelectedStudioPair {
+  title: StudioTitleCandidate;
+  intro: StudioIntroCandidate;
+  score: number;
+}
+
+const MAX_XML_BYTES = 30 * 1024;
+const OVERCLAIM = /(?:무조건|완치|기적|보장|부작용\s*없|누구나|확실한?\s*효과|최고의?|필수템|인생템|대박)/i;
+const CLICKBAIT = /(?:충격|소름|절대\s*(?:보지|먹지|하지)|모르면\s*손해|지금\s*당장|비밀|경악)/i;
+const MARKUP = /(?:^|\n)\s{0,3}(?:#{1,6}\s|```|~~~|:::)|!\[[^\]]*\]\(|\[[^\]]+\]\([^)]*\)|<\/?[a-z][^>]*>|\*\*|__/i;
+
+// intro(lead)에 인사말이 다시 들어오는 것을 막는다. 인사말은 assembleCanonicalIntro가
+// 붙이므로 모델이 또 쓰면 중복된다. 인사말 문구가 환경변수라 정규식도 런타임에 만든다.
+function introForbidden(): RegExp {
+  const lines = greeting().split("\n").map((line) => line.trim()).filter(Boolean);
+  const alternatives = lines.map((line) => line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`${alternatives.join("|")}|(?:^|\\n)\\s*##(?:\\s|$)|\`\`\`|~~~|!\\[[^\\]]*\\]\\(`);
+}
+
+function decodeXml(value: string): string {
+  if (/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-f]+;)/i.test(value)) throw new Error("지원하지 않는 XML entity입니다.");
+  return value
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&(amp|lt|gt|quot|apos);/g, (_, entity: string) => ({
+    amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'",
+  })[entity] ?? _);
+}
+
+function parseAttributes(source: string, allowed: readonly string[]): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  let cursor = 0;
+  const pattern = /\s+([A-Za-z][\w-]*)\s*=\s*("[^"]*"|'[^']*')/gy;
+  while (cursor < source.length) {
+    pattern.lastIndex = cursor;
+    const match = pattern.exec(source);
+    if (!match) throw new Error("잘못된 XML attribute입니다.");
+    const name = match[1];
+    if (!allowed.includes(name) || attributes[name] != null) throw new Error(`허용되지 않거나 중복된 attribute: ${name}`);
+    attributes[name] = decodeXml(match[2].slice(1, -1));
+    cursor = pattern.lastIndex;
+  }
+  return attributes;
+}
+
+function assertCandidateText(value: string, label: string): void {
+  if (!value || MARKUP.test(value)) throw new Error(`${label}에 markdown/html을 사용할 수 없습니다.`);
+  if ((label === "title" || label === "hook") && /\r|\n/.test(value)) throw new Error(`${label}은 한 줄이어야 합니다.`);
+}
+
+function normalizedDuplicateKey(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase("ko-KR").replace(/[\s\p{P}\p{S}]+/gu, "");
+}
+
+// 모델이 lead를 개행 없는 한 문단으로 내보내는 경우가 잦다. 줄 수가 부족하면 문장 단위로
+// 나눠 4~7줄 계약을 충족시킨다(이미 개행된 lead는 문장당 한 줄이라 그대로 유지된다).
+function normalizeLeadLines(lead: string): string {
+  const existing = lead.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (existing.length >= 4) return existing.join("\n");
+  const sentences = existing
+    .flatMap((line) => line.split(/(?<=[.!?。])\s+/))
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+  return (sentences.length >= existing.length ? sentences : existing).join("\n");
+}
+
+function parseIntroBody(body: string): { hook: string; lead: string } {
+  const match = body.match(/^\s*<hook>([\s\S]*?)<\/hook>\s*<lead>([\s\S]*?)<\/lead>\s*$/);
+  if (!match) throw new Error("intro는 hook과 lead를 이 순서로 한 번씩 포함해야 합니다.");
+  const hook = decodeXml(match[1].trim());
+  const lead = normalizeLeadLines(decodeXml(match[2].trim()));
+  assertCandidateText(hook, "hook");
+  assertCandidateText(lead, "lead");
+  if (introForbidden().test(`${hook}\n${lead}`)) throw new Error("intro candidate에 인사말, H2, fence 또는 이미지를 넣을 수 없습니다.");
+  return { hook, lead };
+}
+
+export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
+  if (new TextEncoder().encode(raw).byteLength > MAX_XML_BYTES) throw new Error("candidates XML은 30KB 이하여야 합니다.");
+  if (/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?|<!DOCTYPE/i.test(raw)) {
+    throw new Error("주석, CDATA, 선언 및 DOCTYPE은 허용되지 않습니다.");
+  }
+  let trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:xml)?\s*\n([\s\S]*?)\n```$/i);
+  if (fenced) trimmed = fenced[1].trim();
+  const root = trimmed.match(/^<candidates\s+version=(['"])1\1>([\s\S]*)<\/candidates>$/);
+  if (!root) throw new Error('root는 version="1"인 candidates여야 합니다.');
+  const content = root[2];
+  const titles: RawStudioTitleCandidate[] = [];
+  const intros: RawStudioIntroCandidate[] = [];
+  const ids = new Set<string>();
+  const titleTexts = new Set<string>();
+  const introTexts = new Set<string>();
+  const node = /\s*<([A-Za-z][\w-]*)([^>]*)>([\s\S]*?)<\/\1>/gy;
+  let cursor = 0;
+  while (cursor < content.length) {
+    node.lastIndex = cursor;
+    const match = node.exec(content);
+    if (!match) {
+      if (content.slice(cursor).trim()) throw new Error("root 내부의 외부 text 또는 잘못된 tag는 허용되지 않습니다.");
+      break;
+    }
+    const [whole, tag, attributeSource, body] = match;
+    if (match.index !== cursor || !["title", "intro"].includes(tag)) throw new Error(`허용되지 않는 tag 또는 외부 text: ${tag}`);
+    const attrs = parseAttributes(attributeSource, ["id", "archetype"]);
+    if (!attrs.id || !attrs.archetype) throw new Error(`${tag}에는 id와 archetype이 필요합니다.`);
+    if (ids.has(attrs.id)) throw new Error(`중복 candidate id: ${attrs.id}`);
+    ids.add(attrs.id);
+    if (tag === "title") {
+      if (!TITLE_ARCHETYPES.includes(attrs.archetype as typeof TITLE_ARCHETYPES[number])) throw new Error(`지원하지 않는 title archetype: ${attrs.archetype}`);
+      const text = decodeXml(body.trim());
+      assertCandidateText(text, "title");
+      const key = normalizedDuplicateKey(text);
+      if (titleTexts.has(key)) throw new Error("정규화 후 중복된 title입니다.");
+      titleTexts.add(key);
+      titles.push({ id: attrs.id, text, archetype: attrs.archetype });
+    } else {
+      if (!INTRO_ARCHETYPES.includes(attrs.archetype as typeof INTRO_ARCHETYPES[number])) throw new Error(`지원하지 않는 intro archetype: ${attrs.archetype}`);
+      const { hook, lead } = parseIntroBody(body);
+      const key = normalizedDuplicateKey(`${hook}\n${lead}`);
+      if (introTexts.has(key)) throw new Error("정규화 후 중복된 intro입니다.");
+      introTexts.add(key);
+      intros.push({ id: attrs.id, hook, lead, archetype: attrs.archetype });
+    }
+    cursor += whole.length;
+  }
+  if (titles.length < 8 || titles.length > 12) throw new Error("title candidate는 8~12개여야 합니다.");
+  if (intros.length < 3 || intros.length > 5) throw new Error("intro candidate는 3~5개여야 합니다.");
+  return { titles, intros };
+}
+
+export function assembleCanonicalIntro(hook: string, lead: string): string {
+  return `${hook}\n\n${greeting()}\n\n${lead}`;
+}
+
+/** Returns null when the body has no H2 outside fences or contains an unclosed fence. */
+export function extractBodyIntro(bodyMd: string): string | null {
+  const lines = bodyMd.replace(/\r\n?/g, "\n").split("\n");
+  const firstH2 = findFirstH2OutsideFences(lines);
+  if (firstH2 == null || firstH2 < 0) return null;
+  return lines.slice(0, firstH2).join("\n").trim();
+}
+
+function findFirstH2OutsideFences(lines: readonly string[]): number | null {
+  let fence: { marker: "`" | "~" | ":"; length: number } | null = null;
+  let firstH2 = -1;
+  for (let index = 0; index < lines.length; index++) {
+    const trimmed = lines[index].trim();
+    if (fence?.marker === ":") {
+      if (trimmed === ":::") fence = null;
+      continue;
+    }
+    if (fence && (fence.marker === "`" || fence.marker === "~")) {
+      const closing = trimmed.match(/^(`+|~+)\s*$/)?.[1];
+      if (closing?.[0] === fence.marker && closing.length >= fence.length) fence = null;
+      continue;
+    }
+    const callout = trimmed.match(/^:::(quote|tip|warn|info)$/);
+    if (callout) {
+      fence = { marker: ":", length: 3 };
+      continue;
+    }
+    const code = trimmed.match(/^(`{3,}|~{3,})/g)?.[0];
+    if (code) {
+      fence = { marker: code[0] as "`" | "~", length: code.length };
+      continue;
+    }
+    if (fence == null && firstH2 < 0 && /^##(?!#)(?:\s+|$)/.test(lines[index])) firstH2 = index;
+  }
+  return fence == null ? firstH2 : null;
+}
+
+export function stripCanonicalGreeting(intro: string): string {
+  const normalized = intro.replace(/\r\n?/g, "\n");
+  const canonical = greeting();
+  const index = normalized.indexOf(canonical);
+  if (index < 0) return normalized.trim();
+  const before = normalized.slice(0, index).trimEnd();
+  const after = normalized.slice(index + canonical.length).trimStart();
+  return `${before}${before && after ? "\n\n" : ""}${after}`.trim();
+}
+
+function normalizedText(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase("ko-KR").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function tokens(value: string): string[] {
+  return normalizedText(value).split(/\s+/).filter(Boolean);
+}
+
+function trigrams(value: string): Set<string> {
+  const compact = normalizedDuplicateKey(value);
+  if (compact.length <= 3) return new Set(compact ? [compact] : []);
+  const result = new Set<string>();
+  for (let index = 0; index <= compact.length - 3; index++) result.add(compact.slice(index, index + 3));
+  return result;
+}
+
+function jaccard(left: Set<string>, right: Set<string>): number {
+  if (!left.size && !right.size) return 1;
+  let intersection = 0;
+  for (const item of left) if (right.has(item)) intersection++;
+  return intersection / (left.size + right.size - intersection);
+}
+
+export function textSimilarity(left: string, right: string): number {
+  const tokenScore = jaccard(new Set(tokens(left)), new Set(tokens(right)));
+  const trigramScore = jaccard(trigrams(left), trigrams(right));
+  return Number((tokenScore * 0.45 + trigramScore * 0.55).toFixed(4));
+}
+
+export function formulaSignature(value: string): string {
+  const text = normalizedText(value);
+  const markers = [
+    /\d+(?:일|주|개월|년)/.test(text) ? "PERIOD" : "",
+    /\d+가지|\d+단계/.test(text) ? "COUNT" : "",
+    /후기|써보니|먹어보니/.test(text) ? "REVIEW" : "",
+    /효능|효과/.test(text) ? "BENEFIT" : "",
+    /부작용|주의|위험/.test(text) ? "CAUTION" : "",
+    /원인|이유/.test(text) ? "CAUSE" : "",
+    /방법|하는 법|사용법|보관법/.test(text) ? "METHOD" : "",
+    /비교|차이|보다/.test(text) ? "COMPARE" : "",
+    /왜|어떻게|할까|될까|\?/.test(value) ? "QUESTION" : "",
+    /처음|초보/.test(text) ? "BEGINNER" : "",
+    /가격|비용|가성비/.test(text) ? "COST" : "",
+  ].filter(Boolean);
+  return markers.length ? markers.join("|") : "PLAIN";
+}
+
+function entityNames(context: ContentStudioContext): string[] {
+  return typeof context.entity === "string"
+    ? [context.entity]
+    : [context.entity.canonicalName, ...(context.entity.aliases ?? [])];
+}
+
+function containsEntity(value: string, context: ContentStudioContext): boolean {
+  const valueCompact = normalizedDuplicateKey(value);
+  const valueTokens = tokens(value);
+  return entityNames(context).some((name) => {
+    const entityCompact = normalizedDuplicateKey(name);
+    if (!entityCompact) return false;
+    if (valueCompact.includes(entityCompact)) return true;
+    const entityTokens = tokens(name);
+    if (entityTokens.length > 1) {
+      const matched = entityTokens.filter((token) => valueTokens.includes(token)).length;
+      if (matched / entityTokens.length >= 0.6) return true;
+    }
+    return valueTokens.some((token) => token.length >= 4 && entityCompact.startsWith(normalizedDuplicateKey(token)));
+  });
+}
+
+function containsAny(value: string, candidates: readonly string[]): boolean {
+  const normalized = normalizedText(value).replace(/\s/g, "");
+  return candidates.some((candidate) => normalized.includes(normalizedText(candidate).replace(/\s/g, "")));
+}
+
+function keywordCoverage(value: string, query: string): number {
+  const valueTokens = new Set(tokens(value));
+  const queryTokens = tokens(query);
+  if (!queryTokens.length) return 0;
+  if (queryTokens.length === 1 && queryTokens[0].length > 12) {
+    const longQuery = queryTokens[0];
+    if ([...valueTokens].some((token) => token.length >= 8 && (longQuery.startsWith(token) || token.startsWith(longQuery)))) {
+      return 1;
+    }
+  }
+  return queryTokens.filter((token) => valueTokens.has(token) || normalizedText(value).includes(token)).length / queryTokens.length;
+}
+
+function maxSimilarity(value: string, recent: readonly string[]): number {
+  return recent.reduce((maximum, item) => Math.max(maximum, textSimilarity(value, item)), 0);
+}
+
+function addReason(reasons: string[], condition: boolean, score: number, label: string): number {
+  if (!condition) return 0;
+  reasons.push(`${label} +${score}`);
+  return score;
+}
+
+const INTENT_TERMS: Record<string, string[]> = {
+  benefit: ["효능", "효과", "도움", "좋은"],
+  side_effect: ["부작용", "주의", "위험", "피해야"],
+  cause: ["원인", "이유", "증상"],
+  how_to: ["방법", "사용법", "먹는 법", "관리", "해결"],
+  storage: ["보관", "냉장", "냉동"],
+  review: ["후기", "리뷰", "써보니", "먹어보니", "사용"],
+  comparison: ["비교", "차이", "선택"],
+  seasonal: ["봄", "여름", "가을", "겨울", "장마", "제철"],
+  psychology: ["심리", "마음", "관계", "감정"],
+  general: [],
+};
+
+export function scoreTitleCandidates(
+  candidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
+  context: ContentStudioContext
+): StudioTitleCandidate[] {
+  const queryTokens = tokens(context.primaryQuery);
+  return candidates.map((candidate) => {
+    const reasons: string[] = [];
+    const rejectionReasons: string[] = [];
+    const length = [...candidate.text.trim()].length;
+    const entityPresent = containsEntity(candidate.text, context);
+    const coverage = keywordCoverage(candidate.text, context.primaryQuery);
+    const similarity = maxSimilarity(candidate.text, context.recentSnapshots.map((item) => item.title));
+    let score = 28;
+    score += addReason(reasons, entityPresent, 20, "entity");
+    if (coverage > 0) {
+      const keywordScore = Math.round(coverage * 14);
+      score += keywordScore;
+      reasons.push(`keyword token ${keywordScore >= 0 ? "+" : ""}${keywordScore}`);
+    }
+    score += addReason(reasons, candidate.archetype === context.assignedTitleArchetype, 10, "assigned archetype");
+    score += addReason(reasons, containsAny(candidate.text, INTENT_TERMS[context.intent] ?? [context.intent]), 5, "intent");
+    score += addReason(reasons, containsAny(candidate.text, tokens(context.angle)), 5, "angle");
+    score += addReason(reasons, length >= 18 && length <= 30, 6, "preferred length");
+    if (similarity >= 0.72) { score -= 26; reasons.push("recent similarity -26"); }
+    else if (similarity >= 0.5) { score -= 14; reasons.push("recent similarity -14"); }
+    const signature = formulaSignature(candidate.text);
+    const formulaRepeated = context.recentSnapshots.some((item) => formulaSignature(item.title) === signature);
+    if (formulaRepeated) { score -= 12; reasons.push("recent formula -12"); }
+    if (/왜\s*좋을까.*찾는\s*이유|\d+대\s*\d+대.*찾는\s*이유/.test(candidate.text)) {
+      score -= 14;
+      reasons.push("generic formula -14");
+    }
+    if (length < 14 || length > 38) rejectionReasons.push("title length must be 14~38 characters");
+    if (!entityPresent) rejectionReasons.push("entity is required");
+    if (OVERCLAIM.test(candidate.text)) rejectionReasons.push("overclaim");
+    if (CLICKBAIT.test(candidate.text)) rejectionReasons.push("clickbait");
+    if (MARKUP.test(candidate.text)) rejectionReasons.push("markdown/html");
+    if (!queryTokens.length) reasons.push("empty primary query");
+    return {
+      id: candidate.id, text: candidate.text, archetype: candidate.archetype,
+      score: Math.max(0, Math.min(100, score)), reasons, rejected: rejectionReasons.length > 0,
+      rejectionReasons, similarity,
+    };
+  });
+}
+
+function experienceSignals(context: ContentStudioContext): string[] {
+  return [
+    ...(context.experienceProfile?.signals ?? []),
+    ...(context.experienceProfile?.detailAxes ?? []),
+    ...(context.experienceDetailAxes ?? []),
+    context.experienceProfile?.id,
+    context.experienceArchetype,
+    context.experienceId,
+    context.experienceProfile?.outcomeTone,
+    context.experienceOutcome,
+    context.experienceOutcomeTone,
+  ].filter((value): value is string => Boolean(value));
+}
+
+export function scoreIntroCandidates(
+  candidates: readonly RawStudioIntroCandidate[] | readonly StudioIntroCandidate[],
+  context: ContentStudioContext
+): StudioIntroCandidate[] {
+  const previewCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    const preview = normalizedText(candidate.hook).split(/\s+/).slice(0, 3).join(" ");
+    previewCounts.set(preview, (previewCounts.get(preview) ?? 0) + 1);
+  }
+  return candidates.map((candidate) => {
+    const reasons: string[] = [];
+    const rejectionReasons: string[] = [];
+    const assembled = assembleCanonicalIntro(candidate.hook, candidate.lead);
+    const entityPresent = containsEntity(candidate.hook, context);
+    const coverage = keywordCoverage(candidate.hook, context.primaryQuery);
+    const leadLines = candidate.lead.split("\n").filter((line) => line.trim()).length;
+    const signalCount = experienceSignals(context).filter((signal) => containsAny(`${candidate.hook}\n${candidate.lead}`, [signal])).length;
+    const similarity = maxSimilarity(
+      stripCanonicalGreeting(assembled),
+      context.recentSnapshots.map((item) => stripCanonicalGreeting(item.intro))
+    );
+    const preview = normalizedText(candidate.hook).split(/\s+/).slice(0, 3).join(" ");
+    let score = 27;
+    score += addReason(reasons, entityPresent, 16, "hook entity");
+    if (coverage > 0) {
+      const keywordScore = Math.round(coverage * 12);
+      score += keywordScore;
+      reasons.push(`hook keyword +${keywordScore}`);
+    }
+    score += addReason(reasons, candidate.archetype === context.assignedIntroArchetype, 10, "assigned archetype");
+    score += addReason(reasons, leadLines >= 4 && leadLines <= 7, 10, "lead lines");
+    if (signalCount) {
+      const signalScore = Math.min(10, signalCount * 3);
+      score += signalScore;
+      reasons.push(`experience detail +${signalScore}`);
+    }
+    if ((previewCounts.get(preview) ?? 0) === 1) { score += 4; reasons.push("scroll preview variation +4"); }
+    else { score -= 7; reasons.push("repeated scroll preview -7"); }
+    if (similarity >= 0.72) { score -= 25; reasons.push("recent similarity -25"); }
+    else if (similarity >= 0.5) { score -= 13; reasons.push("recent similarity -13"); }
+    if (!entityPresent || coverage === 0) rejectionReasons.push("hook must contain the entity or keyword tokens");
+    if (leadLines < 4 || leadLines > 7) rejectionReasons.push("lead must have 4~7 nonempty lines");
+    if (introForbidden().test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("intro contains greeting, H2, fence, or image syntax");
+    if (OVERCLAIM.test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("overclaim");
+    if (CLICKBAIT.test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("clickbait");
+    const avoided = context.experienceProfile?.avoidPhrases?.filter((phrase) => phrase && `${candidate.hook}\n${candidate.lead}`.includes(phrase)) ?? [];
+    if (avoided.length > 0) rejectionReasons.push(`avoided experience phrase: ${avoided.join(", ")}`);
+    return {
+      id: candidate.id, hook: candidate.hook, lead: candidate.lead, archetype: candidate.archetype,
+      assembled, score: Math.max(0, Math.min(100, score)), reasons,
+      rejected: rejectionReasons.length > 0, rejectionReasons, similarity,
+    };
+  });
+}
+
+function pairCoherence(title: StudioTitleCandidate, intro: StudioIntroCandidate, context: ContentStudioContext): number {
+  const lexical = textSimilarity(title.text, `${intro.hook} ${intro.lead}`) * 6;
+  const assigned = title.archetype === context.assignedTitleArchetype && intro.archetype === context.assignedIntroArchetype ? 4 : 0;
+  return Math.min(10, lexical + assigned);
+}
+
+export function selectContentStudio(
+  titleCandidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
+  introCandidates: readonly RawStudioIntroCandidate[] | readonly StudioIntroCandidate[],
+  context: ContentStudioContext
+): SelectedStudioPair | null {
+  const titles = scoreTitleCandidates(titleCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= 55);
+  const intros = scoreIntroCandidates(introCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= 55);
+  const pairs: SelectedStudioPair[] = [];
+  for (const title of titles) for (const intro of intros) {
+    pairs.push({ title, intro, score: title.score * 0.55 + intro.score * 0.35 + pairCoherence(title, intro, context) });
+  }
+  return pairs.sort((left, right) =>
+    right.score - left.score ||
+    (left.title.similarity + left.intro.similarity) - (right.title.similarity + right.intro.similarity) ||
+    left.title.id.localeCompare(right.title.id) || left.intro.id.localeCompare(right.intro.id)
+  )[0] ?? null;
+}
+
+function rawTitle(id: string, text: string, archetype: string): StudioTitleCandidate {
+  return { id, text, archetype, score: 0, reasons: [], rejected: false, rejectionReasons: [], similarity: 0 };
+}
+
+function rawIntro(id: string, hook: string, lead: string, archetype: string): StudioIntroCandidate {
+  return { id, hook, lead, archetype, assembled: assembleCanonicalIntro(hook, lead), score: 0, reasons: [], rejected: false, rejectionReasons: [], similarity: 0 };
+}
+
+export function buildFallbackStudioCandidates(context: ContentStudioContext): {
+  titles: StudioTitleCandidate[];
+  intros: StudioIntroCandidate[];
+} {
+  const compact = (value: string, max: number) => [...value.trim()].slice(0, max).join("");
+  const entity = compact(entityNames(context)[0], 12);
+  const query = compact(context.primaryQuery, 16);
+  const queryContainsEntity = normalizedDuplicateKey(query).includes(normalizedDuplicateKey(entity));
+  const base = compact(queryContainsEntity ? query : `${entity} ${query}`, 18) || entity;
+  const titleArchetype = TITLE_ARCHETYPES.includes(context.assignedTitleArchetype as typeof TITLE_ARCHETYPES[number])
+    ? context.assignedTitleArchetype : TITLE_ARCHETYPES[0];
+  const introArchetype = INTRO_ARCHETYPES.includes(context.assignedIntroArchetype as typeof INTRO_ARCHETYPES[number])
+    ? context.assignedIntroArchetype : INTRO_ARCHETYPES[0];
+  const fitTitle = (suffix: string) => {
+    const text = `${base}, ${suffix}`;
+    return [...text].slice(0, 30).join("").replace(/[\s,]+$/g, "");
+  };
+  const titleTexts = [
+    fitTitle("직접 확인한 선택 기준"),
+    fitTitle("경험에서 달랐던 점"),
+    fitTitle("시작 전에 확인할 기준"),
+    fitTitle("경험에서 놓치기 쉬운 부분"),
+    fitTitle("직접 겪은 과정과 결론"),
+    fitTitle("기대와 실제 차이"),
+    fitTitle("내 상황에 맞춘 판단 과정"),
+    fitTitle("선택 전 궁금했던 점과 답"),
+  ];
+  const profile = context.experienceProfile;
+  const detailOne = profile?.detailAxes?.[0] ?? "시작 조건";
+  const detailTwo = profile?.detailAxes?.[1] ?? "사용 과정";
+  // profile.introDirection은 모델용 지시문이라 본문에 노출되면 안 되므로 fallback lead에는 쓰지 않는다.
+  // signal은 조사와 자연스럽게 이어지도록 "이야기" 명사구로만 붙인다(단순 나열·잘못된 조사 방지).
+  const signal = profile?.signals?.[0] || "실제 과정";
+  const leadEnds = [
+    [`저는 ${detailOne}부터 직접 확인했습니다.`, `${detailTwo}에서 어떻게 달라지는지도 꼼꼼히 기록했어요.`, "생각보다 기대와 다른 부분도 있었습니다.", `${signal} 이야기를 중심으로 경험과 판단 기준을 정리해볼게요.`],
+    [`${detailOne}이 궁금해 제가 직접 기록했습니다.`, `${detailTwo}도 같은 조건에서 확인했어요.`, "좋았던 부분과 아쉬운 부분을 함께 남겼습니다.", `${signal} 이야기를 기준으로 제가 내린 판단을 이야기해볼게요.`],
+    ["저는 비슷한 정보가 많아 직접 비교했습니다.", `${detailOne}과 ${detailTwo}를 차례로 확인했어요.`, "과정에서 예상과 다른 부분도 발견했습니다.", `${signal} 이야기를 놓치지 않도록 경험 순서대로 정리해볼게요.`],
+  ];
+  const combined = normalizedDuplicateKey(query).includes(normalizedDuplicateKey(entity)) || normalizedDuplicateKey(entity).includes(normalizedDuplicateKey(query))
+    ? base
+    : `${query}와 ${entity}`;
+  const hooks = [
+    `${combined}, 직접 확인하게 된 계기가 있었어요.`,
+    `${combined}, 어떤 기준이 맞을지 고민했어요.`,
+    `${combined}, 기대와 실제 경험은 조금 달랐어요.`,
+  ];
+  return {
+    titles: titleTexts.map((text, index) => rawTitle(`fallback-title-${index + 1}`, text, titleArchetype)),
+    intros: hooks.map((hook, index) => rawIntro(`fallback-intro-${index + 1}`, hook, leadEnds[index].join("\n"), introArchetype)),
+  };
+}
+
+export function createContentStudioSelection(
+  candidates: RawContentStudioCandidates | { titles: readonly StudioTitleCandidate[]; intros: readonly StudioIntroCandidate[] } | null,
+  context: ContentStudioContext,
+  model: string,
+  fallbackReason: string | null = null
+): GenerationChoices {
+  let source = candidates;
+  let fallback = source == null || fallbackReason != null;
+  let reason = fallbackReason;
+  if (!source) source = buildFallbackStudioCandidates(context);
+  let titles = scoreTitleCandidates(source.titles, context);
+  let intros = scoreIntroCandidates(source.intros, context);
+  let selected = selectContentStudio(titles, intros, context);
+  if (!selected && !fallback) {
+    fallback = true;
+    reason = "candidate score threshold not met";
+    source = buildFallbackStudioCandidates(context);
+    titles = scoreTitleCandidates(source.titles, context);
+    intros = scoreIntroCandidates(source.intros, context);
+    selected = selectContentStudio(titles, intros, context);
+  }
+  if (!selected && fallback) {
+    const title = titles.filter((candidate) => !candidate.rejected)
+      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0];
+    const intro = intros.filter((candidate) => !candidate.rejected)
+      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0];
+    if (title && intro) selected = { title, intro, score: title.score * 0.55 + intro.score * 0.35 + pairCoherence(title, intro, context) };
+  }
+  if (!selected) throw new Error("fallback candidate도 title/intro 최소 점수를 충족하지 못했습니다.");
+  return {
+    schemaVersion: 1, model, fallback, fallbackReason: fallback ? (reason ?? "candidate generation unavailable") : null,
+    titles, intros,
+    selectedTitleId: selected.title.id, selectedTitle: selected.title.text, selectedTitleArchetype: selected.title.archetype,
+    selectedIntroId: selected.intro.id, selectedIntro: selected.intro.assembled, selectedIntroArchetype: selected.intro.archetype,
+  };
+}
+
+export function replaceBodyIntro(bodyMd: string, assembledIntro: string): string {
+  const normalized = bodyMd.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  const firstH2 = findFirstH2OutsideFences(lines);
+  if (firstH2 == null) throw new Error("본문의 fence가 닫히지 않았습니다.");
+  if (firstH2 < 0) throw new Error("본문에 fence 밖 H2가 없습니다.");
+  return `${assembledIntro.replace(/\r\n?/g, "\n")}\n\n${lines.slice(firstH2).join("\n")}`;
+}

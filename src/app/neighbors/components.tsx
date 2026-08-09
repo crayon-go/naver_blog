@@ -1,0 +1,376 @@
+"use client";
+
+import { useState } from "react";
+import { analyzeTemplateRisk, summarizeTemplateRisks } from "@/lib/neighbor-template-quality";
+
+// 이웃 자동화 페이지 공용 UI 조각들.
+
+export function Panel({
+  icon,
+  title,
+  description,
+  children,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-xl border bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="mb-5 flex items-start gap-3">
+        <div className="rounded-lg bg-zinc-100 p-2 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{icon}</div>
+        <div>
+          <h2 className="text-base font-bold">{title}</h2>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-500">{description}</p>
+        </div>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function Label({ children }: { children: React.ReactNode }) {
+  return <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">{children}</label>;
+}
+
+// 상단 `검색 키워드 관리`에서 고른 키워드를 각 패널에 보여주는 읽기 전용 표시.
+export function SelectedKeywordBadge({ keyword }: { keyword: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <span className="text-xs text-zinc-500">적용 검색 키워드 (상단에서 변경)</span>
+      <span className="rounded-full border border-zinc-900 bg-zinc-900 px-3 py-1 text-xs font-medium text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900">
+        {keyword || "(키워드 없음)"}
+      </span>
+    </div>
+  );
+}
+
+export function CheckboxField({
+  checked,
+  onChange,
+  accent,
+  title,
+  description,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  accent: string;
+  title: string;
+  description: string;
+}) {
+  return (
+    <label className="flex items-start gap-2 rounded-md border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className={`mt-0.5 h-3.5 w-3.5 ${accent}`}
+      />
+      <span>
+        <span className="block font-medium text-zinc-700 dark:text-zinc-200">{title}</span>
+        <span className="block text-[11px] leading-snug text-zinc-500">{description}</span>
+      </span>
+    </label>
+  );
+}
+
+// 문구 리스트 편집기 — 댓글 문구·신청 메시지 공용.
+export function TemplateListEditor({
+  templates,
+  onAdd,
+  onRemove,
+  placeholder,
+  countLabel,
+  multiline = false,
+}: {
+  templates: string[];
+  onAdd: (value: string) => void;
+  onRemove: (index: number) => void;
+  placeholder: string;
+  countLabel: string;
+  multiline?: boolean;
+}) {
+  const [draft, setDraft] = useState("");
+  const summary = summarizeTemplateRisks(templates);
+
+  function submit() {
+    const value = draft.trim();
+    if (!value) return;
+    onAdd(value);
+    setDraft("");
+  }
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <Label>{countLabel}</Label>
+        <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+          {summary.risky > 0 && <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950 dark:text-red-300">위험 {summary.risky}</span>}
+          {summary.warn > 0 && <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">주의 {summary.warn}</span>}
+          <span>{templates.length}개</span>
+        </div>
+      </div>
+      <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-md border border-zinc-200 bg-white p-2 dark:border-zinc-800 dark:bg-zinc-950">
+        {templates.map((template, index) => {
+          const risk = analyzeTemplateRisk(template);
+          return (
+            <div key={`${template}-${index}`} className="flex items-start gap-2 rounded-md bg-zinc-50 p-2 text-xs dark:bg-zinc-900">
+              <div className="min-w-0 flex-1">
+                <div className="whitespace-pre-wrap leading-relaxed text-zinc-700 dark:text-zinc-200">{template}</div>
+                {risk.level !== "safe" && (
+                  <div className={`mt-1 inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium ${risk.level === "risky" ? "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300"}`}>
+                    {risk.level === "risky" ? "위험" : "주의"}: {risk.reasons.join(", ")}
+                  </div>
+                )}
+              </div>
+              <button
+                onClick={() => onRemove(index)}
+                className="shrink-0 rounded-md px-2 py-1 text-[11px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+              >
+                삭제
+              </button>
+            </div>
+          );
+        })}
+        {templates.length === 0 && (
+          <div className="p-2 text-center text-[11px] text-zinc-400">문구가 없습니다. 아래에서 추가해주세요.</div>
+        )}
+      </div>
+      <div className="mt-2 flex gap-2">
+        {multiline ? (
+          <textarea
+            aria-label={placeholder}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={3}
+            placeholder={placeholder}
+            className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm leading-relaxed outline-none focus:border-zinc-500 focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
+          />
+        ) : (
+          <input
+            aria-label={placeholder}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submit();
+            }}
+            placeholder={placeholder}
+            className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-500 focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
+          />
+        )}
+        <button
+          onClick={submit}
+          className="self-start rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
+        >
+          추가
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ProgressStat({
+  label,
+  value,
+  tone = "zinc",
+}: {
+  label: string;
+  value: number;
+  tone?: "zinc" | "emerald" | "red" | "amber";
+}) {
+  const color = {
+    zinc: "text-zinc-700 dark:text-zinc-300",
+    emerald: "text-emerald-700 dark:text-emerald-300",
+    red: "text-red-700 dark:text-red-300",
+    amber: "text-amber-700 dark:text-amber-300",
+  }[tone];
+  return (
+    <div className="rounded-md bg-zinc-50 px-2 py-1.5 text-center dark:bg-zinc-950">
+      <div className="text-zinc-500">{label}</div>
+      <div className={`font-semibold tabular-nums ${color}`}>{value}</div>
+    </div>
+  );
+}
+
+// 성공 수 기준 진행 바 + 통계 그리드 (모든 자동화 공용).
+export function ProgressBoard({
+  doneLabel,
+  done,
+  target,
+  barClass,
+  stats,
+}: {
+  doneLabel: string;
+  done: number;
+  target: number;
+  barClass: string;
+  stats: { label: string; value: number; tone?: "zinc" | "emerald" | "red" | "amber" }[];
+}) {
+  const ratio = target === 0 ? 0 : Math.min(1, done / target);
+  return (
+    <div className="mb-3 rounded-md border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="mb-2 flex items-center justify-between text-xs font-medium">
+        <span>진행상황 ({doneLabel} 기준)</span>
+        <span className="tabular-nums">{Math.min(done, target)}/{target}</span>
+      </div>
+      <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+        <div className={`h-full transition-all ${barClass}`} style={{ width: `${ratio * 100}%` }} />
+      </div>
+      <div className={`grid grid-cols-3 gap-2 text-[11px] md:grid-cols-${Math.min(stats.length, 6)}`}>
+        {stats.map((s) => (
+          <ProgressStat key={s.label} label={s.label} value={s.value} tone={s.tone} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// 서버 스트림과의 실시간 연결 상태 표시 — "멈춘 것처럼 보이는" 오해를 막는다.
+// live: 실시간 동기화 중 / reconnecting: 끊겨서 재접속 시도 중(작업은 서버에서 계속 진행) / offline: 연결 없음.
+function ConnectionBadge({ connection }: { connection?: "offline" | "live" | "reconnecting" }) {
+  if (!connection || connection === "offline") return null;
+  if (connection === "reconnecting") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+        재접속 중… (작업은 계속 진행)
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+      실시간 연결됨
+    </span>
+  );
+}
+
+export function LogViewer({
+  title,
+  logs,
+  notice,
+  connection,
+}: {
+  title: string;
+  logs: string[];
+  notice?: string | null;
+  connection?: "offline" | "live" | "reconnecting";
+}) {
+  if (logs.length === 0 && !notice) return null;
+  return (
+    <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-semibold">{title}</span>
+        <ConnectionBadge connection={connection} />
+      </div>
+      {notice && <div className="mb-2 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-200" role="status" aria-live="polite">{notice}</div>}
+      <div className="max-h-64 space-y-1 overflow-y-auto font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+        {logs.map((log, i) => (
+          <div key={`${log}-${i}`} className="break-all">{log}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function RunButton({
+  running,
+  onStart,
+  onCancel,
+  idleText,
+  runningText,
+  colorClass,
+  disabled,
+  disabledReason,
+}: {
+  running: boolean;
+  onStart: () => void;
+  onCancel: () => void;
+  idleText: string;
+  runningText: string;
+  colorClass: string;
+  disabled?: boolean;
+  disabledReason?: string | null;
+}) {
+  return (
+    <button
+      onClick={running ? onCancel : onStart}
+      disabled={!running && disabled}
+      title={running ? "진행 취소" : disabled ? disabledReason ?? "" : idleText}
+      className={`group rounded-md px-4 py-2 text-sm font-semibold text-white hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-40 ${colorClass}`}
+    >
+      {running ? (
+        <>
+          <span className="group-hover:hidden">{runningText}</span>
+          <span className="hidden group-hover:inline">진행 취소</span>
+        </>
+      ) : (
+        idleText
+      )}
+    </button>
+  );
+}
+
+// 숫자 입력 — 빈 값(지우고 다시 입력)을 허용하고, blur 시 min/max로 보정한다.
+export function NumberField({
+  label,
+  value,
+  min,
+  max,
+  suffix,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max?: number;
+  suffix: string;
+  onChange: (value: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null); // null = 외부 value 표시
+
+  function commit(raw: string) {
+    const parsed = Number(raw);
+    const next = Number.isFinite(parsed) && raw.trim() !== "" ? parsed : min;
+    onChange(Math.max(min, max === undefined ? next : Math.min(max, next)));
+    setText(null);
+  }
+
+  return (
+    <div>
+      <Label>{label}</Label>
+      <div className="mt-2 flex items-center overflow-hidden rounded-md border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950">
+        <input
+          aria-label={label}
+          type="number"
+          value={text ?? value}
+          min={min}
+          max={max}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={(e) => commit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit((e.target as HTMLInputElement).value);
+          }}
+          className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
+        />
+        <span className="border-l border-zinc-200 px-2 text-xs text-zinc-500 dark:border-zinc-800">{suffix}</span>
+      </div>
+    </div>
+  );
+}
+
+export function statusLabel(status: string): string {
+  const map: Record<string, string> = {
+    requested: "신청 완료",
+    "already-neighbor": "이미 서로이웃",
+    "already-pending": "신청 진행중",
+    commented: "댓글 완료",
+    "no-new-post": "새 글 없음",
+    liked: "하트 완료",
+    "already-liked": "이미 하트",
+    skipped: "건너뜀",
+    failed: "실패",
+  };
+  return map[status] ?? status;
+}

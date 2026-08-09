@@ -1,36 +1,143 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 네이버 생활건강 블로그 발행 자동화
 
-## Getting Started
+네이버 블로그(생활건강·리빙)의 글 발굴 → 작성 → 이미지 생성 → 발행을 자동화하는 Next.js 스튜디오.
 
-First, run the development server:
+## 무엇을 하나
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+1. **주제 발굴** — 카테고리별 테마 + 네이버 자동완성 + 데이터랩 + 구글 연관어 + Creator Advisor 급상승 콘텐츠/건강·의학 유입검색어 + 기존 성과를 종합해 추천 (`/api/topics/suggest`)
+2. **글 생성** — Claude(Bedrock)로 건강·리빙 글 작성. 고정 인사말, 짧은 줄바꿈, 인용박스 소제목, 카테고리별 톤 분기, 첫 5줄 후킹 기준 적용 (`/api/draft/[topicId]`)
+3. **품질 체크** — 제목 후보, 첫 5줄 후킹, 본문 분량, 인용구, 근거/안전, 과장 표현을 자동 점검하고 편집 화면에 표시
+4. **이미지 생성** — 대표 이미지 1장(+제목 자막 오버레이) + 소제목마다 1장. 본문/섹션 요약과 카테고리별 시각 방향을 프롬프트에 반영. gpt-image-2 우선, 실패 시 gpt-image-1.5 폴백
+5. **검토** — 편집 화면에서 SEO·품질·이미지·본문을 확인하고 개별 이미지 재생성 (`/edit/[id]`)
+6. **예약 등록/발행** — Playwright로 네이버 SE3 에디터 자동화: 본문 paste + 스티커 + 이미지 삽입 + AI 활용 설정 ON + 예약/즉시 발행. 글 끝 같은 카테고리 관련글 링크 자동 추가
+7. **성과 수집** — 공감·댓글, Creator Advisor 주요 현황, 일자별 조회수/방문/평균사용시간, 유입 도메인, 건강·의학 유입검색어를 수집해 주제 추천에 환류
+8. **이웃 자동화** — 서로이웃 신청, 하트, 댓글, 루틴을 탭으로 분리하고 위험 문구/하트 이력/댓글 이력/최근 활동 요약을 제공
+
+## 카테고리
+
+- 생활건강 :: 건강 리뷰 / 몸 건강정보 / 생활건강 가이드 / 마음건강 심리
+- 리빙 :: 리빙 정보
+
+주제 자동 추천 대상은 몸 건강정보·생활건강 가이드·마음건강 심리·리빙 정보 4개.
+
+## 설정
+
+`.env.local`에 필요한 값:
+
+```
+NAVER_BLOG_ID=your-blog-id           # 발행 대상 블로그 ID (blog.naver.com/<이 값>)
+NAVER_CLIENT_ID / NAVER_CLIENT_SECRET # 데이터랩 검색어트렌드 API
+AWS_REGION / AWS_BEARER_TOKEN_BEDROCK # Bedrock(Claude) API key 인증
+BEDROCK_MODEL_ID                      # 예: global.anthropic.claude-opus-5
+BEDROCK_CONTENT_STUDIO_MODEL_ID       # 선택: 제목·도입 후보용. 없으면 댓글 모델(Sonnet 5) 사용
+AZURE_OPENAI_ENDPOINT / AZURE_OPENAI_API_KEY  # 이미지 생성(gpt-image)
+AZURE_OPENAI_DEPLOYMENT_15 / AZURE_OPENAI_DEPLOYMENT_2
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+제목 자막 오버레이용 폰트(`assets/fonts/Pretendard-Black.otf`)가 포함되어 있어야 한다(배포 시 함께 배포).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 실행
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm run studio              # 발행 스튜디오 (http://localhost:3200)
+npm run naver:login         # 네이버 로그인 → .playwright-session/naver.json (세션 ~9일 만료)
+npm run naver:categories    # 네이버 카테고리 ↔ categoryNo 매핑 수집 → data/naver-category-map.json
+npm run naver:publish -- --draft N --mode draft --headed   # 단일 draft 수동 발행(테스트)
+npm run naver:publish -- --draft N --check-only             # 브라우저 실행 없이 발행 입력 점검
+npm run naver:publish -- --draft N --mode reserve --at "2026-06-01 08:30" --dry-run --headed
+npm run backup              # DB/이미지/네이버 세션/카테고리 매핑 백업
+npm run restore -- --list   # 백업 목록 확인
+```
 
-## Learn More
+발행 모드: `--mode draft`(임시저장) / `now`(즉시) / `reserve --at "YYYY-MM-DD HH:mm"`(예약). `--check-only`는 네이버 세션·카테고리·본문 변환·이미지 파일을 로컬에서만 점검하고 브라우저를 열지 않는다. `--dry-run`은 같은 점검 후 네이버 에디터에 진입해 최종 발행 버튼 직전에 멈춘다.
 
-To learn more about Next.js, take a look at the following resources:
+## 운영 순서
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. 홈에서 `새 주제 추천`으로 후보를 만든다. 추천 카드에는 전략 유형, 출처, 경쟁도, 추천 점수가 표시된다.
+2. `초안 생성`을 실행하면 글 생성 → 품질 체크 → 이미지 생성 단계로 이어진다.
+3. 편집 화면에서 SEO, 품질 체크, 이미지 그리드, 본문 미리보기/마크다운을 확인한다.
+4. 검토가 끝나면 `검토 완료`로 넘긴다.
+5. 홈의 `예약 등록`으로 네이버 예약 발행을 등록한다.
+6. 성과 패널에서 `빠른 수집` 또는 `전체 수집`으로 공감·댓글 커버리지를 채운다.
+7. 성과 패널의 `통계 조회`로 Creator Advisor 주요/상세 지표를 저장한다.
+8. 자동 실행은 실행 전 미리보기와 경고를 확인한 뒤 켠다. 자동 실행은 새 예약 등록이 생긴 경우에만 이웃 하트 부스트를 실행한다.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## 성과 데이터
 
-## Deploy on Vercel
+- `post_metrics`: 발행 글 공감·댓글·조회수 슬롯(조회수는 Creator Advisor 상세 연동 전까지 null 가능)
+- `creator_advisor_snapshots`: Creator Advisor 주요 현황 스냅샷
+- `creator_advisor_daily_metrics`: 일자별 조회수·방문횟수·순방문자수·평균사용시간
+- `creator_advisor_referrer_domains`: 유입 도메인과 검색엔진 여부
+- `creator_advisor_trend_keywords`: Creator Advisor 카테고리별 인기 유입검색어. 현재 건강·의학 키워드를 주제 추천 seed로 사용
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## 이웃 자동화 데이터
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `neighbor_request_history`: 서로이웃 신청/수락 이력
+- `neighbor_like_history`: 이웃 새 글/검색 하트 이력. 최근 30일 같은 글은 스킵
+- `neighbor_comment_history`: 서로이웃 최신글 댓글 이력
+- `search_comment_history`: 검색 댓글 글 단위 중복 방지
+- `neighbor_comment_attempt_history`: 댓글 성공/스킵/실패 시도 이력. 검색 댓글은 최근 14일 같은 블로그 성공 이력이 있으면 스킵
+
+## 백업/복구
+
+로컬 운영 데이터는 `backups/<timestamp>/` 아래로 백업된다.
+
+```bash
+npm run backup
+npm run backup -- --keep 30
+npm run restore -- --list
+npm run restore -- --from backups/20260601-123000
+```
+
+백업 대상:
+
+- `data/studio.db` (SQLite 온라인 스냅샷, WAL 내용 포함)
+- `data/thumbnails`
+- `data/naver-category-map.json`
+- `.playwright-session/naver.json`
+
+각 백업의 `manifest.json`에는 파일 크기와 SHA-256 checksum이 기록되며 DB 무결성 검사를 통과해야 백업이 완료된다. 복구 전에는 개발 서버를 종료해야 하며, 현재 상태는 `backups/before-restore-<timestamp>/`에 자동 safety backup 된다. 서버 실행 중에도 DB 백업은 일관된 스냅샷으로 생성되지만 이미지까지 같은 시점으로 맞추려면 이미지 작업이 없을 때 백업하는 편이 안전하다.
+
+## DB 마이그레이션
+
+DB 연결 시 `schema_migrations`를 확인해 필요한 migration을 순서대로 적용한다. migration은 버전별 transaction으로 실행되며, 실패하면 해당 버전의 테이블·컬럼·인덱스·seed 변경이 모두 rollback되고 서버 초기화도 중단된다. 현재 baseline은 v1이다.
+
+코드 업데이트 후 처음 서버를 실행하기 전에는 `npm run backup`으로 운영 DB 스냅샷을 남긴다. 테스트는 `NAVER_BLOG_DATA_DIR` 아래의 임시 DB만 사용하므로 운영 `data/studio.db`를 변경하지 않는다.
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run check
+npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 멱등 보완
+```
+
+## 구조
+
+- `src/app/` — Next.js 앱 (홈 대시보드, 편집 화면, 이웃 자동화, API 라우트)
+  - `home-client.tsx` 홈 상태와 생성 orchestration
+  - `home/` 주제 카드·필터·발행·예약 큐·서비스 상태 UI와 공통 타입/helper
+- `src/lib/` — 핵심 로직
+  - `anthropic.ts` 글 생성 프롬프트·카테고리 가이드/테마
+  - `draft-generation.ts` · `image-generation.ts` 초안·이미지 background job 서비스
+  - `trends.ts` · `naver-autocomplete.ts` 주제 발굴 데이터 소스
+  - `thumbnails.ts` · `thumbnail-overlay.ts` 이미지 생성·제목 자막
+  - `markdown.ts` 마크다운 → 네이버 SE3 HTML 변환(짧은 줄바꿈·인용박스 소제목·풀쿼트)
+  - `migrations.ts` SQLite schema migration과 검증
+  - `topic-universe.ts` open-ended 소재·상황·경험·구조·이미지 역할 Blueprint
+  - `topic-universe-store.ts` entity registry와 topic Blueprint shadow 저장
+  - `topic-diversity.ts` 최근 Blueprint와 현재 배치를 함께 보는 전략 quota 보존형 다양성 선택
+  - `experience-archetypes.ts` 모델 경험 22종의 도입·본문 장면·결과 톤·마무리 로테이션
+  - `section-structure.ts` H2 제목·역할·경험 장면·인용구·체크리스트·이미지 슬롯 조립
+  - `content-studio.ts` 제목 8~12개·도입 3~5개 후보의 파싱·점수·선택·fallback
+  - `content-studio-generation.ts` Haiku 후보 생성 후 확정 제목·도입을 writer에 전달
+  - `naver-operation-lock.ts` 로컬 단일 계정 브라우저 작업 mutex
+  - `naver-publisher.ts` Playwright 발행 자동화
+  - `naver-worker.ts` 예약 발행 워커
+  - `scheduler.ts` 발행 슬롯 분배
+  - `related-posts.ts` 글 끝 관련글 링크
+- `scripts/backup-utils.ts` — SQLite 온라인 백업, checksum, 무결성 검증, 안전 복구
+- `data/studio.db` — SQLite 운영 데이터와 `schema_migrations`
+- `docs/benchmark-blog.md` — 벤치마크 블로그 분석 + 적용 전략
+
+데이터 흐름: `topics`(주제) → `drafts`(본문) → `draft_body_images`(이미지) → `publish_schedules`(예약/발행).

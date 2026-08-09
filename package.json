@@ -1,26 +1,50 @@
 {
-  "name": "tistory",
+  "name": "naver-blog",
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "studio": "next dev --port 3200",
+    "dev": "next dev --port 3200",
     "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "start": "next start --port 3200",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "NODE_ENV=test tsx scripts/test.ts",
+    "check": "npm run lint && npm run typecheck && npm run test",
+    "seed": "tsx scripts/seed.ts",
+    "backup": "tsx scripts/backup.ts",
+    "restore": "tsx scripts/restore.ts",
+    "content:backfill": "tsx scripts/backfill-topic-universe.ts",
+    "naver:login": "tsx --env-file=.env.local scripts/naver-login.ts",
+    "naver:categories": "tsx --env-file=.env.local scripts/naver-collect-categories.ts",
+    "naver:publish": "tsx --env-file=.env.local scripts/naver-publish.ts"
   },
   "dependencies": {
-    "next": "16.2.6",
+    "@anthropic-ai/bedrock-sdk": "^0.29.1",
+    "@tailwindcss/typography": "^0.5.19",
+    "better-sqlite3": "^12.9.0",
+    "clsx": "^2.1.1",
+    "google-trends-api": "^4.9.2",
+    "lucide-react": "^1.14.0",
+    "next": "^16.2.6",
     "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "react-dom": "19.2.4",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "sharp": "^0.34.5",
+    "tailwind-merge": "^3.6.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.6",
+    "playwright": "^1.60.0",
     "tailwindcss": "^4",
+    "tsx": "^4.21.0",
     "typescript": "^5"
   }
 }

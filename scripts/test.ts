@@ -1,0 +1,4116 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { __testPickSlotsForDay } from "../src/lib/scheduler";
+import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
+import { buildBodyBlocks } from "../src/lib/naver-worker";
+import type { BodyImagesPayload } from "../src/lib/db";
+import { db } from "../src/lib/db";
+import { buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
+import { normalizeNaverTags } from "../src/lib/tags";
+import { emitFinal, emitProgress, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
+import { PATCH as patchTopic } from "../src/app/api/topics/[id]/route";
+import { GET as getDraft, PATCH as patchDraft } from "../src/app/api/drafts/[id]/route";
+import { inferTopicIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
+import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-blog-competition";
+import { analyzeDraftQuality, buildTitleCandidates } from "../src/lib/content-quality";
+import { buildBodyImagePrompt, buildRepresentativePrompt } from "../src/lib/thumbnails";
+import { analyzeTemplateRisk, safeCommentTemplates, summarizeTemplateRisks } from "../src/lib/neighbor-template-quality";
+import { isAccountLevelCommentBlock, pickCommentTemplate } from "../src/lib/naver-neighbor-comment";
+import { normalizePostIdentity, recordLikeHistory, hasRecentLikeHistory } from "../src/lib/neighbor-like-history";
+import { hasRecentSearchCommentForBlog, recordCommentAttempt } from "../src/lib/neighbor-comment-attempt-history";
+import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
+import { classifyBuddyAddText } from "../src/lib/naver-neighbor";
+import { getLatestCreatorAdvisorSnapshot, parseCreatorAdvisorText, saveCreatorAdvisorArticleMetrics, saveCreatorAdvisorDetailSnapshot, saveCreatorAdvisorSnapshot } from "../src/lib/creator-advisor";
+import { getAutopilotConfig, getAutopilotPreview } from "../src/lib/autopilot";
+import { publishedTargetOrderSql } from "../src/lib/post-metrics";
+import { classifyCluster } from "../src/lib/topic-clusters";
+import { scoreInflowKeyword } from "../src/lib/inflow-keyword-opportunities";
+import { scoreRelatedPost } from "../src/lib/related-posts";
+import { findNearDuplicate } from "../src/lib/topic-dedupe";
+import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
+import { dataPath } from "../src/lib/data-path";
+import { canTransitionTopicStatus, reviewCompletionIssues } from "../src/lib/topic-state";
+import { syncPublishedStatus } from "../src/lib/topics-query";
+import {
+  currentNaverOperation,
+  runWithNaverOperation,
+  tryAcquireNaverOperation,
+} from "../src/lib/naver-operation-lock";
+import {
+  currentDraftImageOperation,
+  releaseDraftImageLock,
+  tryAcquireDraftImageLock,
+} from "../src/lib/draft-image-lock";
+import { classifyImageJobResult } from "../src/lib/image-job-result";
+import { startPublishJob } from "../src/lib/publish-job";
+import { startNeighborJob } from "../src/lib/neighbor-job";
+import { POST as regenerateDraftImage } from "../src/app/api/drafts/[id]/body-images/regenerate/route";
+import { DELETE as deleteDraftImages } from "../src/app/api/drafts/[id]/thumbnails/route";
+import Database from "better-sqlite3";
+import { migrateDatabase } from "../src/lib/migrations";
+import { createServer } from "node:http";
+import {
+  createProjectBackup,
+  isLocalServerRunning,
+  restoreProjectBackup,
+  verifyProjectBackup,
+} from "./backup-utils";
+import { buildDraftUserPrompt, startDraftGeneration } from "../src/lib/draft-generation";
+import {
+  CATEGORY_GUIDES,
+  CATEGORY_OPTIONS,
+  CONTENT_STUDIO_MODEL_ID,
+  draftSystemPrompt,
+  SUGGEST_CATEGORIES,
+  allocateCategoryCounts,
+  categoryTheme,
+  categoryWeeklyCap,
+} from "../src/lib/anthropic";
+import { startImageGeneration } from "../src/lib/image-generation";
+import { mergePartialImages } from "../src/lib/image-generation";
+import { POST as suggestTopics, validCategory } from "../src/app/api/topics/suggest/route";
+import { SseParser } from "../src/lib/sse-client";
+import { filterTopics, groupBySection, sectionOf, SUGGEST_CATEGORIES as UI_SUGGEST_CATEGORIES } from "../src/app/home/topic-utils";
+import { categoryStyle } from "../src/app/home/category-style";
+import { publishStepLabel, publishStepPercent } from "../src/app/home/publish-progress";
+import type { TopicRow } from "../src/app/home/types";
+import {
+  EXPERIENCE_ARCHETYPES,
+  INTRO_ARCHETYPES,
+  STRUCTURE_ARCHETYPES,
+  TITLE_ARCHETYPES,
+  buildTopicBlueprint,
+  buildTopicFingerprint,
+  candidatePoolTarget,
+  discoverEntities,
+  normalizeEntityName,
+  summarizeBlueprintDiversity,
+} from "../src/lib/topic-universe";
+import {
+  insertTopicBlueprint,
+  loadRecentArchetypes,
+  loadRecentDraftExperienceArchetypes,
+  loadRecentDraftTitleIntroSnapshots,
+  loadTopicBlueprint,
+  upsertContentEntity,
+} from "../src/lib/topic-universe-store";
+import {
+  EXPERIENCE_PROFILES,
+  buildExperienceMetadata,
+  buildExperiencePrompt,
+  getExperienceProfile,
+  inspectExperienceComposition,
+  resolveExperiencePlan,
+} from "../src/lib/experience-archetypes";
+import { backfillTopicUniverse } from "../src/lib/topic-universe-backfill";
+import {
+  buildRecentDiversityProfile,
+  calculateGenerationTarget,
+  diversityWindowSizes,
+  scoreCandidateDiversity,
+  selectDiverseTopicPortfolio,
+  type DiversityBlueprintSnapshot,
+  type DiversityCandidate,
+} from "../src/lib/topic-diversity";
+import { loadRecentDiversityProfile } from "../src/lib/topic-diversity-store";
+import {
+  assembleCanonicalIntro,
+  buildFallbackStudioCandidates,
+  createContentStudioSelection,
+  extractBodyIntro,
+  formulaSignature,
+  parseContentStudioXml,
+  replaceBodyIntro,
+  scoreIntroCandidates,
+  scoreTitleCandidates,
+  selectContentStudio,
+  stripCanonicalGreeting,
+  textSimilarity,
+  type ContentStudioContext,
+} from "../src/lib/content-studio";
+import {
+  buildContentStudioCandidatePrompt,
+  generateContentStudioSelection,
+} from "../src/lib/content-studio-generation";
+import { assembleSectionStructure, buildSectionStructurePrompt } from "../src/lib/section-structure";
+import {
+  compactKeyword,
+  isOffTopicKeyword,
+  isUsableKeyword,
+  looksLikeProduct,
+  normalizeKeyword,
+} from "../src/lib/keyword-filters";
+import {
+  discoveryHints,
+  formatDiscoveredKeyword,
+  rankDiscoveredKeywords,
+} from "../src/lib/keyword-discovery";
+import {
+  calculateIntentBalance,
+  INTENT_TARGET_MIX,
+  intentScoreAdjustment,
+  overusedIntents,
+  underusedIntents,
+} from "../src/lib/topic-intent-balance";
+import type { KeywordVolume } from "../src/lib/naver-searchad";
+import { mixKeywords as mixNeighborKeywords } from "../src/app/api/neighbors/keywords/route";
+
+type TestFn = () => void | Promise<void>;
+
+const tests: { name: string; fn: TestFn }[] = [
+  { name: "migrations: creates v1, v2, and v3 in a new file", fn: testMigrationFreshDatabase },
+  { name: "migrations: enforces v3 generation choices JSON constraints", fn: testMigrationVersion3Schema },
+  { name: "migrations: creates the v2 schema and JSON constraints", fn: testMigrationVersion2Schema },
+  { name: "migrations: enforces v2 entity and blueprint relationships", fn: testMigrationVersion2Relationships },
+  { name: "migrations: upgrades an unversioned partial database through v3 without data loss", fn: testMigrationLegacyDatabase },
+  { name: "migrations: upgrades v2 through v3 without data loss", fn: testMigrationVersion2Upgrade },
+  { name: "migrations: is idempotent", fn: testMigrationIdempotence },
+  { name: "migrations: rolls back all v1 changes on failure", fn: testMigrationRollback },
+  { name: "migrations: rolls back v2 while preserving an existing v1", fn: testMigrationVersion2Rollback },
+  { name: "migrations: rolls back v3 while preserving an existing v2", fn: testMigrationVersion3Rollback },
+  { name: "migrations: rejects a future schema version", fn: testMigrationFutureVersion },
+  { name: "migrations: rejects a version gap", fn: testMigrationVersionGap },
+  { name: "migrations: rejects a malformed recorded schema", fn: testMigrationSchemaContract },
+  { name: "migrations: validates recorded v2 CHECK and NOT NULL contracts", fn: testMigrationVersion2Contracts },
+  { name: "migrations: validates the recorded v3 CHECK contract", fn: testMigrationVersion3Contract },
+  { name: "scheduler: skips past slots and keeps 10-minute grid", fn: testSchedulerSlots },
+  { name: "markdown: extracts headings and splits intro/body blocks", fn: testMarkdownBlocks },
+  { name: "markdown: renders naver-friendly HTML", fn: testMarkdownHtml },
+  { name: "markdown: normalizes generated draft markdown", fn: testMarkdownNormalize },
+  { name: "thumbnail: creates stable title lines", fn: testThumbnailTitleLines },
+  { name: "tags: removes spaces for naver tags", fn: testNaverTags },
+  { name: "naver-worker: builds body blocks with image/sticker inserts", fn: testBodyBlocks },
+  { name: "naver-publisher: treats required image insertion as blocking", fn: testPublisherImageContract },
+  { name: "topics: published patch preserves publish schedule", fn: testPublishedPatchPreservesSchedule },
+  { name: "topics: enforces status transition rules", fn: testTopicStatusTransitions },
+  { name: "topics: requires quality and representative image for review completion", fn: testReviewCompletionGate },
+  { name: "topics: only syncs verified submissions as published", fn: testVerifiedPublishSync },
+  { name: "jobs: waitForJobFinal rejects cancelled jobs", fn: testWaitForJobFinalCancelled },
+  { name: "jobs: can subscribe without replaying cached progress", fn: testJobSubscribeWithoutReplay },
+  { name: "jobs: serializes naver browser operations and releases after failure", fn: testNaverOperationLock },
+  { name: "jobs: blocks publish while another naver operation owns the lock", fn: testPublishOperationConflict },
+  { name: "images: serializes mutations per draft", fn: testDraftImageLock },
+  { name: "images: rejects a regenerate request while the draft is locked", fn: testDraftImageRouteConflict },
+  { name: "images: classifies success, partial, and fatal generation results", fn: testImageJobResultClassification },
+  { name: "backup: creates and restores a verified sqlite snapshot", fn: testBackupRestoreRoundTrip },
+  { name: "backup: uses the configured data directory", fn: testBackupCustomDataDirectory },
+  { name: "backup: detects a running local server", fn: testLocalServerDetection },
+  { name: "generation: reuses running draft and image jobs", fn: testGenerationJobReuse },
+  { name: "generation: rejects invalid draft generation state", fn: testDraftGenerationStateGuard },
+  { name: "autopilot: calls generation services without draft/image HTTP", fn: testAutopilotGenerationBoundary },
+  { name: "sse-client: parses split, CRLF, and multiline events", fn: testSseClientParser },
+  { name: "accessibility: keeps dialog, tabs, and route boundaries", fn: testUiAccessibilityContracts },
+  { name: "home: preserves topic grouping and publish progress helpers", fn: testHomePureHelpers },
+  { name: "home: keeps extracted modules independent from HomeClient", fn: testHomeModuleBoundaries },
+  { name: "topic-strategy: scores data-backed angle without hard dedupe", fn: testTopicStrategyScoring },
+  { name: "topics: keeps suggestions inside requested categories", fn: testSuggestionCategoryGuard },
+  { name: "topics: rejects excessive suggestion counts before external calls", fn: testSuggestionCountGuard },
+  { name: "naver-blog-competition: extracts titles and scores opportunity", fn: testBlogCompetitionScoring },
+  { name: "topic-strategy: selects a mixed recommendation portfolio", fn: testTopicPortfolioSelection },
+  { name: "categories: allocates suggestion counts by measured performance", fn: testCategoryAllocation },
+  { name: "categories: keeps options, guides, themes, and styles in sync", fn: testCategoryDefinitionsConsistent },
+  { name: "content-quality: creates title candidates and quality checks", fn: testContentQuality },
+  { name: "content-quality: enforces blueprint and fallback composition contracts", fn: testBlueprintContentQuality },
+  { name: "thumbnail: prompt uses body and section context", fn: testImagePrompts },
+  { name: "neighbor-template-quality: flags spammy templates", fn: testNeighborTemplateQuality },
+  { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
+  { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
+  { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
+  { name: "neighbor-activity-summary: aggregates recent activity", fn: testNeighborActivitySummary },
+  { name: "naver-neighbor: separates group-full errors from per-blog skips", fn: testBuddyAddClassification },
+  { name: "creator-advisor: parses snapshot text", fn: testCreatorAdvisorParser },
+  { name: "creator-advisor: stores latest snapshot", fn: testCreatorAdvisorStorage },
+  { name: "creator-advisor: stores detail snapshot", fn: testCreatorAdvisorDetailStorage },
+  { name: "creator-advisor: stores article metrics", fn: testCreatorAdvisorArticleMetricsStorage },
+  { name: "autopilot: builds preview", fn: testAutopilotPreview },
+  { name: "post-metrics: prioritizes unmeasured targets", fn: testPostMetricsTargetOrder },
+  { name: "autopilot: preview exposes metrics coverage", fn: testAutopilotPreviewMetrics },
+  { name: "topic-clusters: classifies cluster recommendation", fn: testTopicClusterClassification },
+  { name: "inflow-keywords: scores keyword opportunity", fn: testInflowKeywordScoring },
+  { name: "related-posts: scores internal link candidates", fn: testRelatedPostScoring },
+  { name: "topic-dedupe: blocks near duplicates, allows adjacent topics", fn: testTopicDedupe },
+  { name: "image-quality: scores image slots", fn: testImageQuality },
+  { name: "topic-universe: discovers and merges open-ended entities", fn: testTopicUniverseDiscovery },
+  { name: "topic-universe: fingerprints semantic dimensions", fn: testTopicUniverseFingerprint },
+  { name: "topic-universe: maintains archetype and content contracts", fn: testTopicUniverseBlueprintContracts },
+  { name: "topic-universe: calculates pool and diversity deterministically", fn: testTopicUniverseDeterminism },
+  { name: "section-structure: assembles exact H2, experience, quote, checklist, and image slots", fn: testSectionStructureAssembler },
+  { name: "experience-archetypes: covers profiles and resolves deterministic plans", fn: testExperienceArchetypeProfiles },
+  { name: "experience-archetypes: builds prompt contracts without mutating input", fn: testExperiencePromptContract },
+  { name: "draft-generation: injects the selected experience and blueprint into the pure prompt", fn: testDraftUserPromptContract },
+  { name: "draft-generation: connects content studio selection through writer and persistence", fn: testDraftContentStudioSourceContract },
+  { name: "draft UI: renders generation choices without adding them to PATCH", fn: testDraftGenerationChoicesUiContract },
+  { name: "draft prompt: preserves experience, structure, quote, checklist, and image contracts", fn: testDraftSystemPromptContract },
+  { name: "experience-archetypes: inspects good, partial, and absent experiences", fn: testExperienceCompositionInspection },
+  { name: "topic-universe-store: merges entities and stores blueprint shadows", fn: testTopicUniverseStore },
+  { name: "topic-universe-store: reads valid blueprints and draft experience history", fn: testTopicUniverseReadHelpers },
+  { name: "draft route: returns blueprint metadata and keeps PATCH quality context", fn: testDraftRouteExperienceMetadata },
+  { name: "topic-universe: backfills existing topics idempotently", fn: testTopicUniverseBackfill },
+  { name: "topics: keeps suggestion selection before universe shadow storage", fn: testTopicSuggestionShadowContract },
+  { name: "topic-diversity: calculates publication windows and generation targets", fn: testTopicDiversitySizing },
+  { name: "topic-diversity: scores recent and batch repetition", fn: testTopicDiversityScoring },
+  { name: "topic-diversity: protects baseline while preserving strategy quotas", fn: testTopicDiversityPortfolio },
+  { name: "topic-diversity: handles null blueprints deterministically without mutation", fn: testTopicDiversityDeterminism },
+  { name: "topic-diversity: diversifies a synthetic candidate pool", fn: testTopicDiversitySyntheticPool },
+  { name: "topic-diversity-store: parses snapshots newest-first", fn: testTopicDiversityStore },
+  { name: "content-studio: strictly parses bounded candidate XML", fn: testContentStudioParser },
+  { name: "content-studio: assembles and replaces the canonical intro", fn: testContentStudioIntroReplacement },
+  { name: "content-studio: scores keyword, archetype, repetition, and safety signals", fn: testContentStudioScoring },
+  { name: "content-studio: selects deterministically without input mutation", fn: testContentStudioSelection },
+  { name: "content-studio: builds usable deterministic fallback choices", fn: testContentStudioFallback },
+  { name: "content-studio: ranks a natural review above the generic formula", fn: testContentStudioGenericTitleRegression },
+  { name: "content-studio: extracts and strips stored intros", fn: testContentStudioIntroExtraction },
+  { name: "topic-universe-store: reads recent title and intro snapshots", fn: testRecentTitleIntroSnapshots },
+  { name: "content-studio generation: builds the candidate-only prompt contract", fn: testContentStudioGenerationPrompt },
+  { name: "content-studio generation: selects injected candidates and falls back on failures", fn: testContentStudioGenerationAdapter },
+  { name: "content-studio generation: rethrows aborts", fn: testContentStudioGenerationAbort },
+  { name: "keyword-filters: rejects products, storefronts, and off-topic drift", fn: testKeywordFilters },
+  { name: "keyword-discovery: ranks the low-competition band and caps one hint", fn: testKeywordDiscoveryRanking },
+  { name: "keyword-discovery: seeds hints from category themes, never from posts", fn: testKeywordDiscoveryHints },
+  { name: "topic-intent-balance: measures skew and bounds the score adjustment", fn: testTopicIntentBalance },
+  { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
+  { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
+];
+
+async function main() {
+  const testRoot = await fs.mkdtemp(path.join(os.tmpdir(), "naver-blog-test-"));
+  process.env.NAVER_BLOG_DATA_DIR = path.join(testRoot, "data");
+  // 필명·인사말은 환경변수에서 온다(blog-identity). 실제 블로그 필명을 픽스처에
+  // 박아두면 저장소에 신원이 남으므로, 테스트는 자체 필명을 주입해 쓴다.
+  process.env.NAVER_BLOG_NAME = "테스트블로거";
+  process.env.NAVER_BLOG_GREETING = "안녕하세요.\n오늘도 건강한 하루를 이야기하는\n테스트블로거입니다.";
+  const selectedTests = process.env.TEST_FILTER
+    ? tests.filter((test) => test.name.includes(process.env.TEST_FILTER!))
+    : tests;
+
+  try {
+    let passed = 0;
+    for (const test of selectedTests) {
+      try {
+        await test.fn();
+        passed++;
+        console.log(`✓ ${test.name}`);
+      } catch (err) {
+        console.error(`✗ ${test.name}`);
+        throw err;
+      }
+    }
+    console.log(`\n${passed}/${selectedTests.length} tests passed`);
+  } finally {
+    db().close();
+    await fs.rm(testRoot, { recursive: true, force: true });
+  }
+}
+
+const MIGRATION_TABLES = [
+  "topics",
+  "drafts",
+  "draft_body_images",
+  "trend_cache",
+  "publish_schedules",
+  "settings",
+  "operation_logs",
+  "neighbor_comment_history",
+  "search_comment_history",
+  "neighbor_comment_attempt_history",
+  "neighbor_request_history",
+  "neighbor_like_history",
+  "neighbor_routines",
+  "post_metrics",
+  "creator_advisor_snapshots",
+  "creator_advisor_daily_metrics",
+  "creator_advisor_referrer_domains",
+  "creator_advisor_trend_keywords",
+  "creator_advisor_article_metrics",
+  "related_link_usage",
+  "search_exposure_checks",
+  "keyword_volume_cache",
+  "content_entities",
+  "topic_blueprints",
+] as const;
+
+const VERSION_2_COLUMNS: Record<string, string[]> = {
+  content_entities: [
+    "id", "entity_type", "canonical_name", "normalized_name", "aliases", "source", "first_seen_at", "last_seen_at",
+  ],
+  topic_blueprints: [
+    "topic_id", "entity_id", "schema_version", "primary_query", "intent", "angle", "situation",
+    "seasonal_context", "experience_archetype", "title_archetype", "intro_archetype", "structure_archetype",
+    "fingerprint", "visual_plan", "created_at", "updated_at",
+  ],
+};
+
+const HISTORICAL_COLUMNS: Record<string, string[]> = {
+  neighbor_comment_history: ["post_log_no"],
+  drafts: ["quality_report", "title_candidates"],
+  topics: [
+    "topic_source",
+    "topic_intent",
+    "topic_cluster",
+    "topic_strategy",
+    "suggestion_score",
+    "suggestion_reason",
+    "competition_score",
+    "competition_summary",
+  ],
+  publish_schedules: ["related_added_at"],
+};
+
+async function testMigrationFreshDatabase() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "naver-blog-migration-"));
+  const databasePath = path.join(root, "fresh.db");
+  const conn = new Database(databasePath);
+  try {
+    conn.pragma("foreign_keys = ON");
+    const recordedVersions: number[] = [];
+    migrateDatabase(conn, { beforeRecordVersion: (version) => recordedVersions.push(version) });
+
+    const versions = conn.prepare("SELECT version, name FROM schema_migrations ORDER BY version").all();
+    assert.deepEqual(recordedVersions, [1, 2, 3]);
+    assert.deepEqual(versions, [
+      { version: 1, name: "baseline" },
+      { version: 2, name: "content-blueprints" },
+      { version: 3, name: "draft-generation-choices" },
+    ]);
+    const tables = conn
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as { name: string }[];
+    assert.equal(tables.length, MIGRATION_TABLES.length + 1);
+    assert.deepEqual(
+      new Set(tables.map((row) => row.name)),
+      new Set([...MIGRATION_TABLES, "schema_migrations"])
+    );
+    assertHistoricalColumns(conn);
+    assert.ok(tableColumnsForTest(conn, "drafts").includes("generation_choices"));
+
+    const indexes = conn
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'idx_%'")
+      .all() as { name: string }[];
+    assert.equal(indexes.length, 17);
+    const setting = conn.prepare("SELECT value FROM settings WHERE key = 'daily_publish_count'").get() as { value: string };
+    assert.equal(setting.value, "3");
+    assert.ok(tables.some((row) => row.name === "search_exposure_checks"));
+    assert.ok(tables.some((row) => row.name === "keyword_volume_cache"));
+  } finally {
+    conn.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+function testMigrationVersion3Schema() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    const topicId = Number(conn.prepare("INSERT INTO topics (title, category) VALUES ('choices', 'test')").run().lastInsertRowid);
+    const insert = conn.prepare("INSERT INTO drafts (topic_id, generation_choices) VALUES (?, ?)");
+
+    insert.run(topicId, '{"title":"selected"}');
+    insert.run(topicId, null);
+    for (const invalid of ["[]", '"text"', "not-json"]) {
+      assert.throws(() => insert.run(topicId, invalid), /CHECK constraint failed|malformed JSON/);
+    }
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion2Schema() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+
+    for (const [table, expected] of Object.entries(VERSION_2_COLUMNS)) {
+      assert.deepEqual(tableColumnsForTest(conn, table), expected);
+    }
+    for (const [table, name, columns] of [
+      ["content_entities", "idx_content_entities_last_seen", ["last_seen_at"]],
+      ["topic_blueprints", "idx_topic_blueprints_entity", ["entity_id"]],
+      ["topic_blueprints", "idx_topic_blueprints_fingerprint", ["fingerprint"]],
+    ] as const) {
+      const index = (conn.prepare(`PRAGMA index_list("${table}")`).all() as { name: string; unique: number }[])
+        .find((row) => row.name === name);
+      assert.ok(index);
+      assert.equal(index.unique, 0);
+      assert.deepEqual(
+        (conn.prepare(`PRAGMA index_info("${name}")`).all() as { name: string }[]).map((row) => row.name),
+        columns
+      );
+    }
+
+    assert.throws(
+      () => conn.prepare("INSERT INTO content_entities (entity_type, canonical_name, normalized_name, aliases) VALUES (?, ?, ?, ?)")
+        .run("food", "Apple", "apple", "{}"),
+      /CHECK constraint failed/
+    );
+    assert.throws(
+      () => conn.prepare("INSERT INTO content_entities (entity_type, canonical_name, normalized_name) VALUES ('', 'Apple', 'apple')").run(),
+      /CHECK constraint failed/
+    );
+    const entityId = Number(conn.prepare(
+      "INSERT INTO content_entities (entity_type, canonical_name, normalized_name) VALUES ('food', 'Apple', 'apple')"
+    ).run().lastInsertRowid);
+    const topicId = Number(conn.prepare("INSERT INTO topics (title, category) VALUES ('json checks', 'test')").run().lastInsertRowid);
+    insertBlueprintFixture(conn, topicId, entityId, "json-check-fingerprint");
+    for (const [column, value] of [
+      ["situation", "[]"],
+      ["seasonal_context", "not-json"],
+      ["visual_plan", "1"],
+      ["structure_archetype", "[]"],
+    ] as const) {
+      assert.throws(
+        () => conn.prepare(`UPDATE topic_blueprints SET ${column} = ? WHERE topic_id = ?`).run(value, topicId),
+        /CHECK constraint failed|malformed JSON/
+      );
+    }
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion2Relationships() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    const entityId = Number(conn.prepare(
+      "INSERT INTO content_entities (entity_type, canonical_name, normalized_name) VALUES ('food', 'Apple', 'apple')"
+    ).run().lastInsertRowid);
+    assert.throws(
+      () => conn.prepare(
+        "INSERT INTO content_entities (entity_type, canonical_name, normalized_name) VALUES ('food', 'Other Apple', 'apple')"
+      ).run(),
+      /UNIQUE constraint failed/
+    );
+
+    const insertTopic = conn.prepare("INSERT INTO topics (title, category) VALUES (?, 'test')");
+    const topicIds = ["one", "two", "three", "four"].map((title) => Number(insertTopic.run(title).lastInsertRowid));
+    insertBlueprintFixture(conn, topicIds[0], entityId, "same-fingerprint");
+    insertBlueprintFixture(conn, topicIds[1], entityId, "same-fingerprint");
+    insertBlueprintFixture(conn, topicIds[2], entityId, "other-fingerprint");
+    insertBlueprintFixture(conn, topicIds[3], entityId, "fourth-fingerprint");
+    assert.throws(() => insertBlueprintFixture(conn, topicIds[0], entityId, "duplicate-topic"), /UNIQUE constraint failed/);
+    assert.throws(() => conn.prepare("DELETE FROM content_entities WHERE id = ?").run(entityId), /FOREIGN KEY constraint failed/);
+
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicIds[0]);
+    assert.equal(
+      (conn.prepare("SELECT COUNT(*) AS count FROM topic_blueprints WHERE topic_id = ?").get(topicIds[0]) as { count: number }).count,
+      0
+    );
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicIds[1]);
+    conn.prepare("DELETE FROM topics WHERE id IN (?, ?)").run(topicIds[2], topicIds[3]);
+    conn.prepare("DELETE FROM content_entities WHERE id = ?").run(entityId);
+  } finally {
+    conn.close();
+  }
+}
+
+function insertBlueprintFixture(
+  conn: Database.Database,
+  topicId: number,
+  entityId: number,
+  fingerprint: string
+): void {
+  conn.prepare(
+    `INSERT INTO topic_blueprints (
+       topic_id, entity_id, primary_query, intent, angle, situation, seasonal_context,
+       experience_archetype, title_archetype, intro_archetype, structure_archetype,
+       fingerprint, visual_plan
+     ) VALUES (?, ?, 'test query', 'general', 'test angle', '{}', '{}',
+       '첫시도', '질문해결형', '구체적장면', '{"id":"structure-1"}', ?, '{"representative":{}}')`
+  ).run(topicId, entityId, fingerprint);
+}
+
+function testMigrationLegacyDatabase() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    conn.exec(`
+      CREATE TABLE topics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        keyword TEXT,
+        category TEXT NOT NULL,
+        difficulty INTEGER DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'queued',
+        sort_order INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE drafts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+        title TEXT,
+        body_md TEXT,
+        tags TEXT,
+        meta_description TEXT,
+        tistory_category TEXT,
+        generated_at TEXT,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE publish_schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        draft_id INTEGER NOT NULL UNIQUE REFERENCES drafts(id) ON DELETE CASCADE,
+        scheduled_at TEXT NOT NULL,
+        slot_kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        naver_post_url TEXT,
+        error_message TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        submitted_at TEXT
+      );
+      CREATE TABLE neighbor_comment_history (
+        blog_id TEXT PRIMARY KEY,
+        post_url TEXT NOT NULL,
+        post_published_at TEXT NOT NULL,
+        comment_text TEXT,
+        commented_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO topics (title, category) VALUES ('legacy topic', 'legacy category');
+      INSERT INTO drafts (topic_id, title) VALUES (1, 'legacy draft');
+      INSERT INTO settings (key, value) VALUES ('daily_publish_count', '7');
+    `);
+
+    migrateDatabase(conn);
+
+    assertHistoricalColumns(conn);
+    assert.equal((conn.prepare("SELECT title FROM topics WHERE id = 1").get() as { title: string }).title, "legacy topic");
+    assert.equal((conn.prepare("SELECT title FROM drafts WHERE id = 1").get() as { title: string }).title, "legacy draft");
+    assert.equal((conn.prepare("SELECT value FROM settings WHERE key = 'daily_publish_count'").get() as { value: string }).value, "7");
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 1").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 2").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 3").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT generation_choices FROM drafts WHERE id = 1").get() as { generation_choices: string | null }).generation_choices, null);
+    assert.equal(tableExistsForTest(conn, "content_entities"), true);
+    assert.equal(tableExistsForTest(conn, "topic_blueprints"), true);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion2Upgrade() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    downgradeTestDatabaseToVersion2(conn);
+    conn.exec(`
+      INSERT INTO topics (title, category) VALUES ('v2 topic', 'test');
+      INSERT INTO drafts (topic_id, title) VALUES (1, 'v2 draft');
+    `);
+
+    migrateDatabase(conn);
+
+    assert.equal((conn.prepare("SELECT title FROM topics WHERE id = 1").get() as { title: string }).title, "v2 topic");
+    const draft = conn.prepare("SELECT title, generation_choices FROM drafts WHERE id = 1").get() as {
+      title: string;
+      generation_choices: string | null;
+    };
+    assert.deepEqual(draft, { title: "v2 draft", generation_choices: null });
+    assert.deepEqual(
+      conn.prepare("SELECT version FROM schema_migrations ORDER BY version").all(),
+      [{ version: 1 }, { version: 2 }, { version: 3 }]
+    );
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationIdempotence() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    migrateDatabase(conn);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 3);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM settings WHERE key = 'daily_publish_count'").get() as { count: number }).count, 1);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion2Rollback() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    downgradeTestDatabaseToVersion2(conn);
+    conn.exec(`
+      DROP TABLE topic_blueprints;
+      DROP TABLE content_entities;
+      DELETE FROM schema_migrations WHERE version = 2;
+    `);
+
+    assert.throws(
+      () => migrateDatabase(conn, {
+        beforeRecordVersion: (version) => {
+          if (version === 2) throw new Error("injected v2 failure");
+        },
+      }),
+      /injected v2 failure/
+    );
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 1").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 2").get() as { count: number }).count, 0);
+    assert.equal(tableExistsForTest(conn, "content_entities"), false);
+    assert.equal(tableExistsForTest(conn, "topic_blueprints"), false);
+    assert.equal(tableExistsForTest(conn, "topics"), true);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion3Rollback() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    downgradeTestDatabaseToVersion2(conn);
+
+    assert.throws(
+      () => migrateDatabase(conn, {
+        beforeRecordVersion: (version) => {
+          if (version === 3) throw new Error("injected v3 failure");
+        },
+      }),
+      /injected v3 failure/
+    );
+    assert.deepEqual(
+      conn.prepare("SELECT version FROM schema_migrations ORDER BY version").all(),
+      [{ version: 1 }, { version: 2 }]
+    );
+    assert.equal(tableColumnsForTest(conn, "drafts").includes("generation_choices"), false);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationRollback() {
+  const conn = new Database(":memory:");
+  try {
+    conn.exec(`
+      CREATE TABLE topics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        keyword TEXT,
+        category TEXT NOT NULL,
+        difficulty INTEGER DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'queued',
+        sort_order INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO topics (title, category) VALUES ('keep me', 'legacy');
+    `);
+    assert.throws(
+      () => migrateDatabase(conn, { beforeRecordVersion: () => { throw new Error("injected migration failure"); } }),
+      /injected migration failure/
+    );
+
+    assert.equal(tableExistsForTest(conn, "schema_migrations"), false);
+    assert.equal(tableExistsForTest(conn, "drafts"), false);
+    assert.equal(tableColumnsForTest(conn, "topics").includes("topic_source"), false);
+    assert.equal((conn.prepare("SELECT title FROM topics").get() as { title: string }).title, "keep me");
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationFutureVersion() {
+  const conn = new Database(":memory:");
+  try {
+    conn.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO schema_migrations (version, name) VALUES (4, 'future');
+    `);
+    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*4/);
+    assert.equal(tableExistsForTest(conn, "topics"), false);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 1);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersionGap() {
+  const conn = new Database(":memory:");
+  try {
+    conn.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO schema_migrations (version, name) VALUES (1, 'baseline');
+      INSERT INTO schema_migrations (version, name) VALUES (3, 'draft-generation-choices');
+    `);
+    assert.throws(() => migrateDatabase(conn), /버전 간격.*version 3.*version 2/);
+    assert.equal(tableExistsForTest(conn, "topics"), false);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 2);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationSchemaContract() {
+  const conn = new Database(":memory:");
+  try {
+    migrateDatabase(conn);
+    conn.exec("DROP INDEX idx_topics_status; CREATE INDEX idx_topics_status ON topics(title)");
+    assert.throws(() => migrateDatabase(conn), /idx_topics_status 인덱스 컬럼 불일치/);
+    conn.exec("DROP INDEX idx_topics_status; CREATE UNIQUE INDEX idx_topics_status ON topics(status)");
+    assert.throws(() => migrateDatabase(conn), /idx_topics_status UNIQUE 속성 불일치/);
+    assert.equal(
+      (conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 1").get() as { count: number }).count,
+      1
+    );
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion2Contracts() {
+  const conn = new Database(":memory:");
+  try {
+    migrateDatabase(conn);
+    conn.pragma("foreign_keys = OFF");
+    conn.exec(`
+      DROP TABLE topic_blueprints;
+      CREATE TABLE topic_blueprints (
+        topic_id INTEGER PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE,
+        entity_id INTEGER REFERENCES content_entities(id) ON DELETE RESTRICT,
+        schema_version INTEGER,
+        primary_query TEXT,
+        intent TEXT,
+        angle TEXT,
+        situation TEXT,
+        seasonal_context TEXT,
+        experience_archetype TEXT,
+        title_archetype TEXT,
+        intro_archetype TEXT,
+        structure_archetype TEXT,
+        fingerprint TEXT,
+        visual_plan TEXT,
+        created_at TEXT,
+        updated_at TEXT
+      );
+      CREATE INDEX idx_topic_blueprints_entity ON topic_blueprints(entity_id);
+      CREATE INDEX idx_topic_blueprints_fingerprint ON topic_blueprints(fingerprint);
+    `);
+    conn.pragma("foreign_keys = ON");
+    assert.throws(() => migrateDatabase(conn), /topic_blueprints\.entity_id NOT NULL 계약 누락|entity_id integer not null/);
+  } finally {
+    conn.close();
+  }
+}
+
+function testMigrationVersion3Contract() {
+  const conn = new Database(":memory:");
+  try {
+    migrateDatabase(conn);
+    downgradeTestDatabaseToVersion2(conn);
+    conn.exec(`
+      ALTER TABLE drafts ADD COLUMN generation_choices TEXT CHECK (
+        generation_choices IS NULL OR (
+          json_valid(generation_choices) AND json_type(generation_choices) = 'array'
+        )
+      );
+      INSERT INTO schema_migrations (version, name) VALUES (3, 'draft-generation-choices');
+    `);
+
+    assert.throws(() => migrateDatabase(conn), /drafts CHECK 계약 누락.*generation_choices/);
+  } finally {
+    conn.close();
+  }
+}
+
+function downgradeTestDatabaseToVersion2(conn: Database.Database): void {
+  conn.exec(`
+    ALTER TABLE drafts DROP COLUMN generation_choices;
+    DELETE FROM schema_migrations WHERE version = 3;
+  `);
+}
+
+function assertHistoricalColumns(conn: Database.Database): void {
+  for (const [table, columns] of Object.entries(HISTORICAL_COLUMNS)) {
+    const actual = tableColumnsForTest(conn, table);
+    for (const column of columns) assert.ok(actual.includes(column), `${table}.${column} must exist`);
+  }
+}
+
+function tableColumnsForTest(conn: Database.Database, table: string): string[] {
+  return (conn.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((row) => row.name);
+}
+
+function tableExistsForTest(conn: Database.Database, table: string): boolean {
+  return conn.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) != null;
+}
+
+function testSchedulerSlots() {
+  const day = new Date(2026, 0, 1, 0, 0, 0, 0);
+  const early = new Date(2026, 0, 1, 6, 0, 0, 0);
+  const all = __testPickSlotsForDay(day, early, 3, 0, 3);
+  assert.equal(all.length, 3);
+  for (const slot of all) {
+    const d = slot.scheduledAt;
+    assert.equal(d.getMinutes() % 10, 0);
+    assert.ok(d.getHours() >= 7 && d.getHours() < 21);
+  }
+
+  const afternoon = new Date(2026, 0, 1, 13, 0, 0, 0);
+  const remaining = __testPickSlotsForDay(day, afternoon, 3, 0, 3);
+  assert.equal(remaining.length, 1);
+  assert.ok(remaining[0].scheduledAt.getHours() >= 16);
+}
+
+function testMarkdownBlocks() {
+  const md = [
+    "안녕하세요.",
+    "",
+    "## 첫 번째 소제목",
+    "본문입니다.",
+    "",
+    "## 마무리",
+    "정리합니다.",
+  ].join("\n");
+
+  const headings = extractBodyHeadings(md);
+  assert.equal(headings.length, 2);
+  assert.equal(headings[0].sectionIndex, 0);
+  assert.equal(headings[1].isClosing, true);
+  const closingOnlyLast = extractBodyHeadings("## 정리 전에 확인할 것\n내용\n\n## 마무리\n끝");
+  assert.equal(closingOnlyLast[0].isClosing, false);
+  assert.equal(closingOnlyLast[1].isClosing, true);
+
+  const blocks = splitBodyByHeadings(md);
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].sectionIndex, -1);
+  assert.equal(blocks[1].sectionIndex, 0);
+  assert.equal(blocks[2].sectionIndex, 1);
+}
+
+function testMarkdownHtml() {
+  const html = mdToHtml([
+    "> 핵심 요약입니다.",
+    "",
+    "## 중요한 소제목",
+    "첫 문장입니다. **두 번째 문장입니다. **",
+  ].join("\n"));
+
+  assert.match(html, /blockquote/);
+  assert.match(html, /border-left:5px solid #2f8f5b/);
+  assert.match(html, /중요한 소제목/);
+  assert.match(html, /첫 문장입니다/);
+  assert.match(html, /<b style="font-weight:bold;">두 번째 문장입니다\.<\/b>/);
+  assert.doesNotMatch(html, /\*\*/);
+}
+
+function testMarkdownNormalize() {
+  const md = [
+    "> 콘드로이친은 연골을 구성하는 성분입니다.",
+    "> 효능과 부작용을 정리했습니다.",
+    "",
+    "안녕하세요.",
+    "오늘도 건강한 하루를 이야기하는",
+    "테스트블로거입니다.",
+    "",
+    "## 참외 효능",
+    "수분이 약 90%로 거의 물에 가깝습니다.",
+    "",
+    ":::quote",
+    "수분이 약 90%로 거의 물에 가깝습니다.",
+    ":::",
+    "",
+    "**첫째, 수분 보충에 좋습니다. **",
+  ].join("\n");
+  const normalized = normalizeGeneratedMarkdown(md);
+  assert.ok(normalized.startsWith("안녕하세요."));
+  assert.doesNotMatch(normalized, /^>/m);
+  assert.doesNotMatch(normalized, /:::quote/);
+  assert.match(normalized, /\*\*첫째, 수분 보충에 좋습니다\.\*\*/);
+}
+
+function testThumbnailTitleLines() {
+  assert.deepEqual(
+    buildThumbnailTitleLines("참외 효능과 부작용, 설사까지 알아봐요"),
+    ["참외 효능과", "부작용, 설사까지", "알아봐요"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("콘드로이친 효능과 복용시간, 관절 걱정되는 분들께"),
+    ["콘드로이친 효능과", "복용시간, 관절", "걱정되는 분들께"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("여름 빨래건조대 고르는 법, 베란다 천장형 비교"),
+    ["여름 빨래건조대", "고르는 법, 베란다", "천장형 비교"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("식기건조대 추천, 물빠짐 잘되는 제품 고르는 법"),
+    ["식기건조대 추천,", "물빠짐 잘되는", "제품 고르는 법"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("건강보험 자격득실확인서 발급방법, 인터넷·주민센터 총정리"),
+    ["건강보험 자격득실확인서", "발급방법, 인터넷", "주민센터 총정리"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("감자 효능과 보관방법, 싹 난 감자 먹어도 될까"),
+    ["감자 효능과", "보관방법, 싹 난", "감자 먹어도 될까"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("은퇴 후 무기력, 허전함이 찾아올 때 마음 다스리는 법"),
+    ["은퇴 후 무기력,", "허전함이 찾아올 때", "마음 다스리는 법"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("잠들기 전 생각이 멈추지 않을 때, 반추사고 끊는 법"),
+    ["잠들기 전 생각이", "멈추지 않을 때,", "반추사고 끊는 법"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("식후 어지러움과 졸림, 혈당 스파이크 신호일 수 있어요"),
+    ["식후 어지러움과", "졸림, 혈당 스파이크", "신호일 수 있어요"]
+  );
+  assert.deepEqual(
+    buildThumbnailTitleLines("손가락 마디 통증 원인과 관리법"),
+    ["손가락 마디", "통증 원인과", "관리법"]
+  );
+}
+
+function testNaverTags() {
+  assert.deepEqual(
+    normalizeNaverTags(["갱년기 무기력", "갱년기 우울", "마음건강", "#중년 무기력", "마음건강"]),
+    ["갱년기무기력", "갱년기우울", "마음건강", "중년무기력"]
+  );
+}
+
+async function testBodyBlocks() {
+  const draftId = 999999;
+  const dir = dataPath("thumbnails", String(draftId));
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "cover-test.jpg"), "cover");
+  await fs.writeFile(path.join(dir, "body-0-test.jpg"), "body0");
+  await fs.writeFile(path.join(dir, "body-1-test.jpg"), "body1");
+
+  try {
+    const payload: BodyImagesPayload = {
+      generatedAt: new Date().toISOString(),
+      images: [
+        {
+          sectionIndex: -1,
+          heading: "대표 이미지",
+          imageUrl: `/api/drafts/${draftId}/thumbnails/images/cover-test.jpg`,
+          status: "done",
+        },
+        {
+          sectionIndex: 0,
+          heading: "첫 번째",
+          imageUrl: `/api/drafts/${draftId}/thumbnails/images/body-0-test.jpg`,
+          status: "done",
+        },
+        {
+          sectionIndex: 1,
+          heading: "두 번째",
+          imageUrl: `/api/drafts/${draftId}/thumbnails/images/body-1-test.jpg`,
+          status: "done",
+        },
+      ],
+    };
+    const md = [
+      "> 요약 문장입니다.",
+      "> 핵심을 먼저 보여줍니다.",
+      "",
+      "안녕하세요.",
+      "오늘도 건강한 하루를 이야기하는",
+      "테스트블로거입니다.",
+      "",
+      "## 첫 번째",
+      "본문 1입니다.",
+      "",
+      "## 두 번째",
+      "본문 2입니다.",
+      "",
+      "## 마무리",
+      "마그네슘은 내 몸 상태에 맞게 고르는 게 중요합니다.",
+      "정리합니다.",
+    ].join("\n");
+
+    const blocks = buildBodyBlocks(md, JSON.stringify(payload));
+    assert.ok(blocks);
+    assert.equal(blocks.length, 5);
+    assert.deepEqual(blocks[0].after?.map((x) => x.type), ["sticker", "image"]);
+    assert.match(blocks[0].html, /안녕하세요/);
+    assert.match(blocks[0].html, /테스트블로거입니다/);
+    assert.deepEqual(blocks[1].after?.map((x) => x.type), ["image"]);
+    assert.deepEqual(blocks[2].after?.map((x) => x.type), ["image", "sticker"]);
+    assert.deepEqual(blocks[3].after?.map((x) => x.type), ["sticker"]);
+    assert.match(blocks[4].html, /정리합니다/);
+
+    const middleSummary = buildBodyBlocks([
+      "안녕하세요.",
+      "오늘도 건강한 하루를 이야기하는",
+      "테스트블로거입니다.",
+      "",
+      "## 정리 전에 확인할 것",
+      "본문입니다.",
+      "",
+      "## 마무리",
+      "끝입니다.",
+    ].join("\n"), JSON.stringify(payload));
+    assert.ok(middleSummary?.some((block) => block.after?.some((insert) => insert.type === "image" && insert.filePath.endsWith("body-0-test.jpg"))));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function testPublisherImageContract() {
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/naver-publisher.ts"), "utf8");
+  assert.doesNotMatch(source, /triggerImageUpload\(page, ins\.filePath, onStep, imageStep\)\.catch/);
+  assert.match(source, /afterCount <= beforeCount/);
+  assert.match(source, /이미지 삽입 확인 실패/);
+}
+
+async function testPublishedPatchPreservesSchedule() {
+  const conn = db();
+  let topicId: number | null = null;
+  try {
+    const topic = conn
+      .prepare(
+        `INSERT INTO topics (title, keyword, category, difficulty, status, sort_order)
+         VALUES (?, ?, ?, 1, 'scheduled', 999999)`
+      )
+      .run("테스트 발행 상태 변경", "테스트키워드", "생활건강::몸 건강정보");
+    topicId = Number(topic.lastInsertRowid);
+
+    const draft = conn
+      .prepare(
+        `INSERT INTO drafts (topic_id, title, body_md, tags, meta_description, tistory_category, generated_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+      )
+      .run(topicId, "테스트 초안", "안녕하세요.", "테스트", "테스트 설명", "생활건강::몸 건강정보");
+    const draftId = Number(draft.lastInsertRowid);
+    const imageDir = dataPath("thumbnails", String(draftId));
+    await fs.mkdir(imageDir, { recursive: true });
+    await fs.writeFile(path.join(imageDir, "cover-test.jpg"), "cover");
+
+    conn
+      .prepare(
+        `INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status, naver_post_url, submitted_at)
+         VALUES (?, datetime('now'), 'morning', 'submitted_unverified', ?, datetime('now'))`
+      )
+      .run(draftId, "https://blog.naver.com/test-blog/9999999999");
+
+    const res = await patchTopic(
+      new Request(`http://localhost/api/topics/${topicId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "published" }),
+      }),
+      { params: Promise.resolve({ id: String(topicId) }) }
+    );
+
+    assert.equal(res.status, 200);
+    const schedule = conn
+      .prepare("SELECT status, naver_post_url FROM publish_schedules WHERE draft_id = ?")
+      .get(draftId) as { status: string; naver_post_url: string | null } | undefined;
+
+    assert.ok(schedule);
+    assert.equal(schedule.status, "submitted");
+    assert.equal(schedule.naver_post_url, "https://blog.naver.com/test-blog/9999999999");
+  } finally {
+    if (topicId != null) conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+async function testTopicStatusTransitions() {
+  assert.equal(canTransitionTopicStatus("review", "review_done"), true);
+  assert.equal(canTransitionTopicStatus("scheduled", "review_done"), true);
+  assert.equal(canTransitionTopicStatus("scheduled", "published"), true);
+  assert.equal(canTransitionTopicStatus("queued", "published"), false);
+  assert.equal(canTransitionTopicStatus("published", "queued"), false);
+
+  const conn = db();
+  const topic = conn
+    .prepare(
+      `INSERT INTO topics (title, keyword, category, difficulty, status)
+       VALUES (?, ?, ?, 1, 'queued')`
+    )
+    .run("비정상 상태 전환", "상태전환", "생활건강::몸 건강정보");
+  const topicId = Number(topic.lastInsertRowid);
+  try {
+    const response = await patchTopic(
+      new Request(`http://localhost/api/topics/${topicId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "published" }),
+      }),
+      { params: Promise.resolve({ id: String(topicId) }) }
+    );
+    assert.equal(response.status, 409);
+    const row = conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId) as { status: string };
+    assert.equal(row.status, "queued");
+  } finally {
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+async function testReviewCompletionGate() {
+  const conn = db();
+  let topicId: number | null = null;
+  try {
+    const topic = conn
+      .prepare(
+        `INSERT INTO topics (title, keyword, category, difficulty, status)
+         VALUES (?, ?, ?, 1, 'review')`
+      )
+      .run("검토 완료 조건 테스트", "검토조건", "생활건강::몸 건강정보");
+    topicId = Number(topic.lastInsertRowid);
+    const draft = conn
+      .prepare(
+        `INSERT INTO drafts (topic_id, title, body_md, tags, meta_description, tistory_category, quality_report, generated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+      )
+      .run(
+        topicId,
+        "검토 완료 조건 테스트 초안",
+        "충분한 본문입니다.",
+        "검토조건",
+        "검토 조건 설명",
+        "생활건강::몸 건강정보",
+        JSON.stringify({ overallScore: 55, safetyScore: 70, checks: [{ status: "bad" }] })
+      );
+    const draftId = Number(draft.lastInsertRowid);
+    const reviewImageDir = dataPath("thumbnails", String(draftId));
+    await fs.mkdir(reviewImageDir, { recursive: true });
+    await fs.writeFile(path.join(reviewImageDir, "cover-test.jpg"), "cover");
+
+    const blocked = await patchTopic(
+      new Request(`http://localhost/api/topics/${topicId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "review_done" }),
+      }),
+      { params: Promise.resolve({ id: String(topicId) }) }
+    );
+    // 품질·안전 점수는 게이트에서 제외됐다. 낮은 품질이어도 품질 사유로는 막지 않고,
+    // 발행이 깨지는 조건(여기서는 대표 이미지 없음)만 막는다.
+    assert.equal(blocked.status, 422);
+    const blockedBody = await blocked.json() as { reasons?: string[] };
+    assert.ok(!blockedBody.reasons?.some((reason) => reason.includes("품질 점수")));
+    assert.ok(!blockedBody.reasons?.some((reason) => reason.includes("안전 점수")));
+    assert.ok(blockedBody.reasons?.some((reason) => reason.includes("대표 이미지")));
+
+    const payload: BodyImagesPayload = {
+      generatedAt: new Date().toISOString(),
+      images: [{
+        sectionIndex: -1,
+        heading: "대표 이미지",
+        imageUrl: `/api/drafts/${draftId}/thumbnails/images/cover-test.jpg`,
+        status: "done",
+      }],
+    };
+    conn
+      .prepare("INSERT INTO draft_body_images (draft_id, payload, generated_at) VALUES (?, ?, datetime('now'))")
+      .run(draftId, JSON.stringify(payload));
+    assert.deepEqual(reviewCompletionIssues(topicId), []);
+
+    const completed = await patchTopic(
+      new Request(`http://localhost/api/topics/${topicId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "review_done" }),
+      }),
+      { params: Promise.resolve({ id: String(topicId) }) }
+    );
+    assert.equal(completed.status, 200);
+    const row = conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId) as { status: string };
+    assert.equal(row.status, "review_done");
+
+    // 품질·안전 점수를 낮춰도 게이트에서 제외됐으므로 review_done 유지가 막히지 않는다.
+    conn.prepare("UPDATE drafts SET quality_report = ? WHERE id = ?").run(
+      JSON.stringify({ overallScore: 40, safetyScore: 50, checks: [{ status: "bad" }] }),
+      draftId
+    );
+    const sameStateAllowed = await patchTopic(
+      new Request(`http://localhost/api/topics/${topicId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "review_done" }),
+      }),
+      { params: Promise.resolve({ id: String(topicId) }) }
+    );
+    assert.equal(sameStateAllowed.status, 200);
+
+    const edited = await patchDraft(
+      new Request(`http://localhost/api/drafts/${draftId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body_md: "검토 완료 후 변경된 본문" }),
+      }),
+      { params: Promise.resolve({ id: String(draftId) }) }
+    );
+    assert.equal(edited.status, 200);
+    assert.equal(
+      (conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId) as { status: string }).status,
+      "review"
+    );
+
+    conn.prepare("UPDATE drafts SET body_md = ?, quality_report = ? WHERE id = ?").run(
+      "## 새 본문 섹션\n내용입니다.\n\n## 마무리\n정리합니다.",
+      JSON.stringify({ overallScore: 75, safetyScore: 90, checks: [{ status: "good" }] }),
+      draftId
+    );
+    assert.ok(reviewCompletionIssues(topicId).some((reason) => reason.includes("본문 소제목 이미지")));
+
+    conn.prepare("UPDATE topics SET status = 'scheduled' WHERE id = ?").run(topicId);
+    const scheduledEdit = await patchDraft(
+      new Request(`http://localhost/api/drafts/${draftId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body_md: "예약 후 변경 시도" }),
+      }),
+      { params: Promise.resolve({ id: String(draftId) }) }
+    );
+    assert.equal(scheduledEdit.status, 409);
+    const scheduledImages = startImageGeneration(draftId);
+    assert.equal(scheduledImages.ok, false);
+    if (!scheduledImages.ok) assert.equal(scheduledImages.status, 409);
+    const scheduledImageRegeneration = await regenerateDraftImage(
+      new Request(`http://localhost/api/drafts/${draftId}/body-images/regenerate?section=-1`, { method: "POST" }),
+      { params: Promise.resolve({ id: String(draftId) }) }
+    );
+    assert.equal(scheduledImageRegeneration.status, 409);
+    const scheduledImageDelete = await deleteDraftImages(
+      new Request(`http://localhost/api/drafts/${draftId}/thumbnails`, { method: "DELETE" }),
+      { params: Promise.resolve({ id: String(draftId) }) }
+    );
+    assert.equal(scheduledImageDelete.status, 409);
+  } finally {
+    if (topicId != null) conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+function testVerifiedPublishSync() {
+  const conn = db();
+  const topicIds: number[] = [];
+  try {
+    for (const scheduleStatus of ["submitted", "submitted_unverified"] as const) {
+      const topic = conn
+        .prepare(
+          `INSERT INTO topics (title, keyword, category, difficulty, status)
+           VALUES (?, ?, ?, 1, 'scheduled')`
+        )
+        .run(`발행 동기화 ${scheduleStatus}`, scheduleStatus, "생활건강::몸 건강정보");
+      const topicId = Number(topic.lastInsertRowid);
+      topicIds.push(topicId);
+      const draft = conn
+        .prepare(
+          `INSERT INTO drafts (topic_id, title, body_md, tags, meta_description, tistory_category, generated_at)
+           VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+        )
+        .run(topicId, scheduleStatus, "본문", "태그", "설명", "생활건강::몸 건강정보");
+      conn
+        .prepare(
+          `INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status, submitted_at)
+           VALUES (?, datetime('now', '-1 hour'), 'morning', ?, datetime('now', '-2 hour'))`
+        )
+        .run(Number(draft.lastInsertRowid), scheduleStatus);
+    }
+
+    assert.equal(syncPublishedStatus(), 1);
+    const statuses = topicIds.map((id) =>
+      (conn.prepare("SELECT status FROM topics WHERE id = ?").get(id) as { status: string }).status
+    );
+    assert.deepEqual(statuses, ["published", "scheduled"]);
+  } finally {
+    const remove = conn.prepare("DELETE FROM topics WHERE id = ?");
+    for (const topicId of topicIds) remove.run(topicId);
+  }
+}
+
+async function testWaitForJobFinalCancelled() {
+  const key = `test:cancel:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const { job } = getOrCreateJob(key, "draft", { abortable: true });
+  const waiting = waitForJobFinal(job);
+  emitFinal(job, "cancelled", "cancelled", { message: "테스트 취소" });
+  await assert.rejects(waiting, /테스트 취소/);
+  removeJob(key);
+}
+
+function testJobSubscribeWithoutReplay() {
+  const key = `test:no-replay:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const { job } = getOrCreateJob(key, "thumbnails");
+  const received: string[] = [];
+  try {
+    emitProgress(job, "image", { sectionIndex: 0 });
+    const detach = subscribe(job, (event) => {
+      received.push(event.type);
+    }, { replay: false });
+    assert.deepEqual(received, []);
+    emitProgress(job, "image", { sectionIndex: 1 });
+    assert.deepEqual(received, ["image"]);
+    detach();
+  } finally {
+    emitFinal(job, "cancelled", "cancelled", { message: "테스트 정리" });
+    removeJob(key);
+  }
+}
+
+async function testNaverOperationLock() {
+  const lease = tryAcquireNaverOperation("test-primary", "테스트 작업");
+  assert.ok(lease);
+  assert.equal(currentNaverOperation()?.owner, "test-primary");
+  assert.equal(tryAcquireNaverOperation("test-conflict", "충돌 작업"), null);
+
+  await assert.rejects(
+    runWithNaverOperation(lease, async () => {
+      const nested = tryAcquireNaverOperation("test-nested", "중첩 작업");
+      assert.ok(nested?.reentrant);
+      throw new Error("의도한 실패");
+    }),
+    /의도한 실패/
+  );
+  assert.equal(currentNaverOperation(), undefined);
+
+  const next = tryAcquireNaverOperation("test-next", "다음 작업");
+  assert.ok(next);
+  await runWithNaverOperation(next, async () => {});
+  assert.equal(currentNaverOperation(), undefined);
+}
+
+async function testPublishOperationConflict() {
+  const lease = tryAcquireNaverOperation("test-blocker", "테스트 점유 작업");
+  assert.ok(lease);
+  try {
+    const result = startPublishJob();
+    assert.equal(result.job, undefined);
+    assert.equal(result.conflict, "테스트 점유 작업");
+    const neighbor = startNeighborJob("neighbor-feed-like", async () => ({}));
+    assert.equal(neighbor.job, undefined);
+    assert.equal(neighbor.conflict, "테스트 점유 작업");
+  } finally {
+    await runWithNaverOperation(lease, async () => {});
+  }
+}
+
+async function testDraftImageRouteConflict() {
+  const conn = db();
+  let topicId: number | null = null;
+  let lease: ReturnType<typeof tryAcquireDraftImageLock> = null;
+  try {
+    const topic = conn
+      .prepare(
+        `INSERT INTO topics (title, keyword, category, difficulty, status)
+         VALUES (?, ?, ?, 1, 'review')`
+      )
+      .run("이미지 잠금 테스트", "이미지잠금", "생활건강::몸 건강정보");
+    topicId = Number(topic.lastInsertRowid);
+    const draft = conn
+      .prepare(
+        `INSERT INTO drafts (topic_id, title, body_md, tags, meta_description, tistory_category, generated_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+      )
+      .run(topicId, "이미지 잠금 초안", "## 본문\n내용", "태그", "설명", "생활건강::몸 건강정보");
+    const draftId = Number(draft.lastInsertRowid);
+    lease = tryAcquireDraftImageLock(draftId, "전체 이미지 생성");
+    assert.ok(lease);
+
+    const response = await regenerateDraftImage(
+      new Request(`http://localhost/api/drafts/${draftId}/body-images/regenerate?section=-1`, { method: "POST" }),
+      { params: Promise.resolve({ id: String(draftId) }) }
+    );
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error?: string };
+    assert.match(body.error ?? "", /전체 이미지 생성/);
+  } finally {
+    if (lease) releaseDraftImageLock(lease);
+    if (topicId != null) conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+function testDraftImageLock() {
+  const first = tryAcquireDraftImageLock(1001, "전체 생성");
+  const otherDraft = tryAcquireDraftImageLock(1002, "개별 재생성");
+  assert.ok(first);
+  assert.ok(otherDraft);
+  assert.equal(currentDraftImageOperation(1001), "전체 생성");
+  assert.equal(tryAcquireDraftImageLock(1001, "개별 재생성"), null);
+  releaseDraftImageLock(first);
+  const retry = tryAcquireDraftImageLock(1001, "개별 재생성");
+  assert.ok(retry);
+  releaseDraftImageLock(retry);
+  releaseDraftImageLock(otherDraft);
+}
+
+function testImageJobResultClassification() {
+  const cover = { sectionIndex: -1, heading: "대표", imageUrl: "/cover.jpg", status: "done" as const };
+  const body = { sectionIndex: 0, heading: "본문", imageUrl: "/body.jpg", status: "done" as const };
+  const failedBody = { sectionIndex: 0, heading: "본문", imageUrl: null, status: "failed" as const };
+
+  assert.equal(classifyImageJobResult([cover, body]).outcome, "success");
+  assert.equal(classifyImageJobResult([cover, failedBody]).outcome, "partial");
+  assert.equal(classifyImageJobResult([failedBody]).outcome, "error");
+  assert.equal(classifyImageJobResult([cover], "generator crashed").outcome, "error");
+  assert.deepEqual(mergePartialImages([cover, failedBody], [body]), [cover, body]);
+}
+
+async function testBackupRestoreRoundTrip() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "naver-blog-backup-test-"));
+  const databasePath = path.join(root, "data", "studio.db");
+  const backupDir = path.join(root, "backups", "snapshot");
+  const safetyBackupDir = path.join(root, "backups", "before-restore");
+  await fs.mkdir(path.dirname(databasePath), { recursive: true });
+  await fs.mkdir(path.join(root, "data", "thumbnails", "1"), { recursive: true });
+  await fs.mkdir(path.join(root, ".playwright-session"), { recursive: true });
+  await fs.writeFile(path.join(root, "data", "thumbnails", "1", "cover.jpg"), "original-image");
+  await fs.writeFile(path.join(root, "data", "naver-category-map.json"), "{\"version\":1}");
+  await fs.writeFile(path.join(root, ".playwright-session", "naver.json"), "{\"session\":true}");
+
+  const source = new Database(databasePath);
+  let setupError: unknown;
+  try {
+    source.pragma("journal_mode = WAL");
+    source.pragma("wal_autocheckpoint = 0");
+    source.exec("CREATE TABLE sample (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
+    source.prepare("INSERT INTO sample (value) VALUES (?)").run("before-backup");
+
+    const manifest = await createProjectBackup({ root, backupDir });
+    assert.equal(manifest.version, 2);
+    assert.ok(manifest.files.some((file) => file.path === "data/studio.db" && file.sha256.length === 64));
+    assert.equal(manifest.files.some((file) => file.path.endsWith("-wal") || file.path.endsWith("-shm")), false);
+    await verifyProjectBackup(backupDir);
+
+    source.prepare("INSERT INTO sample (value) VALUES (?)").run("after-backup");
+    await fs.writeFile(path.join(root, "data", "naver-category-map.json"), "{\"version\":2}");
+  } catch (error) {
+    setupError = error;
+  } finally {
+    source.close();
+  }
+  if (setupError) {
+    await fs.rm(root, { recursive: true, force: true });
+    throw setupError;
+  }
+
+  try {
+    const restored = await restoreProjectBackup({
+      root,
+      backupDir,
+      safetyBackupDir,
+      skipServerCheck: true,
+    });
+    assert.ok(restored.restored.includes("data/studio.db"));
+
+    const current = new Database(databasePath, { readonly: true });
+    const currentRows = current.prepare("SELECT value FROM sample ORDER BY id").all() as { value: string }[];
+    current.close();
+    assert.deepEqual(currentRows.map((row) => row.value), ["before-backup"]);
+    assert.equal(await fs.readFile(path.join(root, "data", "naver-category-map.json"), "utf8"), "{\"version\":1}");
+
+    const safety = new Database(path.join(safetyBackupDir, "data", "studio.db"), { readonly: true });
+    const safetyRows = safety.prepare("SELECT value FROM sample ORDER BY id").all() as { value: string }[];
+    safety.close();
+    assert.deepEqual(safetyRows.map((row) => row.value), ["before-backup", "after-backup"]);
+
+    const sessionPath = path.join(root, ".playwright-session", "naver.json");
+    await fs.rm(sessionPath, { force: true });
+    const noSessionBackup = path.join(root, "backups", "without-session");
+    await createProjectBackup({ root, backupDir: noSessionBackup });
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    await fs.writeFile(sessionPath, "{\"stale\":true}");
+    await restoreProjectBackup({
+      root,
+      backupDir: noSessionBackup,
+      safetyBackupDir: path.join(root, "backups", "before-missing-session-restore"),
+      skipServerCheck: true,
+    });
+    await assert.rejects(fs.stat(sessionPath), /ENOENT/);
+
+    await fs.appendFile(path.join(backupDir, "data", "studio.db"), "corrupt");
+    await assert.rejects(verifyProjectBackup(backupDir), /크기가 일치하지 않습니다|checksum/);
+
+    const legacyDir = path.join(root, "backups", "legacy");
+    await fs.mkdir(path.join(legacyDir, "data"), { recursive: true });
+    await fs.copyFile(databasePath, path.join(legacyDir, "data", "studio.db"));
+    await fs.writeFile(
+      path.join(legacyDir, "manifest.json"),
+      JSON.stringify({ createdAt: new Date().toISOString(), project: "naver-blog", copied: ["data/studio.db"] })
+    );
+    assert.equal(await verifyProjectBackup(legacyDir), null);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+async function testBackupCustomDataDirectory() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "naver-blog-custom-data-test-"));
+  const defaultData = path.join(root, "data");
+  const customData = path.join(root, "custom-data");
+  const backupDir = path.join(root, "backups", "custom-data");
+  try {
+    await fs.mkdir(defaultData, { recursive: true });
+    await fs.mkdir(customData, { recursive: true });
+    for (const [databasePath, value] of [
+      [path.join(defaultData, "studio.db"), "default"],
+      [path.join(customData, "studio.db"), "active-before"],
+    ] as const) {
+      const connection = new Database(databasePath);
+      connection.exec("CREATE TABLE sample (value TEXT NOT NULL)");
+      connection.prepare("INSERT INTO sample (value) VALUES (?)").run(value);
+      connection.close();
+    }
+    await fs.writeFile(path.join(customData, "naver-category-map.json"), "{\"active\":1}");
+    await createProjectBackup({ root, backupDir, dataDir: customData });
+
+    const active = new Database(path.join(customData, "studio.db"));
+    active.prepare("UPDATE sample SET value = ?").run("active-after");
+    active.close();
+    await fs.writeFile(path.join(customData, "naver-category-map.json"), "{\"active\":2}");
+
+    await restoreProjectBackup({
+      root,
+      backupDir,
+      safetyBackupDir: path.join(root, "backups", "before-custom-restore"),
+      skipServerCheck: true,
+      dataDir: customData,
+    });
+
+    const restored = new Database(path.join(customData, "studio.db"), { readonly: true });
+    assert.equal((restored.prepare("SELECT value FROM sample").get() as { value: string }).value, "active-before");
+    restored.close();
+    const untouched = new Database(path.join(defaultData, "studio.db"), { readonly: true });
+    assert.equal((untouched.prepare("SELECT value FROM sample").get() as { value: string }).value, "default");
+    untouched.close();
+    assert.equal(await fs.readFile(path.join(customData, "naver-category-map.json"), "utf8"), "{\"active\":1}");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+async function testLocalServerDetection() {
+  const server = createServer((_req, res) => res.end("ok"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    assert.equal(await isLocalServerRunning(address.port), true);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+}
+
+function testGenerationJobReuse() {
+  const topicId = 910001;
+  const draftId = 910002;
+  const draftKey = jobKey("draft", topicId);
+  const imageKey = jobKey("thumbnails", draftId);
+  const draftJob = getOrCreateJob(draftKey, "draft").job;
+  const imageJob = getOrCreateJob(imageKey, "thumbnails").job;
+  try {
+    const draftResult = startDraftGeneration(topicId);
+    assert.ok(draftResult.ok);
+    assert.equal(draftResult.created, false);
+    assert.equal(draftResult.job, draftJob);
+
+    const imageResult = startImageGeneration(draftId);
+    assert.ok(imageResult.ok);
+    assert.equal(imageResult.created, false);
+    assert.equal(imageResult.job, imageJob);
+  } finally {
+    emitFinal(draftJob, "cancelled", "cancelled", { message: "테스트 정리" });
+    emitFinal(imageJob, "cancelled", "cancelled", { message: "테스트 정리" });
+    removeJob(draftKey);
+    removeJob(imageKey);
+  }
+}
+
+function testDraftGenerationStateGuard() {
+  const conn = db();
+  const topic = conn
+    .prepare(
+      `INSERT INTO topics (title, keyword, category, difficulty, status)
+       VALUES (?, ?, ?, 1, 'review')`
+    )
+    .run("생성 상태 가드", "생성가드", "생활건강::몸 건강정보");
+  const topicId = Number(topic.lastInsertRowid);
+  try {
+    const result = startDraftGeneration(topicId);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.status, 409);
+    const missingImage = startImageGeneration(99999999);
+    assert.equal(missingImage.ok, false);
+    if (!missingImage.ok) assert.equal(missingImage.status, 404);
+  } finally {
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+async function testAutopilotGenerationBoundary() {
+  const source = await fs.readFile(path.join(process.cwd(), "src", "lib", "autopilot.ts"), "utf8");
+  assert.match(source, /startDraftGeneration\(t\.id\)/);
+  assert.match(source, /startImageGeneration\(draft\.id\)/);
+  assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/draft\//);
+  assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/drafts\/.*thumbnails/);
+  assert.doesNotMatch(source, /consumeSse/);
+  assert.match(source, /err instanceof GenerationTimeoutError\) return/);
+}
+
+function testSseClientParser() {
+  const parser = new SseParser();
+  assert.deepEqual(parser.push('event: progress\r\ndata: {"done":'), []);
+  const first = parser.push('1}\r\n\r\nevent: partial\ndata: {"message":"일부 실패"}\n\n');
+  assert.equal(first.length, 2);
+  assert.equal(first[0].type, "progress");
+  assert.deepEqual(first[0].data, { done: 1 });
+  assert.equal(first[1].type, "partial");
+
+  const multiline = parser.push('event: done\ndata: {"total":\ndata: 2}\n\n');
+  assert.equal(multiline[0].type, "done");
+  assert.deepEqual(multiline[0].data, { total: 2 });
+
+  assert.deepEqual(parser.push('event: error\ndata: {"message":"boom"}'), []);
+  const final = parser.finish();
+  assert.equal(final[0].type, "error");
+  assert.deepEqual(final[0].data, { message: "boom" });
+}
+
+async function testUiAccessibilityContracts() {
+  const root = process.cwd();
+  const [editPage, neighborsPage, sessionControl, errorPage, globalError, loadingPage, notFoundPage, topicCard, regenerateRoute] = await Promise.all([
+    fs.readFile(path.join(root, "src/app/edit/[id]/page.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/neighbors/page.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/naver-session-control.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/error.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/global-error.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/loading.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/not-found.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/home/topic-card.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/api/drafts/[id]/body-images/regenerate/route.ts"), "utf8"),
+  ]);
+  assert.match(editPage, /role="dialog"/);
+  assert.match(editPage, /aria-modal="true"/);
+  assert.match(editPage, /event\.key === "Escape"/);
+  assert.match(neighborsPage, /role="tablist"/);
+  assert.match(neighborsPage, /role="tabpanel"/);
+  assert.match(neighborsPage, /aria-selected=\{selected\}/);
+  assert.match(sessionControl, /htmlFor="naver-credential-id"/);
+  assert.match(errorPage, /unstable_retry/);
+  assert.match(globalError, /<html lang="ko">/);
+  assert.match(loadingPage, /role="status"/);
+  assert.match(notFoundPage, /href="\/"/);
+  assert.match(topicCard, /group-focus-within:opacity-100/);
+  assert.match(regenerateRoute, /if \(result\.status !== "done"\)/);
+  assert.ok(
+    regenerateRoute.indexOf('if (result.status !== "done")') < regenerateRoute.indexOf('SELECT payload FROM draft_body_images'),
+    "failed regeneration must return before overwriting cached payload"
+  );
+}
+
+function testHomePureHelpers() {
+  const topic = (id: number, status: TopicRow["status"], category = UI_SUGGEST_CATEGORIES[0]): TopicRow => ({
+    id,
+    title: `주제 ${id}`,
+    keyword: `키워드 ${id}`,
+    category,
+    difficulty: 1,
+    status,
+    draft_id: null,
+    scheduled_at: null,
+    schedule_status: null,
+    naver_post_url: null,
+    topic_source: null,
+    topic_intent: null,
+    topic_cluster: null,
+    topic_strategy: null,
+    suggestion_score: null,
+    suggestion_reason: null,
+    competition_score: null,
+    competition_summary: null,
+  });
+  const topics = [topic(1, "queued"), topic(2, "review"), topic(3, "archived")];
+  const grouped = groupBySection(topics);
+  assert.equal(grouped.candidates.length, UI_SUGGEST_CATEGORIES.length);
+  assert.deepEqual(grouped.candidates[0].items.map((item) => item.id), [2, 1]);
+  assert.equal(sectionOf("archived"), null);
+  assert.deepEqual(filterTopics(topics, "키워드 2", "all", "all").map((item) => item.id), [2]);
+  assert.equal(publishStepLabel("fill-title"), "제목 입력");
+  assert.ok(publishStepPercent("click-final-publish") > publishStepPercent("navigate"));
+}
+
+async function testHomeModuleBoundaries() {
+  const root = process.cwd();
+  const homeDir = path.join(root, "src", "app", "home");
+  const files = (await fs.readdir(homeDir)).filter((file) => /\.(ts|tsx)$/.test(file));
+  for (const file of files) {
+    const source = await fs.readFile(path.join(homeDir, file), "utf8");
+    assert.doesNotMatch(source, /from ["'][^"']*home-client["']/, `${file} must not import HomeClient`);
+  }
+  const homeClient = await fs.readFile(path.join(root, "src", "app", "home-client.tsx"), "utf8");
+  assert.match(homeClient, /const creatingRef = useRef/);
+  assert.match(homeClient, /const \[publishProgressMap, setPublishProgressMap\]/);
+  assert.doesNotMatch(homeClient, /function PublishButton\(/);
+  assert.doesNotMatch(homeClient, /function TopicCard\(/);
+  const page = await fs.readFile(path.join(root, "src", "app", "page.tsx"), "utf8");
+  assert.match(page, /import type \{ TopicRow \} from "\.\/home\/types"/);
+
+  const [publishControl, preflightRoute, draftGeneration, imageGeneration, backupScript] = await Promise.all([
+    fs.readFile(path.join(homeDir, "publish-control.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/api/publish/preflight/route.ts"), "utf8"),
+    fs.readFile(path.join(root, "src/lib/draft-generation.ts"), "utf8"),
+    fs.readFile(path.join(root, "src/lib/image-generation.ts"), "utf8"),
+    fs.readFile(path.join(root, "scripts/backup.ts"), "utf8"),
+  ]);
+  assert.match(publishControl, /pendingScheduleCount/);
+  assert.match(preflightRoute, /미처리 예약/);
+  assert.ok(
+    draftGeneration.indexOf("await llmStream.finalMessage()") < draftGeneration.indexOf('DELETE FROM drafts WHERE topic_id = ?'),
+    "old drafts must be deleted only after generation succeeds"
+  );
+  assert.doesNotMatch(imageGeneration, /DELETE FROM draft_body_images/);
+  assert.match(backupScript, /\^\\d\{8\}-\\d\{6\}\$/);
+}
+
+function testTopicStrategyScoring() {
+  assert.equal(inferTopicIntent("바나나 효능과 부작용 알아봐요", "바나나 효능"), "side_effect");
+
+  const result = scoreTopicSuggestion({
+    title: "바나나 보관방법 갈변 막는 법",
+    keyword: "바나나 보관방법",
+    category: "생활건강::몸 건강정보",
+    rationale: "자동완성에서 보관 의도가 확인됨",
+    trends: [{ text: "바나나", source: "datalab-food", meta: "식품 인기 3위" }],
+    longtails: ["바나나 효능", "바나나 보관방법", "바나나 칼로리"],
+    topKeywords: [{ keyword: "바나나 효능", posts: 1, avgSympathy: 5, avgComment: 1 }],
+    existing: [
+      { title: "바나나 효능 부작용 정리", keyword: "바나나 효능", category: "생활건강::몸 건강정보" },
+    ],
+    competition: { opportunityScore: 62, summary: "경쟁 보통: 상위 10개 중 키워드일치 2, 의도일치 1" },
+  });
+
+  assert.equal(result.intent, "storage");
+  assert.equal(result.cluster, "바나나");
+  assert.equal(result.strategy, "trend");
+  assert.match(result.source, /autocomplete/);
+  assert.ok(result.score >= 70);
+}
+
+function testSuggestionCategoryGuard() {
+  const requested = ["생활건강::몸 건강정보"];
+  assert.equal(validCategory("생활건강::몸 건강정보", requested), requested[0]);
+  assert.equal(validCategory("리빙::리빙 정보", requested), requested[0]);
+  assert.equal(validCategory("알 수 없는 카테고리", requested), requested[0]);
+}
+
+async function testSuggestionCountGuard() {
+  const response = await suggestTopics(new Request("http://localhost/api/topics/suggest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ count: 11 }),
+  }));
+  assert.equal(response.status, 400);
+}
+
+function testBlogCompetitionScoring() {
+  const html = [
+    '<a class="title_link">바나나 효능 부작용 정리</a>',
+    '<a class="title_link">바나나 보관방법 갈변 막는 법</a>',
+    '<a class="title_link">바나나 냉장보관 해도 될까</a>',
+    '{"source":"네이버 블로그","title":"<mark>바나나</mark> 냉동 보관 팁","titleHref":"https://blog.naver.com/a/1"}',
+  ].join("\n");
+  const titles = extractBlogSearchTitles(html);
+  assert.deepEqual(titles, [
+    "바나나 효능 부작용 정리",
+    "바나나 보관방법 갈변 막는 법",
+    "바나나 냉장보관 해도 될까",
+    "바나나 냉동 보관 팁",
+  ]);
+
+  const result = scoreBlogCompetition({
+    query: "바나나 보관방법",
+    title: "바나나 보관방법 갈변 막는 법",
+    keyword: "바나나 보관방법",
+    titles,
+  });
+  assert.ok(result.opportunityScore < 65);
+  assert.match(result.summary, /경쟁/);
+}
+
+function testTopicPortfolioSelection() {
+  const items = [
+    { category: "A", strategy: "trend" as const, score: 80, id: "trend" },
+    { category: "A", strategy: "longtail" as const, score: 75, id: "longtail" },
+    { category: "A", strategy: "evergreen" as const, score: 70, id: "evergreen" },
+    { category: "A", strategy: "trend" as const, score: 95, id: "trend2" },
+  ];
+  const picked = selectTopicPortfolio(items, 3);
+  assert.equal(picked.length, 3);
+  assert.ok(picked.some((item) => item.strategy === "trend"));
+  assert.ok(new Set(picked.map((item) => item.strategy)).size >= 2);
+
+  // 카테고리별 차등 배분(Record) — 카테고리마다 다른 몫을 적용한다.
+  const mixed = [
+    ...items,
+    { category: "B", strategy: "trend" as const, score: 90, id: "b-trend" },
+    { category: "B", strategy: "longtail" as const, score: 60, id: "b-longtail" },
+  ];
+  const perCategory = selectTopicPortfolio(mixed, { A: 2, B: 1 });
+  assert.equal(perCategory.filter((item) => item.category === "A").length, 2);
+  assert.equal(perCategory.filter((item) => item.category === "B").length, 1);
+  // 배분에 없는 카테고리는 0으로 취급해 아무것도 뽑지 않는다.
+  assert.equal(selectTopicPortfolio(mixed, { A: 1 }).length, 1);
+}
+
+// 성과 기반 차등 배분 — 저성과 카테고리는 몫이 줄고, 상한 카테고리는 주 1건으로 묶인다.
+function testCategoryAllocation() {
+  const alloc = allocateCategoryCounts([...SUGGEST_CATEGORIES], 3);
+  assert.equal(alloc["생활건강::몸 건강정보"], 3);
+  assert.equal(alloc["생활건강::부모님 건강"], 3);
+  // 마음건강 심리(0.5)·꿈 심리(0.35)는 실측 조회수가 낮아 몫을 깎는다.
+  assert.ok(alloc["생활건강::마음건강 심리"] < 3);
+  assert.ok(alloc["생활건강::꿈 심리"] < alloc["생활건강::마음건강 심리"]);
+  // 가중치가 있어도 최소 1개는 보장한다(카테고리가 완전히 굶지 않게).
+  for (const cat of SUGGEST_CATEGORIES) assert.ok(alloc[cat] >= 1, `${cat} 몫이 0`);
+  // perCategory=0이면 전부 0.
+  assert.deepEqual(allocateCategoryCounts(["생활건강::꿈 심리"], 0), { "생활건강::꿈 심리": 0 });
+
+  assert.equal(categoryWeeklyCap("생활건강::꿈 심리"), 1);
+  assert.equal(categoryWeeklyCap("생활건강::몸 건강정보"), null);
+}
+
+// 카테고리 정의의 단일 진실 원천 정합성 — 옵션/가이드/테마가 서로 어긋나면 발행이 조용히 깨진다.
+function testCategoryDefinitionsConsistent() {
+  for (const cat of CATEGORY_OPTIONS) {
+    assert.ok(CATEGORY_GUIDES[cat], `가이드 없는 카테고리 옵션: ${cat}`);
+  }
+  for (const cat of SUGGEST_CATEGORIES) {
+    assert.ok(CATEGORY_OPTIONS.includes(cat as (typeof CATEGORY_OPTIONS)[number]), `옵션에 없는 추천 카테고리: ${cat}`);
+    assert.ok(categoryTheme(cat), `테마 없는 추천 카테고리: ${cat}`);
+  }
+  // 화면 필터용 목록은 추천 대상과 순서까지 일치해야 한다.
+  assert.deepEqual(UI_SUGGEST_CATEGORIES, [...SUGGEST_CATEGORIES]);
+  // 꿈 소재는 마음건강 심리에서 분리됐다 — 가이드가 다시 끌어오면 안 된다.
+  assert.match(CATEGORY_GUIDES["생활건강::마음건강 심리"], /꿈 심리/);
+  assert.match(CATEGORY_GUIDES["생활건강::꿈 심리"], /수면/);
+  // 카테고리별 색상 스타일이 폴백(생활건강 일반)으로 새지 않아야 한다.
+  assert.equal(categoryStyle("생활건강::꿈 심리").label, "꿈 심리");
+  assert.equal(categoryStyle("생활건강::부모님 건강").label, "부모님 건강");
+}
+
+function testContentQuality() {
+  const body = [
+    "안녕하세요.",
+    "오늘도 건강한 하루를 이야기하는",
+    "테스트블로거입니다.",
+    "마른기침 원인이 궁금해서 찾아오신 분들이 많습니다.",
+    "저도 직접 오래가는 기침을 겪어 확인할 부분을 기록했습니다.",
+    "",
+    "## 마른기침 원인",
+    "건조한 공기와 후비루가 흔한 원인입니다.",
+    "",
+    ":::quote",
+    "기침은 기간과 동반 증상을 함께 봐야 합니다.",
+    ":::",
+    "",
+    "## 집에서 할 수 있는 관리",
+    "실내 습도를 조절하고 따뜻한 물을 조금씩 마십니다.",
+    "",
+    ":::quote",
+    "따뜻한 물을 조금씩 자주 마셨습니다.",
+    ":::",
+    "",
+    "## 병원에 가야 하는 경우",
+    "2주 이상 지속되면 전문의 상담을 권합니다.",
+    "질병관리청 자료를 참고하면 증상 지속 기간을 함께 확인하는 것이 좋습니다.",
+    "",
+    ":::quote",
+    "오래가면 혼자 판단하지 않는 게 중요합니다.",
+    ":::",
+    "",
+    "## 마무리",
+    "마른기침은 원인이 다양해 몸 상태를 살피는 게 중요합니다.",
+  ].join("\n");
+
+  const candidates = buildTitleCandidates({ title: "마른기침 원인과 관리법", keyword: "마른기침 원인", bodyMd: body });
+  assert.ok(candidates.length >= 3);
+  assert.ok(candidates[0].score >= candidates[candidates.length - 1].score);
+
+  const report = analyzeDraftQuality({ title: "마른기침 원인과 관리법", keyword: "마른기침 원인", bodyMd: body });
+  assert.ok(report.overallScore >= 60);
+  assert.ok(report.checks.some((check) => check.label === "근거/안전"));
+  assert.ok(Array.isArray(report.recommendations));
+  // AI 티 패턴 검사 — 구어 어미 남발 + 첫째/둘째 나열이 bad로 잡혀야 한다
+  const aiTellBody = body + "\n\n좋더라고요.\n편하더라고요.\n낫더라고요.\n싸더라고요.\n**첫째, 습도.** 관리가 중요합니다. 둘째, 수분 섭취입니다.";
+  const aiTellReport = analyzeDraftQuality({ title: "마른기침 원인과 관리법", keyword: "마른기침 원인", bodyMd: aiTellBody });
+  const aiTellCheck = aiTellReport.checks.find((c) => c.label === "AI 티 패턴");
+  assert.ok(aiTellCheck && aiTellCheck.status === "bad", "AI tell patterns must be flagged");
+  const cleanCheck = analyzeDraftQuality({ title: "마른기침 원인과 관리법", keyword: "마른기침 원인", bodyMd: body }).checks.find((c) => c.label === "AI 티 패턴");
+  assert.equal(cleanCheck?.status, "good");
+}
+
+function blueprintQualityBody(): string {
+  return `제가 직접 처음 시도했을 때 실패한 이유를 기록했습니다.
+
+## 처음 실패한 장면
+당시 양을 잘못 잡아 불편을 직접 확인했습니다.
+
+:::quote
+첫 실패의 조건부터 적었습니다.
+:::
+
+## 조건을 바꾼 과정
+저는 원인을 살핀 뒤 한 조건만 바꿔 다시 시도했습니다.
+
+:::quote
+한 번에는 한 조건만 바꿨습니다.
+:::
+
+## 다시 확인한 차이
+같은 시간에 직접 비교했고 이전보다 나았지만 한계도 느꼈습니다.
+
+:::quote
+전후를 같은 기준으로 봤습니다.
+:::
+
+## 마지막 체크리스트
+직접 다시 할 때 확인할 항목입니다.
+
+:::quote
+불편하면 바로 멈추기로 했습니다.
+:::
+
+- 첫 용량 확인
+- 불편 신호 기록
+- 한 조건만 변경
+
+## 마무리
+제 판단은 효과가 있었던 조정만 유지하고 불편하면 중단하는 것입니다.`;
+}
+
+function testBlueprintContentQuality() {
+  const structure = STRUCTURE_ARCHETYPES[1];
+  const blueprint = { experienceArchetype: "실패후조정", structureArchetype: structure };
+  const goodBody = blueprintQualityBody();
+  const good = analyzeDraftQuality({ title: "실패 뒤 조정한 기록", keyword: "조정 기록", bodyMd: goodBody, blueprint });
+  for (const label of ["소제목 구조", "시각적 호흡", "경험 구성", "체크리스트 계약", "마무리 계약"]) {
+    assert.equal(good.checks.find((check) => check.label === label)?.status, "good", `${label} must be good`);
+  }
+
+  const warnBody = goodBody
+    .replace(/\n## 다시 확인한 차이[\s\S]*?:::quote\n전후를 같은 기준으로 봤습니다\.\n:::\n/, "\n")
+    .replace("- 한 조건만 변경\n", "");
+  const warn = analyzeDraftQuality({ title: "실패 뒤 조정한 기록", keyword: "조정 기록", bodyMd: warnBody, blueprint });
+  assert.equal(warn.checks.find((check) => check.label === "소제목 구조")?.status, "bad");
+  assert.equal(warn.checks.find((check) => check.label === "시각적 호흡")?.status, "bad");
+  assert.equal(warn.checks.find((check) => check.label === "체크리스트 계약")?.status, "bad");
+  const fakeQuote = analyzeDraftQuality({
+    title: "실패 뒤 조정한 기록",
+    keyword: "조정 기록",
+    bodyMd: goodBody.replace(":::quote\n", ":::quoteX\n"),
+    blueprint,
+  });
+  assert.equal(fakeQuote.checks.find((check) => check.label === "시각적 호흡")?.status, "bad");
+  const unclosedQuote = analyzeDraftQuality({
+    title: "실패 뒤 조정한 기록",
+    keyword: "조정 기록",
+    bodyMd: goodBody.replace(":::quote\n한 번에는 한 조건만 바꿨습니다.\n:::", ":::quote\n한 번에는 한 조건만 바꿨습니다."),
+    blueprint,
+  });
+  assert.equal(unclosedQuote.checks.find((check) => check.label === "마크다운 블록")?.status, "bad");
+  const scatteredChecklist = analyzeDraftQuality({
+    title: "실패 뒤 조정한 기록",
+    keyword: "조정 기록",
+    bodyMd: goodBody.replace("- 첫 용량 확인\n- 불편 신호 기록\n- 한 조건만 변경", "- 첫 용량 확인\n설명 문장\n- 불편 신호 기록\n다른 설명\n- 한 조건만 변경"),
+    blueprint,
+  });
+  assert.equal(scatteredChecklist.checks.find((check) => check.label === "체크리스트 계약")?.status, "bad");
+  const quoteAfterChecklist = analyzeDraftQuality({
+    title: "실패 뒤 조정한 기록",
+    keyword: "조정 기록",
+    bodyMd: goodBody.replace(
+      ":::quote\n불편하면 바로 멈추기로 했습니다.\n:::\n\n- 첫 용량 확인\n- 불편 신호 기록\n- 한 조건만 변경",
+      "- 첫 용량 확인\n- 불편 신호 기록\n- 한 조건만 변경\n\n:::quote\n불편하면 바로 멈추기로 했습니다.\n:::"
+    ),
+    blueprint,
+  });
+  assert.equal(quoteAfterChecklist.checks.find((check) => check.label === "체크리스트 계약")?.status, "bad");
+
+  const badBody = `일반 원리를 설명합니다.
+
+## 정보
+기준입니다.
+
+:::quote
+짧은 정보입니다.
+:::
+
+## 사용법
+방법입니다.
+
+## 결론
+내용을 요약합니다.`;
+  const bad = analyzeDraftQuality({ title: "일반 정보", keyword: null, bodyMd: badBody, blueprint });
+  for (const label of ["소제목 구조", "시각적 호흡", "경험 구성", "체크리스트 계약", "마무리 계약"]) {
+    assert.equal(bad.checks.find((check) => check.label === label)?.status, "bad", `${label} must be bad`);
+  }
+
+  const fallback = analyzeDraftQuality({ title: "기존 초안", keyword: null, bodyMd: goodBody.replace(/\n## 마지막 체크리스트[\s\S]*?(?=\n## 마무리)/, "") });
+  assert.equal(fallback.checks.find((check) => check.label === "소제목 구조")?.status, "good");
+  assert.equal(fallback.checks.find((check) => check.label === "시각적 호흡")?.status, "good");
+  assert.equal(fallback.checks.some((check) => check.label === "체크리스트 계약"), false);
+}
+
+function testImagePrompts() {
+  const ctx = {
+    draftId: 1,
+    title: "마른기침 원인과 집에서 하는 관리법",
+    category: "생활건강::몸 건강정보",
+    bodySummary: "마른기침이 오래갈 때 건조한 공기, 후비루, 역류성 식도염 같은 원인을 살피고 집에서 할 수 있는 관리법을 정리합니다.",
+  };
+  const cover = buildRepresentativePrompt(ctx);
+  assert.match(cover, /본문 요약/);
+  assert.match(cover, /성별·연령대/);
+  assert.match(cover, /특정 연령대로 고정하지 않는다/);
+  assert.doesNotMatch(cover, /40~50대/);
+  assert.match(cover, /글자·로고·워터마크/);
+
+  const body = buildBodyImagePrompt(ctx, "집에서 할 수 있는 관리", "실내 습도를 조절하고 따뜻한 물을 자주 마시는 내용입니다.");
+  assert.match(body, /섹션 내용 요약/);
+  assert.match(body, /실내 습도/);
+  assert.match(body, /대표 이미지와 똑같은 구도/);
+}
+
+function testNeighborTemplateQuality() {
+  const risky = analyzeTemplateRisk("잘 보고 구독하고 갑니다. 제 블로그도 놀러오세요 :) 반사 부탁드려요");
+  assert.equal(risky.level, "risky");
+  assert.ok(risky.reasons.includes("상호반응 요구"));
+  assert.ok(risky.reasons.includes("자기 블로그 유도"));
+
+  const warn = analyzeTemplateRisk("잘 봤어요!");
+  assert.equal(warn.level, "warn");
+
+  const summary = summarizeTemplateRisks(["좋은 글 잘 읽었습니다. 정리해주신 내용이 도움이 됐어요.", "공감 꾹 누르고 갑니다", "반사 부탁드려요"]);
+  assert.deepEqual(summary, { risky: 1, warn: 1 });
+  const safe = safeCommentTemplates(["반사 부탁드려요", "제 블로그도 놀러오세요"]);
+  assert.ok(safe.length > 0);
+  assert.notEqual(pickCommentTemplate(["반사 부탁드려요", "제 블로그도 놀러오세요"]), "반사 부탁드려요");
+
+  // 최근 사용 회피 — 균등 랜덤이면 직전 문구가 바로 다시 뽑힐 수 있다.
+  // 2026-07-31: 429건을 문구 30개로 돌려 문구당 평균 14회가 나갔다.
+  const pool = Array.from({ length: 12 }, (_, i) => `${i}번 글 정말 잘 읽었습니다. 정리해주셔서 고맙습니다.`);
+  const drawn = Array.from({ length: 120 }, () => pickCommentTemplate(pool));
+  for (let i = 1; i < drawn.length; i++) {
+    assert.notEqual(drawn[i], drawn[i - 1], "직전에 쓴 문구가 연달아 다시 뽑혔다");
+  }
+  // 후보가 1개뿐이면 회피할 수 없으므로 그 문구를 계속 반환해야 한다(무한루프/빈값 금지).
+  const only = "하나뿐인 문구입니다. 잘 읽었습니다.";
+  assert.equal(pickCommentTemplate([only]), only);
+  assert.equal(pickCommentTemplate([only]), only);
+}
+
+// 네이버 다이얼로그 문구를 '계정 차단(중단)'과 '그 블로그 개별 설정(계속)'으로 가른다.
+// 2026-07-31 사고: 계정 한도 응답 후에도 15회를 더 시도해 어뷰징 경고를 받았다.
+function testAccountLevelCommentBlock() {
+  assert.equal(isAccountLevelCommentBlock("이미 제한된 개수의 글을 등록하여 더이상 등록할 수 없습니다."), true);
+  assert.equal(isAccountLevelCommentBlock("로그인이 필요합니다."), true);
+  // 이웃 한 명의 스팸 차단 설정으로 전체 작업이 멈추면 안 된다.
+  assert.equal(
+    isAccountLevelCommentBlock("블로그 주인이 설정한 스팸 차단에 의해 댓글이 등록되지 않습니다."),
+    false
+  );
+  assert.equal(isAccountLevelCommentBlock("댓글을 허용하지 않는 글입니다."), false);
+}
+
+function testNeighborLikeHistory() {
+  const parsed = normalizePostIdentity("https://blog.naver.com/PostView.naver?blogId=test_blog&logNo=123456789");
+  assert.deepEqual(parsed, {
+    blogId: "test_blog",
+    logNo: "123456789",
+    postUrl: "https://blog.naver.com/test_blog/123456789",
+  });
+
+  const conn = db();
+  conn.prepare("DELETE FROM neighbor_like_history WHERE blog_id = ? AND log_no = ?").run("test_blog", "123456789");
+  assert.equal(hasRecentLikeHistory("test_blog", "123456789"), false);
+  recordLikeHistory({
+    source: "search",
+    blogId: "test_blog",
+    logNo: "123456789",
+    postUrl: "https://blog.naver.com/test_blog/123456789",
+    keyword: "테스트",
+    status: "liked",
+    message: "테스트 기록",
+  });
+  assert.equal(hasRecentLikeHistory("test_blog", "123456789"), true);
+  conn.prepare("DELETE FROM neighbor_like_history WHERE blog_id = ? AND log_no = ?").run("test_blog", "123456789");
+}
+
+function testNeighborCommentAttemptHistory() {
+  const conn = db();
+  conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run("comment_test_blog");
+  assert.equal(hasRecentSearchCommentForBlog("comment_test_blog"), false);
+  recordCommentAttempt({
+    source: "search",
+    blogId: "comment_test_blog",
+    logNo: "987654321",
+    postUrl: "https://blog.naver.com/comment_test_blog/987654321",
+    keyword: "테스트",
+    status: "commented",
+    message: "댓글 등록 완료",
+    commentText: "좋은 글 잘 읽었습니다.",
+  });
+  assert.equal(hasRecentSearchCommentForBlog("comment_test_blog"), true);
+  conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run("comment_test_blog");
+}
+
+function testNeighborActivitySummary() {
+  const conn = db();
+  conn.prepare("DELETE FROM neighbor_like_history WHERE blog_id = ?").run("summary_like_blog");
+  conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run("summary_comment_blog");
+  recordLikeHistory({
+    source: "search",
+    blogId: "summary_like_blog",
+    logNo: "111111111",
+    postUrl: "https://blog.naver.com/summary_like_blog/111111111",
+    status: "liked",
+  });
+  recordCommentAttempt({
+    source: "search",
+    blogId: "summary_comment_blog",
+    logNo: "222222222",
+    postUrl: "https://blog.naver.com/summary_comment_blog/222222222",
+    status: "failed",
+    message: "댓글 등록 거부",
+  });
+  const summary = getNeighborActivitySummary(7);
+  assert.ok(summary.likes7d >= 1);
+  assert.ok(summary.failedComments7d >= 1);
+  assert.ok(summary.recentSkips.some((item) => item.message === "댓글 등록 거부"));
+  conn.prepare("DELETE FROM neighbor_like_history WHERE blog_id = ?").run("summary_like_blog");
+  conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run("summary_comment_blog");
+}
+
+function testBuddyAddClassification() {
+  // 2026-08-09 회귀: 그룹 정원이 차면 제출 후 이 원문이 뜬다. "이웃을 추가할 수 없"이
+  // 들어 있어 예전엔 상대 블로그 탓("이웃 추가 불가 블로그")으로 오분류됐고, skipped라
+  // 연속실패 차단도 안 걸려 방문 169명/성공 0명/건너뜀 167명이 났다.
+  // 내 설정 문제라 후보를 바꿔도 재발하므로 fatal(즉시 중단)이어야 한다.
+  assert.throws(
+    () =>
+      classifyBuddyAddText(
+        "선택 그룹의 이웃수가 초과되어 이웃을 추가할 수 없습니다 다른 그룹을 선택해주세요"
+      ),
+    /포화 상태/,
+    "그룹 포화는 fatal로 중단시켜야 함"
+  );
+
+  // 상대 블로그가 진짜로 막아둔 경우는 그대로 건너뜀이어야 한다(위 절이 삼켜선 안 됨).
+  assert.deepEqual(classifyBuddyAddText("이웃을 추가할 수 없습니다."), {
+    status: "skipped",
+    message: "이웃 추가 불가 블로그",
+  });
+  assert.deepEqual(classifyBuddyAddText("서로이웃 신청을 받지 않는 블로그입니다."), {
+    status: "skipped",
+    message: "서로이웃 신청을 받지 않는 블로그",
+  });
+  assert.deepEqual(classifyBuddyAddText("이미 추가한 이웃입니다."), {
+    status: "already-neighbor",
+    message: "이미 추가한 이웃",
+  });
+  assert.deepEqual(classifyBuddyAddText("서로이웃 신청 진행중입니다."), {
+    status: "already-pending",
+    message: "서로이웃 신청 진행중",
+  });
+  // 정상 폼 본문은 아무 판정도 내리지 않아야 한다(실측 원문).
+  assert.equal(
+    classifyBuddyAddText(
+      "이웃추가\n취소\n확인\n 이웃으로 추가합니다.\n 서로이웃을 신청합니다.\n그룹을 선택해주세요."
+    ),
+    null
+  );
+  // 제출 성공 원문도 오판되면 안 된다(실측 원문).
+  assert.equal(classifyBuddyAddText("서로이웃 신청 완료\n닫기\n서로이웃을 신청하였습니다."), null);
+}
+
+function testCreatorAdvisorParser() {
+  const parsed = parseCreatorAdvisorText([
+    "오늘의 주요 현황 실시간 2026. 06. 28. 조회수 2 검색 유입수 2",
+    "실시간 조회수 순위 1위 다른 실시간 글 1",
+    "어제의 주요 데이터 2026. 06. 27. 조회수 19 방문횟수 17 순방문자수 16 예상수익 0 0 원",
+    "어제 급상승 콘텐츠",
+    "1위 블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유 2026. 06. 08. 15:20 조회 3",
+  ].join(" "));
+  assert.equal(parsed.todayViews, 2);
+  assert.equal(parsed.todaySearchInflow, 2);
+  assert.equal(parsed.yesterdayViews, 19);
+  assert.equal(parsed.yesterdayVisitors, 16);
+  assert.equal(parsed.yesterdayEstimatedRevenue, 0);
+  assert.equal(parsed.topContents[0].title, "블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유");
+  assert.equal(parsed.topContents[0].views, 3);
+
+  // 2026-07 실측 사고 케이스: 실시간 순위(날짜 없는 "N위 제목 숫자")가 급상승 섹션보다
+  // 앞에 있고 라벨이 "지난 달 급상승 콘텐츠"였다. 실시간 1위부터 급상승 1위의 날짜까지가
+  // 통째로 제목으로 파싱되어 UI가 깨졌다 — 섹션 분리와 제목 경계 제한을 검증한다.
+  const monthly = parseCreatorAdvisorText([
+    "실시간 조회수 순위 1위 샤워기 헤드 청소법과 물때 없애는 관리 팁 1 2위 손톱 갈라짐 원인 5가지 1",
+    "어제의 주요 데이터 2026. 07. 02. 조회수 40 방문횟수 40 순방문자수 40 예상수익 - - 원",
+    "지난 달 급상승 콘텐츠",
+    "1위 블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유 2026. 06. 08. 15:20 조회 34 new",
+    "2위 닭가슴살 삶는 법과 하루 적정 섭취량 알아봐요 2026. 06. 10. 11:20 조회 17 new",
+  ].join(" "));
+  assert.equal(monthly.topContents[0].title, "블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유");
+  assert.equal(monthly.topContents[0].views, 34);
+  assert.equal(monthly.topContents[1].title, "닭가슴살 삶는 법과 하루 적정 섭취량 알아봐요");
+  assert.equal(monthly.yesterdayViews, 40);
+}
+
+function testCreatorAdvisorStorage() {
+  const conn = db();
+  const id = saveCreatorAdvisorSnapshot({
+    ok: true,
+    fetchedAt: new Date().toISOString(),
+    finalUrl: "https://creator-advisor.naver.com/naver_blog/test-blog",
+    todayViews: 11,
+    todaySearchInflow: 7,
+    yesterdayViews: 20,
+    yesterdayVisitors: 18,
+    yesterdayEstimatedRevenue: 3,
+    topContents: [{ rank: 1, title: "테스트 콘텐츠", views: 5 }],
+  });
+  assert.ok(id);
+  const latest = getLatestCreatorAdvisorSnapshot();
+  assert.equal(latest?.id, id);
+  assert.equal(latest?.todayViews, 11);
+  assert.equal(latest?.topContents[0]?.title, "테스트 콘텐츠");
+  conn.prepare("DELETE FROM creator_advisor_snapshots WHERE id = ?").run(id);
+}
+
+function testCreatorAdvisorDetailStorage() {
+  const conn = db();
+  const day = "2099-01-01";
+  conn.prepare("DELETE FROM creator_advisor_daily_metrics WHERE measured_date = ?").run(day);
+  conn.prepare("DELETE FROM creator_advisor_referrer_domains WHERE measured_date = ?").run(day);
+  conn.prepare("DELETE FROM creator_advisor_trend_keywords WHERE measured_date = ?").run(day);
+  saveCreatorAdvisorDetailSnapshot({
+    ok: true,
+    fetchedAt: new Date().toISOString(),
+    startDate: day,
+    endDate: day,
+    dailyMetrics: [{ date: day, views: 19, visits: 17, visitors: 16, avgDuration: 100 }],
+    referrers: [{ measuredDate: day, referrerDomain: "Daum_모바일", isSearchEngine: false, ratio: 0.5 }],
+    trendKeywords: [{ measuredDate: day, category: "건강·의학", query: "마그네슘", rank: 1, rankChange: null, ratio: 0.1 }],
+  });
+  const daily = conn.prepare("SELECT views FROM creator_advisor_daily_metrics WHERE measured_date = ?").get(day) as { views: number };
+  const ref = conn.prepare("SELECT ratio FROM creator_advisor_referrer_domains WHERE measured_date = ? AND referrer_domain = ?").get(day, "Daum_모바일") as { ratio: number };
+  const trend = conn.prepare("SELECT rank FROM creator_advisor_trend_keywords WHERE measured_date = ? AND category = ? AND query = ?").get(day, "건강·의학", "마그네슘") as { rank: number };
+  assert.equal(daily.views, 19);
+  assert.equal(ref.ratio, 0.5);
+  assert.equal(trend.rank, 1);
+  conn.prepare("DELETE FROM creator_advisor_daily_metrics WHERE measured_date = ?").run(day);
+  conn.prepare("DELETE FROM creator_advisor_referrer_domains WHERE measured_date = ?").run(day);
+  conn.prepare("DELETE FROM creator_advisor_trend_keywords WHERE measured_date = ?").run(day);
+}
+
+function testCreatorAdvisorArticleMetricsStorage() {
+  const conn = db();
+  const url = "http://blog.naver.com/test-blog/9999999999";
+  conn.prepare("DELETE FROM creator_advisor_article_metrics WHERE post_url = ?").run(url);
+  saveCreatorAdvisorArticleMetrics([
+    { draftId: 999999, postUrl: url, measuredDate: "2099-01-02", views: 3, averageDuration: 42, likeCount: 1 },
+  ], new Date().toISOString());
+  const row = conn.prepare("SELECT views, average_duration AS averageDuration FROM creator_advisor_article_metrics WHERE post_url = ? AND measured_date = ?").get(url, "2099-01-02") as { views: number; averageDuration: number };
+  assert.equal(row.views, 3);
+  assert.equal(row.averageDuration, 42);
+  conn.prepare("DELETE FROM creator_advisor_article_metrics WHERE post_url = ?").run(url);
+}
+
+function testAutopilotPreview() {
+  const preview = getAutopilotPreview(getAutopilotConfig());
+  assert.equal(typeof preview.publishCandidates, "number");
+  assert.ok(Array.isArray(preview.warnings));
+  assert.ok(Array.isArray(preview.nextSteps));
+  assert.ok(Array.isArray(preview.plan));
+  assert.ok(preview.plan.some((step) => step.type === "publish"));
+  assert.ok(preview.nextSteps.length > 0);
+}
+
+function testPostMetricsTargetOrder() {
+  const sql = publishedTargetOrderSql();
+  assert.match(sql, /lastMeasuredAt IS NULL/);
+  assert.match(sql, /julianday\(COALESCE\(lastMeasuredAt/);
+}
+
+function testAutopilotPreviewMetrics() {
+  const preview = getAutopilotPreview(getAutopilotConfig());
+  assert.equal(typeof preview.metricsCoverage, "number");
+  assert.equal(typeof preview.measuredPosts, "number");
+  assert.equal(typeof preview.publishedWithUrl, "number");
+}
+
+function testTopicClusterClassification() {
+  assert.equal(classifyCluster({ published: 1, scheduled: 0, queued: 0, avgSympathy: 6, avgComment: 0 }), "expand");
+  assert.equal(classifyCluster({ published: 0, scheduled: 2, queued: 1, avgSympathy: 0, avgComment: 0 }), "watch");
+  assert.equal(classifyCluster({ published: 2, scheduled: 0, queued: 0, avgSympathy: 1, avgComment: 0 }), "maintain");
+}
+
+function testInflowKeywordScoring() {
+  const high = scoreInflowKeyword({ rank: 2, rankChange: 10, ratio: 0.001, existingTopics: 0, publishedTopics: 0 });
+  const low = scoreInflowKeyword({ rank: 18, rankChange: -5, ratio: 0.0001, existingTopics: 4, publishedTopics: 3 });
+  assert.ok(high > low);
+}
+
+function testTopicDedupe() {
+  const existing = [
+    { title: "자두 효능과 제철 먹는 법, 변비에 좋은 이유", keyword: "자두 효능" },
+    { title: "새벽에 자꾸 깨는 이유 5가지와 수면 관리법", keyword: "새벽에 깨는 이유" },
+    { title: "올리브오일 효능과 요리 활용법", keyword: "올리브오일" },
+  ];
+  // 실제 사고 케이스: 하루 간격 자두 효능 재발행 → 차단되어야 한다
+  const dup1 = findNearDuplicate({ title: "자두 효능과 변비, 중년 여성에게 좋은 이유", keyword: "자두 효능" }, existing);
+  assert.ok(dup1, "keyword-identical duplicate must be blocked");
+  // 키워드 없이도 사실상 같은 제목(소재 토큰 3개+)은 차단
+  const dup2 = findNearDuplicate({ title: "새벽에 자꾸 깨는 이유와 수면 습관 관리법", keyword: null }, existing);
+  assert.ok(dup2, "near-identical title must be blocked");
+  // 소재 토큰 2개 겹침(같은 소재, 다른 각도)은 허용 — 사용자 판정(2026-07-03)
+  const angle = findNearDuplicate({ title: "새벽에 깨는 이유와 다시 잠드는 법", keyword: null }, existing);
+  assert.equal(angle, null, "different-angle topic must pass");
+  // 같은 카테고리의 인접(비중복) 소재는 허용
+  const ok1 = findNearDuplicate({ title: "참외 효능과 고르는 법, 여름 수분 보충", keyword: "참외 효능" }, existing);
+  assert.equal(ok1, null, "adjacent topic must pass");
+  const ok2 = findNearDuplicate({ title: "수면 영양제 마그네슘 복용 시간", keyword: "마그네슘 수면" }, existing);
+  assert.equal(ok2, null, "different angle topic must pass");
+}
+
+function testRelatedPostScoring() {
+  const strong = scoreRelatedPost({ sameCluster: true, usedCount: 0, sympathyCount: 10, commentCount: 2, articleViews: 4 });
+  const weak = scoreRelatedPost({ sameCluster: false, usedCount: 5, sympathyCount: 0, commentCount: 0, articleViews: 0 });
+  assert.ok(strong > weak);
+}
+
+function testImageQuality() {
+  const good = scoreImageQualityItem({ sectionIndex: -1, expected: true, imageUrl: "/x.jpg", status: "done", modelUsed: "gpt-image-2" });
+  const bad = scoreImageQualityItem({ sectionIndex: 0, expected: true, imageUrl: null, status: "failed", error: "boom" });
+  assert.equal(good.status, "good");
+  assert.equal(bad.status, "bad");
+  const report = analyzeImageQuality({
+    expectedSlots: [{ sectionIndex: -1 }, { sectionIndex: 0 }],
+    images: [{ sectionIndex: -1, heading: "", imageUrl: "/x.jpg", status: "done", modelUsed: "gpt-image-2" }],
+  });
+  assert.equal(report.status, "bad");
+  assert.ok(report.recommendations.length > 0);
+}
+
+function testTopicUniverseDiscovery() {
+  const entities = discoverEntities([
+    { text: "스페클드 알더나무 차 효능", source: "trend", category: "식품" },
+    { text: "스페클드 알더나무 차 부작용 식후", source: "autocomplete", category: "식품" },
+    { text: "효능 추천 후기", source: "noise", category: "식품" },
+  ]);
+  assert.equal(entities.length, 1);
+  assert.equal(entities[0].normalizedName, normalizeEntityName("스페클드 알더나무 차"));
+  assert.deepEqual(entities[0].source, ["autocomplete", "trend"]);
+  assert.equal(entities[0].evidence.length, 2);
+  assert.ok(entities[0].aliases.some((alias) => alias.includes("부작용")));
+
+  const protectedNames = discoverEntities([
+    { text: "아이폰 사용법", source: "autocomplete", category: "리빙" },
+    { text: "아침햇살 효능", source: "trend", category: "식품" },
+    { text: "알로에 효능", source: "autocomplete", category: "식품" },
+    { text: "알로에 효능은", source: "trend", category: "식품" },
+    { text: "오메가 효능", source: "autocomplete", category: "영양제" },
+    { text: "마그네슘 복용 시간", source: "autocomplete", category: "영양제" },
+    { text: "마그네슘 복용 시간은 언제", source: "trend", category: "영양제" },
+    { text: "마그네슘 효능에는", source: "trend", category: "영양제" },
+    { text: "마그네슘 효능으로는", source: "autocomplete", category: "영양제" },
+    { text: "감자 효능과 보관방법", source: "autocomplete", category: "식품" },
+  ]);
+  assert.ok(protectedNames.some((entity) => entity.canonicalName === "아이폰"));
+  assert.ok(protectedNames.some((entity) => entity.canonicalName === "아침햇살"));
+  assert.ok(protectedNames.some((entity) => entity.canonicalName === "알로에"));
+  assert.ok(protectedNames.some((entity) => entity.canonicalName === "오메가"));
+  assert.ok(protectedNames.some((entity) => entity.canonicalName === "마그네슘"));
+  assert.equal(protectedNames.filter((entity) => entity.canonicalName === "마그네슘").length, 1);
+  assert.ok(protectedNames.some((entity) => entity.canonicalName === "감자"));
+  assert.equal(protectedNames.filter((entity) => entity.canonicalName === "알로에").length, 1);
+}
+
+function testTopicUniverseFingerprint() {
+  const base = {
+    entity: "  마그네슘! ",
+    intent: "benefit",
+    angle: "수면 도움",
+    situation: { audience: "직장인", timing: "저녁", environment: null, constraint: null, goal: null, trigger: null },
+  };
+  assert.equal(buildTopicFingerprint(base), buildTopicFingerprint({ ...base, entity: "마그네슘" }));
+  assert.notEqual(buildTopicFingerprint(base), buildTopicFingerprint({ ...base, angle: "복용 안전" }));
+  assert.notEqual(
+    buildTopicFingerprint(base),
+    buildTopicFingerprint({ ...base, situation: { ...base.situation, timing: "아침" } })
+  );
+}
+
+function testTopicUniverseBlueprintContracts() {
+  assert.ok(EXPERIENCE_ARCHETYPES.length >= 20);
+  assert.ok(TITLE_ARCHETYPES.length >= 15);
+  assert.ok(INTRO_ARCHETYPES.length >= 12);
+  assert.ok(STRUCTURE_ARCHETYPES.length >= 10);
+  for (const structure of STRUCTURE_ARCHETYPES) {
+    assert.ok(structure.h2Count >= 4 && structure.h2Count <= 7);
+    assert.ok(structure.quoteCount >= 3 && structure.quoteCount <= 5);
+    assert.equal(structure.preClosingChecklist, true);
+    assert.equal(structure.closing.required, true);
+    assert.equal(structure.imageForEveryNonClosingH2, true);
+  }
+
+  const first = buildTopicBlueprint({
+    title: "저녁에 마그네슘을 처음 먹어본 직장인의 수면 후기",
+    keyword: "마그네슘 후기",
+    category: "건강",
+    intent: "review",
+    cluster: "마그네슘",
+  });
+  const avoided = buildTopicBlueprint({
+    title: "저녁에 마그네슘을 처음 먹어본 직장인의 수면 후기",
+    keyword: "마그네슘 후기",
+    category: "건강",
+    intent: "review",
+    cluster: "마그네슘",
+    recentArchetypes: [first.experienceArchetype, first.titleArchetype, first.introArchetype, first.structureArchetype.id],
+  });
+  assert.notEqual(avoided.experienceArchetype, first.experienceArchetype);
+  assert.notEqual(avoided.titleArchetype, first.titleArchetype);
+  assert.notEqual(avoided.introArchetype, first.introArchetype);
+  assert.notEqual(avoided.structureArchetype.id, first.structureArchetype.id);
+  assert.equal(first.situation.audience, "직장인");
+  assert.equal(first.situation.timing, "저녁");
+  assert.equal(first.visualPlan.imageForEveryNonClosingH2, true);
+  assert.equal(first.visualPlan.expectedNonClosingH2Images, first.structureArchetype.h2Count - 1);
+  assert.equal(first.visualPlan.expectedTotalImages, first.structureArchetype.h2Count);
+  assert.ok(first.visualPlan.sceneRolePool.length >= 6);
+  const scenes = [first.visualPlan.representative, ...first.visualPlan.sceneRolePool];
+  assert.ok(new Set(scenes.map((scene) => scene.role)).size >= 7);
+  assert.ok(new Set(scenes.map((scene) => scene.shotType)).size >= 4);
+  assert.ok(new Set(scenes.map((scene) => `${scene.subject}:${scene.action}`)).size >= 7);
+
+  const saturatedRecent = [
+    first.experienceArchetype,
+    first.titleArchetype,
+    first.introArchetype,
+    first.structureArchetype.id,
+    ...EXPERIENCE_ARCHETYPES,
+    ...TITLE_ARCHETYPES,
+    ...INTRO_ARCHETYPES,
+    ...STRUCTURE_ARCHETYPES.map((structure) => structure.id),
+  ];
+  const saturated = buildTopicBlueprint({
+    title: "저녁에 마그네슘을 처음 먹어본 직장인의 수면 후기",
+    keyword: "마그네슘 후기",
+    category: "건강",
+    intent: "review",
+    cluster: "마그네슘",
+    recentArchetypes: saturatedRecent,
+  });
+  assert.notEqual(saturated.experienceArchetype, first.experienceArchetype);
+  assert.notEqual(saturated.titleArchetype, first.titleArchetype);
+  assert.notEqual(saturated.introArchetype, first.introArchetype);
+  assert.notEqual(saturated.structureArchetype.id, first.structureArchetype.id);
+}
+
+function testTopicUniverseDeterminism() {
+  assert.equal(candidatePoolTarget(4), 240);
+  assert.equal(candidatePoolTarget(10), 450);
+  assert.equal(candidatePoolTarget(12), 540);
+  const input = {
+    title: "장마철 베란다에서 빨래건조대 보관 방법",
+    keyword: "빨래건조대 보관방법",
+    category: "리빙",
+    intent: "storage",
+    cluster: "빨래건조대",
+    rationale: "보관 공간이 부족해서 개선하려고 찾음",
+  };
+  const one = buildTopicBlueprint(input);
+  const two = buildTopicBlueprint(input);
+  assert.deepEqual(one, two);
+  assert.equal(
+    buildTopicBlueprint({ ...input, rationale: "40대 직장인 관심도가 높은 자동완성" }).fingerprint,
+    buildTopicBlueprint({ ...input, rationale: "트렌드에서 발견" }).fingerprint
+  );
+  assert.deepEqual(summarizeBlueprintDiversity([one, two]), {
+    archetypeCounts: {
+      [one.experienceArchetype]: 2,
+      [one.titleArchetype]: 2,
+      [one.introArchetype]: 2,
+      [one.structureArchetype.id]: 2,
+    },
+    entityCounts: { 빨래건조대: 2 },
+    angleCounts: { "보관 조건과 품질 유지": 2 },
+  });
+}
+
+function testSectionStructureAssembler() {
+  for (const structure of STRUCTURE_ARCHETYPES) {
+    const input = {
+      structure,
+      subject: "마그네슘 복용 시간",
+      sourceKey: "마그네슘 복용 시간|건강",
+      experienceArchetype: "시간대비교",
+      experienceMoments: EXPERIENCE_PROFILES.시간대비교.bodyMoments,
+      closingDirection: EXPERIENCE_PROFILES.시간대비교.closingDirection,
+      imageRoles: ["context", "detail", "process", "comparison", "result", "caution"],
+    } as const;
+    const snapshot = JSON.stringify(input);
+    const first = assembleSectionStructure(input);
+    const second = assembleSectionStructure(input);
+    assert.deepEqual(first, second);
+    assert.equal(JSON.stringify(input), snapshot);
+    assert.equal(first.sections.length, structure.h2Count);
+    assert.equal(first.sections.at(-1)?.heading, "마무리");
+    assert.equal(first.sections.at(-1)?.imageRole, null);
+    const nonClosing = first.sections.slice(0, -1);
+    assert.equal(nonClosing.reduce((sum, section) => sum + section.quoteCount, 0), structure.quoteCount);
+    assert.equal(nonClosing.filter((section) => section.checklist).length, 1);
+    assert.equal(nonClosing.at(-1)?.checklist, true);
+    assert.ok(nonClosing.every((section) => section.imageRole));
+    assert.ok(nonClosing.filter((section) => section.experienceMoment).length >= 2);
+    assert.equal(new Set(first.sections.map((section) => section.heading)).size, first.sections.length);
+    const prompt = buildSectionStructurePrompt(first);
+    assert.match(prompt, /H2 구조 조립 필수 계약/);
+    assert.ok(first.sections.every((section) => prompt.includes(`## ${section.heading}`)));
+  }
+
+  const structure = STRUCTURE_ARCHETYPES[1];
+  const plan = assembleSectionStructure({
+    structure,
+    subject: "장마철 보관",
+    sourceKey: "장마철 보관|리빙",
+    experienceArchetype: "실패후조정",
+    experienceMoments: EXPERIENCE_PROFILES.실패후조정.bodyMoments,
+    closingDirection: EXPERIENCE_PROFILES.실패후조정.closingDirection,
+    imageRoles: ["context", "detail", "process", "comparison"],
+  });
+  const body = [
+    "저는 장마철 보관에 실패해서 직접 다시 확인했습니다.",
+    ...plan.sections.flatMap((section) => {
+      const lines = [`## ${section.heading}`, section.experienceMoment ? `저는 직접 ${section.experienceMoment}` : section.purpose];
+      for (let index = 0; index < section.quoteCount; index++) lines.push(":::quote", `확인한 기준 ${index + 1}입니다.`, ":::");
+      if (section.checklist) lines.push("- 보관 장소 확인", "- 습도 확인", "- 상태 변화 기록");
+      return lines;
+    }),
+  ].join("\n");
+  const blueprint = {
+    experienceArchetype: "실패후조정",
+    structureArchetype: { ...structure, sectionPlan: plan },
+  };
+  const good = analyzeDraftQuality({ title: "장마철 보관 경험", keyword: "장마철 보관", bodyMd: body, blueprint });
+  assert.equal(good.checks.find((check) => check.label === "H2 청사진")?.status, "good");
+  const changed = analyzeDraftQuality({
+    title: "장마철 보관 경험",
+    keyword: "장마철 보관",
+    bodyMd: body.replace(`## ${plan.sections[0].heading}`, "## 바뀐 제목"),
+    blueprint,
+  });
+  assert.equal(changed.checks.find((check) => check.label === "H2 청사진")?.status, "bad");
+}
+
+function testExperienceArchetypeProfiles() {
+  assert.equal(Object.keys(EXPERIENCE_PROFILES).length, 22);
+  assert.deepEqual(Object.keys(EXPERIENCE_PROFILES).toSorted(), [...EXPERIENCE_ARCHETYPES].toSorted());
+  for (const id of EXPERIENCE_ARCHETYPES) {
+    const experienceProfile = getExperienceProfile(id);
+    assert.ok(experienceProfile);
+    assert.equal(experienceProfile.id, id);
+    assert.ok(experienceProfile.label.trim());
+    assert.ok(experienceProfile.introDirection.trim());
+    assert.ok(experienceProfile.bodyMoments.length >= 2);
+    assert.ok(experienceProfile.closingDirection.trim());
+    assert.ok(experienceProfile.detailAxes.length >= 4);
+    assert.ok(experienceProfile.avoidPhrases.length >= 2);
+    assert.ok(experienceProfile.signals.length >= 2);
+  }
+  assert.ok(new Set(Object.values(EXPERIENCE_PROFILES).map((item) => item.outcomeTone)).size >= 6);
+  assert.equal(getExperienceProfile("없는유형"), null);
+
+  const requested = resolveExperiencePlan({
+    requestedArchetype: "중단",
+    title: "같은 제목",
+    keyword: "같은 키워드",
+    recentArchetypes: ["중단"],
+  });
+  assert.equal(requested.archetype, "중단");
+  assert.equal(requested.outcomeTone, "stopped");
+  const incompatibleRequested = resolveExperiencePlan({
+    requestedArchetype: "공복식후비교",
+    title: "관계 갈등을 정리한 경험",
+    keyword: "관계 갈등",
+    recentArchetypes: [],
+    intent: "psychology",
+  });
+  assert.notEqual(incompatibleRequested.archetype, "공복식후비교");
+
+  const recent = ["첫시도", "중단"];
+  const input = { title: "저녁 루틴을 직접 바꿔 본 기록", keyword: "저녁 루틴", recentArchetypes: recent } as const;
+  const snapshot = [...recent];
+  const first = resolveExperiencePlan(input);
+  const second = resolveExperiencePlan(input);
+  assert.deepEqual(first, second);
+  assert.ok(!recent.includes(first.archetype));
+  assert.deepEqual(recent, snapshot);
+
+  const saturatedRecent = [...EXPERIENCE_ARCHETYPES];
+  const saturatedSnapshot = [...saturatedRecent];
+  const saturated = resolveExperiencePlan({
+    title: "포화 이력에서 선택",
+    recentArchetypes: saturatedRecent,
+  });
+  assert.equal(saturated.archetype, EXPERIENCE_ARCHETYPES.at(-1));
+  assert.deepEqual(saturatedRecent, saturatedSnapshot);
+}
+
+function testExperiencePromptContract() {
+  const plan = resolveExperiencePlan({ requestedArchetype: "실패후조정", title: "실패 뒤 조정", recentArchetypes: [] });
+  const snapshot = JSON.stringify(plan);
+  const prompt = buildExperiencePrompt(plan, { h2Count: 6, quoteCount: 4 });
+  const metadata = buildExperienceMetadata(plan, STRUCTURE_ARCHETYPES[2]);
+  assert.match(prompt, /경험 구성 필수 계약/);
+  assert.match(prompt, /본문 장면 1:/);
+  assert.match(prompt, /본문 장면 2:/);
+  assert.match(prompt, /H2는 정확히 6개\(4~7개\)/);
+  assert.match(prompt, /인용구는 정확히 4개\(3~5개\)/);
+  assert.match(prompt, /체크리스트/);
+  assert.match(prompt, /closing/);
+  assert.match(prompt, /closing을 제외한 모든 H2마다 이미지 1개/);
+  assert.match(prompt, /총 5개가 자동으로 붙는다/);
+  assert.equal(JSON.stringify(plan), snapshot);
+  assert.deepEqual(JSON.parse(JSON.stringify(metadata)), metadata);
+  assert.equal(metadata.archetype, "실패후조정");
+  assert.equal(metadata.structure.closingRequired, true);
+  assert.equal(metadata.structure.imageForEveryNonClosingH2, true);
+}
+
+function testDraftUserPromptContract() {
+  const baseBlueprint = {
+    ...buildTopicBlueprint({
+      title: "장마철 보관에 실패한 뒤 다시 정리한 경험",
+      keyword: "장마철 보관",
+      category: "리빙::리빙 정보",
+      intent: "storage",
+    }),
+    experienceArchetype: "실패후조정",
+  };
+  const plan = resolveExperiencePlan({
+    requestedArchetype: baseBlueprint.experienceArchetype,
+    title: "장마철 보관에 실패한 뒤 다시 정리한 경험",
+    keyword: "장마철 보관",
+    recentArchetypes: ["첫시도", "중단"],
+  });
+  const structure = STRUCTURE_ARCHETYPES[1];
+  const sectionPlan = assembleSectionStructure({
+    structure,
+    subject: baseBlueprint.entity.canonicalName,
+    sourceKey: "장마철 보관|리빙",
+    experienceArchetype: plan.archetype,
+    experienceMoments: plan.profile.bodyMoments,
+    closingDirection: plan.profile.closingDirection,
+    imageRoles: baseBlueprint.visualPlan.sceneRolePool.map((scene) => scene.role),
+  });
+  const blueprint = {
+    ...baseBlueprint,
+    structureArchetype: { ...structure, sectionPlan },
+  };
+  const experiencePrompt = buildExperiencePrompt(plan, {
+    h2Count: blueprint.structureArchetype.h2Count,
+    quoteCount: blueprint.structureArchetype.quoteCount,
+  });
+  const prompt = buildDraftUserPrompt({
+    id: 1,
+    title: "장마철 보관에 실패한 뒤 다시 정리한 경험",
+    keyword: "장마철 보관",
+    category: "리빙::리빙 정보",
+    difficulty: 2,
+    status: "drafting",
+    topic_intent: "storage",
+    topic_cluster: "장마철 보관",
+    suggestion_reason: "보관 실수 검색 의도",
+  }, blueprint, experiencePrompt, ["첫시도", "중단"]);
+
+  assert.match(prompt, /실패 뒤 방법을 바꾼 경험 \(실패후조정\)/);
+  assert.match(prompt, new RegExp(plan.profile.bodyMoments[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(prompt, /최근 실제 초안 경험 유형[\s\S]*첫시도, 중단/);
+  assert.match(prompt, /H2 5개, :::quote 4개/);
+  assert.match(prompt, /비마무리 H2마다 이미지 4개가 자동 배치/);
+  assert.match(prompt, /Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선/);
+  assert.match(prompt, /H2 구조 조립 필수 계약/);
+  assert.ok(sectionPlan.sections.every((section) => prompt.includes(`## ${section.heading}`)));
+  assert.match(prompt, /<title>\/<meta>\/<tags>\/<body>/);
+
+  const studioSelection = createContentStudioSelection(null, contentStudioContext({
+    primaryQuery: blueprint.primaryQuery,
+    entity: blueprint.entity,
+    intent: blueprint.intent,
+    angle: blueprint.angle,
+    assignedTitleArchetype: blueprint.titleArchetype,
+    assignedIntroArchetype: blueprint.introArchetype,
+  }), "test-studio", "candidate unavailable");
+  const studioPrompt = buildDraftUserPrompt({
+    id: 1,
+    title: "장마철 보관에 실패한 뒤 다시 정리한 경험",
+    keyword: "장마철 보관",
+    category: "리빙::리빙 정보",
+    difficulty: 2,
+    status: "drafting",
+    topic_intent: "storage",
+    topic_cluster: "장마철 보관",
+    suggestion_reason: "보관 실수 검색 의도",
+  }, blueprint, experiencePrompt, ["첫시도", "중단"], studioSelection);
+  assert.match(studioPrompt, /\[확정 제목·도입 계약\]/);
+  assert.ok(studioPrompt.includes(`선택 제목 archetype: ${studioSelection.selectedTitleArchetype}`));
+  assert.ok(studioPrompt.includes(`선택 도입 archetype: ${studioSelection.selectedIntroArchetype}`));
+  assert.ok(studioPrompt.includes(`정확한 제목: ${studioSelection.selectedTitle}`));
+  assert.ok(studioPrompt.includes(studioSelection.selectedIntro));
+  assert.match(studioPrompt, /<title>에는 위 정확한 제목을 글자 하나도 바꾸지 말고 출력/);
+  assert.match(studioPrompt, /<body>는 위 정확한 조립 도입으로 시작/);
+  assert.equal(
+    buildDraftUserPrompt({
+      id: 1, title: "장마철 보관에 실패한 뒤 다시 정리한 경험", keyword: "장마철 보관",
+      category: "리빙::리빙 정보", difficulty: 2, status: "drafting", topic_intent: "storage",
+      topic_cluster: "장마철 보관", suggestion_reason: "보관 실수 검색 의도",
+    }, blueprint, experiencePrompt, ["첫시도", "중단"], null),
+    prompt,
+    "studio null must preserve the existing writer prompt"
+  );
+}
+
+async function testDraftContentStudioSourceContract() {
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/draft-generation.ts"), "utf8");
+  assert.match(source, /loadRecentDraftTitleIntroSnapshots\(conn, 30, topic\.id\)/);
+  assert.match(source, /generateContentStudioSelection\(\{[\s\S]*?signal: abortController\.signal/);
+  assert.match(source, /messages\.stream\([\s\S]*?\{ signal: abortController\.signal \}/);
+  assert.match(source, /studioSelection = null/);
+  assert.match(source, /const finalTitle = studioSelection\?\.selectedTitle \?\? parsed\.title/);
+  assert.match(source, /replaceBodyIntro\(normalizedBodyMd, studioSelection\.selectedIntro\)/);
+  assert.ok(
+    source.indexOf("replaceBodyIntro(normalizedBodyMd, studioSelection.selectedIntro)") < source.indexOf("const quality = analyzeDraftQuality"),
+    "selected intro must be installed before quality analysis"
+  );
+  assert.match(source, /quality_report, title_candidates, generation_choices, generated_at/);
+  assert.match(source, /studioSelection \? JSON\.stringify\(studioSelection\) : null/);
+  assert.match(source, /studioModel:[\s\S]*studioFallback:[\s\S]*studioTitleArchetype:[\s\S]*studioIntroArchetype:[\s\S]*writerTitleOverridden:/);
+  assert.match(source, /sectionSourceKey[\s\S]*sectionPlan\.sourceKey !== sectionSourceKey/);
+  assert.doesNotMatch(
+    source.match(/if \(experiencePlan\.archetype !== blueprint\.experienceArchetype\) \{[\s\S]*?\n  \}/)?.[0] ?? "",
+    /insertTopicBlueprint/,
+    "experience correction must not persist a stale section plan before rebuilding it"
+  );
+  assert.ok(
+    source.indexOf("await llmStream.finalMessage()") < source.indexOf("const replaceDrafts = conn.transaction"),
+    "draft replacement transaction must start only after writer completion"
+  );
+  assert.ok(
+    source.indexOf('SELECT id FROM drafts WHERE topic_id = ?') < source.indexOf('DELETE FROM drafts WHERE topic_id = ?'),
+    "old draft ids must remain captured inside the replacement transaction"
+  );
+}
+
+async function testDraftGenerationChoicesUiContract() {
+  const root = process.cwd();
+  const [page, route, bodyImagesRoute] = await Promise.all([
+    fs.readFile(path.join(root, "src/app/edit/[id]/page.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/api/drafts/[id]/route.ts"), "utf8"),
+    fs.readFile(path.join(root, "src/app/api/drafts/[id]/body-images/route.ts"), "utf8"),
+  ]);
+  assert.match(page, /generation_choices: string \| null/);
+  assert.match(page, /function parseGenerationChoices/);
+  assert.match(page, /<GenerationChoicesPanel choices=\{generationChoices\} draft=\{draft\} \/>/);
+  assert.match(page, /생성 후 편집됨/);
+  assert.match(page, /전체 제목 후보/);
+  assert.match(page, /전체 도입 후보/);
+  assert.match(page, /<StructurePlanPanel plan=\{draft\.experience_metadata\?\.structure\.sectionPlan\}/);
+  assert.match(page, /H2 구조 계획/);
+  assert.match(page, /구조 편집됨/);
+  assert.match(page, /fetch\(`\/api\/drafts\/\$\{id\}\/body-images`/);
+  const patchPayload = page.match(/body: JSON\.stringify\(\{([\s\S]*?)\}\),/)?.[1] ?? "";
+  assert.ok(patchPayload);
+  assert.doesNotMatch(patchPayload, /generation_choices/);
+  assert.match(route, /for \(const k of \["title", "body_md", "tags", "meta_description", "tistory_category"\]\)/);
+  assert.doesNotMatch(route, /\["title", "body_md", "tags", "meta_description", "tistory_category", "generation_choices"\]/);
+  assert.match(bodyImagesRoute, /storedImage\?\.heading === s\.heading/);
+}
+
+function testDraftSystemPromptContract() {
+  assert.match(draftSystemPrompt(), /직접 먹어보고·써보고·겪어본 경험/);
+  assert.match(draftSystemPrompt(), /\[경험 구성 필수 계약\]/);
+  assert.match(draftSystemPrompt(), /경험 archetype과 표현 방향을 임의로 다른 유형으로 바꾸지 마세요/);
+  assert.match(draftSystemPrompt(), /소제목\(`##`\) 4~7개/);
+  assert.match(draftSystemPrompt(), /\*\*3~5개 섹션을 골라/);
+  assert.match(draftSystemPrompt(), /마무리" \*\*직전 섹션\*\*은 체크리스트/);
+  assert.match(draftSystemPrompt(), /비마무리 H2별 이미지는 발행 단계에서 자동으로 붙으므로/);
+}
+
+function testExperienceCompositionInspection() {
+  const experienceProfile = EXPERIENCE_PROFILES.실패후조정;
+  const good = inspectExperienceComposition(`제가 처음 직접 시도했을 때는 기대와 달리 실패했습니다.
+
+## 처음 실패한 장면
+당시 양을 잘못 잡았고, 저는 불편을 직접 확인했습니다.
+
+## 조건을 바꾼 재시도
+원인을 기록한 뒤 한 조건을 바꿔 다시 시도했습니다.
+
+## 전후 차이
+제가 같은 시간에 비교했더니 이전보다 나았지만 한계도 느꼈습니다.
+
+## 최종 판단
+저는 직접 비교한 경험을 바탕으로 다음에는 같은 조건을 유지하되 불편하면 중단하겠습니다.`, experienceProfile);
+  assert.equal(good.status, "good");
+  assert.equal(good.metrics.introExperience, true);
+  assert.ok(good.metrics.experiencedBodySections >= 2);
+  assert.equal(good.metrics.closingExperience, true);
+  assert.equal(good.metrics.closingJudgment, true);
+  assert.ok(good.metrics.signalMatches.length > 0);
+
+  const warn = inspectExperienceComposition(`제가 직접 해봤습니다.
+
+## 첫 장면
+저는 같은 시간에 직접 확인했습니다.
+
+## 두 번째 장면
+제가 다른 조건에서 직접 비교했습니다.
+
+## 마무리
+제 판단은 이 조건을 선택해 유지하는 것입니다.`, experienceProfile);
+  assert.equal(warn.status, "bad");
+  assert.equal(warn.metrics.introExperience, true);
+  assert.equal(warn.metrics.experiencedBodySections, 2);
+  assert.equal(warn.metrics.signalMatches.length, 0);
+
+  const bad = inspectExperienceComposition(`일반적인 원리와 기준을 설명합니다.
+
+## 사용법
+정해진 순서를 안내합니다.
+
+## 정리
+주의사항을 요약합니다.`, experienceProfile);
+  assert.equal(bad.status, "bad");
+  assert.equal(bad.metrics.experienceMarkerCount, 0);
+}
+
+function testTopicUniverseStore() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    const firstSeen = "2000-01-01 00:00:00";
+    const candidate = discoverEntities([{ text: "아비시니안 오일 효능", source: "trend", category: "뷰티" }])[0];
+    const entityId = upsertContentEntity(conn, candidate);
+    conn.prepare("UPDATE content_entities SET first_seen_at = ? WHERE id = ?").run(firstSeen, entityId);
+    upsertContentEntity(conn, {
+      ...candidate,
+      aliases: [...candidate.aliases, "아비시니안오일"],
+      source: "autocomplete",
+      evidence: ["아비시니안 오일 가격 비교"],
+    });
+    const entityRow = conn.prepare("SELECT aliases, source, first_seen_at AS firstSeen FROM content_entities WHERE id = ?")
+      .get(entityId) as { aliases: string; source: string; firstSeen: string };
+    assert.equal(entityRow.firstSeen, firstSeen);
+    assert.ok((JSON.parse(entityRow.aliases) as string[]).includes("아비시니안오일"));
+    assert.deepEqual(JSON.parse(entityRow.source), {
+      sources: ["autocomplete", "trend"],
+      evidence: ["아비시니안 오일 가격 비교", "아비시니안 오일 효능"],
+    });
+
+    const blueprint = buildTopicBlueprint({
+      title: "아비시니안 오일 효능과 사용 후기",
+      keyword: "아비시니안 오일 효능",
+      category: "뷰티",
+      intent: "benefit",
+      cluster: "아비시니안 오일",
+    });
+    const experienceProfile = getExperienceProfile(blueprint.experienceArchetype);
+    assert.ok(experienceProfile);
+    const sectionPlan = assembleSectionStructure({
+      structure: blueprint.structureArchetype,
+      subject: blueprint.entity.canonicalName,
+      sourceKey: "아비시니안 오일|뷰티",
+      experienceArchetype: blueprint.experienceArchetype,
+      experienceMoments: experienceProfile.bodyMoments,
+      closingDirection: experienceProfile.closingDirection,
+      imageRoles: blueprint.visualPlan.sceneRolePool.map((scene) => scene.role),
+    });
+    const plannedBlueprint = {
+      ...blueprint,
+      structureArchetype: { ...blueprint.structureArchetype, sectionPlan },
+    };
+    const insertTopic = conn.prepare("INSERT INTO topics (title, category) VALUES (?, '뷰티')");
+    const topicOne = Number(insertTopic.run("shadow one").lastInsertRowid);
+    const topicTwo = Number(insertTopic.run("shadow two").lastInsertRowid);
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...blueprint,
+        structureArchetype: { ...blueprint.structureArchetype, h2Count: 3 },
+      }),
+      /H2·인용구·체크리스트/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...blueprint,
+        visualPlan: { ...blueprint.visualPlan, sceneRolePool: [] },
+      }),
+      /visual plan/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...blueprint,
+        visualPlan: {
+          ...blueprint.visualPlan,
+          sceneRolePool: blueprint.visualPlan.sceneRolePool.map(() => blueprint.visualPlan.sceneRolePool[0]),
+        },
+      }),
+      /visual plan/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...blueprint,
+        experienceArchetype: "지원하지않는경험",
+      }),
+      /archetype/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...plannedBlueprint,
+        structureArchetype: {
+          ...plannedBlueprint.structureArchetype,
+          sectionPlan: { ...sectionPlan, experienceArchetype: "다른경험" },
+        },
+      }),
+      /H2 섹션 계획/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...plannedBlueprint,
+        structureArchetype: {
+          ...plannedBlueprint.structureArchetype,
+          sectionPlan: {
+            ...sectionPlan,
+            sections: sectionPlan.sections.map((section) => section.heading === "마무리" ? { ...section, quoteCount: 1 } : section),
+          },
+        },
+      }),
+      /H2 섹션 계획/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...blueprint,
+        structureArchetype: { ...blueprint.structureArchetype, label: "다른 구조" },
+      }),
+      /archetype/
+    );
+    assert.throws(
+      () => insertTopicBlueprint(conn, topicOne, {
+        ...blueprint,
+        visualPlan: {
+          ...blueprint.visualPlan,
+          diversity: { ...blueprint.visualPlan.diversity, variedActions: false as true },
+        },
+      }),
+      /visual plan/
+    );
+    insertTopicBlueprint(conn, topicOne, plannedBlueprint);
+    insertTopicBlueprint(conn, topicTwo, blueprint);
+    insertTopicBlueprint(conn, topicOne, { ...plannedBlueprint, primaryQuery: "수정된 질의" });
+    const rows = conn.prepare("SELECT topic_id AS topicId, primary_query AS primaryQuery, fingerprint, situation, seasonal_context AS season, visual_plan AS visual FROM topic_blueprints ORDER BY topic_id")
+      .all() as { topicId: number; primaryQuery: string; fingerprint: string; situation: string; season: string; visual: string }[];
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].primaryQuery, "수정된 질의");
+    assert.equal(rows[0].fingerprint, rows[1].fingerprint);
+    assert.deepEqual(JSON.parse(rows[0].situation), blueprint.situation);
+    assert.deepEqual(JSON.parse(rows[0].season), blueprint.seasonalContext);
+    assert.deepEqual(JSON.parse(rows[0].visual), blueprint.visualPlan);
+    assert.deepEqual(loadTopicBlueprint(conn, topicOne)?.structureArchetype.sectionPlan, sectionPlan);
+    conn.prepare(
+      `UPDATE topic_blueprints
+       SET experience_archetype = ?, title_archetype = ?, intro_archetype = ?, structure_archetype = ?
+       WHERE topic_id = ?`
+    ).run("최근 경험", "최근 제목", "최근 도입", JSON.stringify({ ...blueprint.structureArchetype, id: "recent-structure" }), topicTwo);
+    assert.deepEqual(loadRecentArchetypes(conn, 1), ["최근 경험", "최근 제목", "최근 도입", "recent-structure"]);
+    assert.equal(loadRecentArchetypes(conn, 0).length, 0);
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicOne);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM topic_blueprints WHERE topic_id = ?").get(topicOne) as { count: number }).count, 0);
+  } finally {
+    conn.close();
+  }
+}
+
+function testTopicUniverseReadHelpers() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    const insertTopic = conn.prepare("INSERT INTO topics (title, category) VALUES (?, '건강')");
+    const oldTopic = Number(insertTopic.run("오래된 draft").lastInsertRowid);
+    const newTopic = Number(insertTopic.run("최신 draft").lastInsertRowid);
+    const queuedTopic = Number(insertTopic.run("draft 없는 queued blueprint").lastInsertRowid);
+    const oldBlueprint = buildTopicBlueprint({ title: "일주일 동안 직접 기록", category: "건강", intent: "review" });
+    const newBlueprint = buildTopicBlueprint({ title: "중단한 직접 경험", category: "건강", intent: "review" });
+    const queuedBlueprint = buildTopicBlueprint({ title: "아직 생성하지 않은 경험", category: "건강", intent: "review" });
+    insertTopicBlueprint(conn, oldTopic, { ...oldBlueprint, experienceArchetype: "일주일기록" });
+    insertTopicBlueprint(conn, newTopic, { ...newBlueprint, experienceArchetype: "중단" });
+    insertTopicBlueprint(conn, queuedTopic, { ...queuedBlueprint, experienceArchetype: "첫시도" });
+
+    const loaded = loadTopicBlueprint(conn, oldTopic);
+    assert.ok(loaded);
+    assert.deepEqual(loaded, { ...oldBlueprint, experienceArchetype: "일주일기록" });
+    assert.equal(loadTopicBlueprint(conn, 999_999), null);
+
+    const insertDraft = conn.prepare(
+      "INSERT INTO drafts (topic_id, title, body_md, generated_at) VALUES (?, ?, '# body', ?)"
+    );
+    insertDraft.run(oldTopic, "old", "2026-07-10 10:00:00");
+    insertDraft.run(newTopic, "new", "2026-07-11 10:00:00");
+    assert.deepEqual(loadRecentDraftExperienceArchetypes(conn), ["중단", "일주일기록"]);
+    assert.deepEqual(loadRecentDraftExperienceArchetypes(conn, 30, newTopic), ["일주일기록"]);
+    assert.deepEqual(loadRecentDraftExperienceArchetypes(conn, 1), ["중단"]);
+    assert.deepEqual(loadRecentDraftExperienceArchetypes(conn, 0), []);
+
+    conn.prepare("UPDATE topic_blueprints SET situation = '{\"audience\":42}' WHERE topic_id = ?").run(oldTopic);
+    assert.equal(loadTopicBlueprint(conn, oldTopic), null);
+    conn.prepare("UPDATE topic_blueprints SET situation = ? WHERE topic_id = ?").run(JSON.stringify(oldBlueprint.situation), oldTopic);
+    conn.prepare("UPDATE topic_blueprints SET visual_plan = '{}' WHERE topic_id = ?").run(oldTopic);
+    assert.equal(loadTopicBlueprint(conn, oldTopic), null);
+  } finally {
+    conn.close();
+  }
+}
+
+async function testDraftRouteExperienceMetadata() {
+  const conn = db();
+  const topic = conn.prepare(
+    `INSERT INTO topics (title, keyword, category, difficulty, status)
+     VALUES (?, ?, ?, 1, 'review')`
+  ).run("실패 뒤 조건을 바꾼 기록", "조건 조정", "생활건강::생활건강 가이드");
+  const topicId = Number(topic.lastInsertRowid);
+  try {
+    const generatedBlueprint = Array.from({ length: 50 }, (_, index) => buildTopicBlueprint({
+      title: `실패 뒤 조건을 바꾼 기록 ${index}`,
+      keyword: `조건 조정 ${index}`,
+      category: "생활건강::생활건강 가이드",
+      intent: "how_to",
+    })).find((candidate) => candidate.structureArchetype.h2Count === 5 && candidate.structureArchetype.quoteCount === 4);
+    assert.ok(generatedBlueprint);
+    const sectionPlan = assembleSectionStructure({
+      structure: generatedBlueprint.structureArchetype,
+      subject: generatedBlueprint.entity.canonicalName,
+      sourceKey: "조건 조정|생활건강",
+      experienceArchetype: "실패후조정",
+      experienceMoments: EXPERIENCE_PROFILES.실패후조정.bodyMoments,
+      closingDirection: EXPERIENCE_PROFILES.실패후조정.closingDirection,
+      imageRoles: generatedBlueprint.visualPlan.sceneRolePool.map((scene) => scene.role),
+    });
+    const blueprint = {
+      ...generatedBlueprint,
+      experienceArchetype: "실패후조정",
+      structureArchetype: { ...generatedBlueprint.structureArchetype, sectionPlan },
+    };
+    insertTopicBlueprint(conn, topicId, blueprint);
+    const draft = conn.prepare(
+      `INSERT INTO drafts (topic_id, title, body_md, tags, meta_description, tistory_category, generated_at)
+       VALUES (?, ?, ?, '', '', ?, datetime('now'))`
+    ).run(topicId, "조건 조정 초안", blueprintQualityBody(), "생활건강::생활건강 가이드");
+    const draftId = Number(draft.lastInsertRowid);
+
+    const getResponse = await getDraft(new Request(`http://localhost/api/drafts/${draftId}`), {
+      params: Promise.resolve({ id: String(draftId) }),
+    });
+    const getPayload = await getResponse.json() as { experience_metadata: ReturnType<typeof buildExperienceMetadata> | null };
+    assert.equal(getResponse.status, 200);
+    assert.equal(getPayload.experience_metadata?.archetype, "실패후조정");
+    assert.equal(getPayload.experience_metadata?.structure.id, STRUCTURE_ARCHETYPES[1].id);
+    assert.deepEqual(getPayload.experience_metadata?.structure.sectionPlan, sectionPlan);
+
+    const patchResponse = await patchDraft(new Request(`http://localhost/api/drafts/${draftId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body_md: blueprintQualityBody(), experience_metadata: { archetype: "중단" } }),
+    }), { params: Promise.resolve({ id: String(draftId) }) });
+    const patchPayload = await patchResponse.json() as {
+      quality_report: string;
+      experience_metadata: ReturnType<typeof buildExperienceMetadata> | null;
+    };
+    assert.equal(patchPayload.experience_metadata?.archetype, "실패후조정");
+    const quality = JSON.parse(patchPayload.quality_report) as ReturnType<typeof analyzeDraftQuality>;
+    assert.equal(quality.checks.find((check) => check.label === "소제목 구조")?.message, "소제목 5개 / 계약 5개");
+    assert.equal(quality.checks.find((check) => check.label === "경험 구성")?.status, "good");
+
+    const metadataOnlyResponse = await patchDraft(new Request(`http://localhost/api/drafts/${draftId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ experience_metadata: { archetype: "중단" } }),
+    }), { params: Promise.resolve({ id: String(draftId) }) });
+    const metadataOnly = await metadataOnlyResponse.json() as { experience_metadata: ReturnType<typeof buildExperienceMetadata> | null };
+    assert.equal(metadataOnly.experience_metadata?.archetype, "실패후조정");
+  } finally {
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+function testTopicUniverseBackfill() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    conn.prepare(
+      `INSERT INTO topics (title, keyword, category, topic_intent, topic_cluster)
+       VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)`
+    ).run(
+      "마그네슘 복용시간과 저녁 루틴",
+      "마그네슘 복용시간",
+      "생활건강::몸 건강정보",
+      "how_to",
+      "마그네슘",
+      "장마철 빨래건조대 보관 방법",
+      "빨래건조대 보관방법",
+      "리빙::리빙 정보",
+      "storage",
+      "빨래건조대"
+    );
+    assert.deepEqual(backfillTopicUniverse(conn), { candidates: 2, inserted: 2, failed: 0, upgradedVisualPlans: 0 });
+    assert.deepEqual(backfillTopicUniverse(conn), { candidates: 0, inserted: 0, failed: 0, upgradedVisualPlans: 0 });
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM topic_blueprints").get() as { count: number }).count, 2);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM content_entities").get() as { count: number }).count, 2);
+    const sources = conn.prepare("SELECT source FROM content_entities ORDER BY id").all() as { source: string }[];
+    assert.ok(sources.every((row) => (JSON.parse(row.source).sources as string[]).includes("topic-backfill")));
+  } finally {
+    conn.close();
+  }
+}
+
+async function testTopicSuggestionShadowContract() {
+  const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+  const dedupe = source.indexOf("findNearDuplicate(");
+  const portfolio = source.indexOf("selectTopicPortfolio(");
+  const diversePortfolio = source.indexOf("selectDiverseTopicPortfolio(");
+  const topicInsert = source.indexOf("INSERT INTO topics (");
+  assert.match(source, /buildTopicBlueprint\(/);
+  assert.match(source, /insertTopicBlueprint\(conn, topicId, blueprint\)/);
+  assert.match(source, /ORDER BY id DESC/);
+  assert.ok(dedupe >= 0 && dedupe < portfolio, "dedupe must remain before portfolio selection");
+  assert.ok(portfolio < topicInsert, "portfolio selection must remain before topic insertion");
+  assert.ok(portfolio < diversePortfolio && diversePortfolio < topicInsert, "diversity selection must run after baseline portfolio and before insert");
+  assert.ok(source.indexOf("buildTopicBlueprint(") < topicInsert, "blueprints must be built before the transaction insert");
+  assert.ok(source.indexOf("insertTopicBlueprint(conn, topicId, blueprint)") > topicInsert, "blueprints must be stored after each topic insert");
+  assert.doesNotMatch(source.slice(0, portfolio), /fingerprint/);
+  assert.match(source, /shadowEntityErrors\+\+/);
+  assert.match(source, /shadowBlueprintErrors\+\+/);
+  assert.match(source, /entityStoreErrors: shadowEntityErrors/);
+  assert.match(source, /picked = baselinePicked/);
+  // 성과 기반 차등 배분: 카테고리별 몫(allocation)을 만들고, 생성량은 그 중 최대치 기준.
+  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory\)/);
+  assert.match(source, /calculateGenerationTarget\(maxAllocation\)/);
+  assert.match(source, /selectTopicPortfolio\(preliminary, allocation\)/);
+  assert.match(source, /categoryWeeklyCap\(cat\)/);
+}
+
+function diversityBlueprint(overrides: Partial<DiversityBlueprintSnapshot> = {}): DiversityBlueprintSnapshot {
+  return {
+    category: "health",
+    entity: "magnesium",
+    intent: "how_to",
+    angle: "timing",
+    situationKey: "{}",
+    fingerprint: "magnesium|how_to|timing",
+    experienceArchetype: "first",
+    titleArchetype: "question",
+    introArchetype: "scene",
+    structureArchetype: "structure-1",
+    ...overrides,
+  };
+}
+
+function diversityCandidate<T>(
+  item: T,
+  baselineScore: number,
+  originalIndex: number,
+  overrides: Partial<DiversityCandidate<T>> = {}
+): DiversityCandidate<T> {
+  return {
+    item,
+    category: "health",
+    strategy: "evergreen",
+    baselineScore,
+    blueprint: diversityBlueprint(),
+    originalIndex,
+    ...overrides,
+  };
+}
+
+function testTopicDiversitySizing() {
+  assert.deepEqual(diversityWindowSizes(4), { short: 12, medium: 56, long: 180 });
+  assert.deepEqual(diversityWindowSizes(10), { short: 30, medium: 140, long: 450 });
+  assert.equal(calculateGenerationTarget(5), 15);
+  assert.equal(calculateGenerationTarget(5, { retentionBps: 100 }), 24);
+  assert.equal(calculateGenerationTarget(5, { retentionBps: 100, max: 20 }), 20);
+  assert.equal(calculateGenerationTarget(100), 24);
+}
+
+function testTopicDiversityScoring() {
+  const recent = diversityBlueprint();
+  const profile = buildRecentDiversityProfile([recent], 4);
+  const same = diversityCandidate("same", 80, 0);
+  const differentAngle = diversityCandidate("different-angle", 80, 1, {
+    blueprint: diversityBlueprint({
+      angle: "dosage",
+      fingerprint: "magnesium|how_to|dosage",
+      experienceArchetype: "adjustment",
+      titleArchetype: "comparison",
+      introArchetype: "question",
+      structureArchetype: "structure-2",
+    }),
+  });
+  const unseen = diversityCandidate("unseen", 80, 2, {
+    blueprint: diversityBlueprint({
+      entity: "vitamin-d",
+      angle: "sunlight",
+      fingerprint: "vitamin-d|how_to|sunlight",
+      experienceArchetype: "observation",
+      titleArchetype: "guide",
+      introArchetype: "change",
+      structureArchetype: "structure-3",
+    }),
+  });
+  const sameScore = scoreCandidateDiversity(same, profile, []);
+  const differentAngleScore = scoreCandidateDiversity(differentAngle, profile, []);
+  const unseenScore = scoreCandidateDiversity(unseen, profile, []);
+  assert.equal(sameScore.adjustment, -24);
+  assert.ok(differentAngleScore.adjustment > sameScore.adjustment);
+  assert.ok(unseenScore.adjustment > 0);
+  assert.ok(unseenScore.reasons.some((reason) => reason.includes("unseen entity")));
+
+  const withoutBatch = scoreCandidateDiversity(differentAngle, buildRecentDiversityProfile([], 4), []);
+  const withBatch = scoreCandidateDiversity(differentAngle, buildRecentDiversityProfile([], 4), [same]);
+  assert.ok(withBatch.adjustment < withoutBatch.adjustment);
+  assert.ok(withBatch.reasons.some((reason) => reason.includes("batch entity")));
+}
+
+function testTopicDiversityPortfolio() {
+  const candidates: DiversityCandidate<string>[] = [];
+  const strategies = ["trend", "evergreen", "longtail", "performance", "experiment"] as const;
+  let index = 0;
+  for (const category of ["health", "living"]) {
+    for (const strategy of strategies) {
+      for (let n = 0; n < 4; n++) {
+        candidates.push(diversityCandidate(`${category}-${strategy}-${n}`, 100 - n, index++, {
+          category,
+          strategy,
+          blueprint: diversityBlueprint({
+            category,
+            entity: `${category}-entity-${strategy}-${n}`,
+            angle: `angle-${strategy}-${n}`,
+            fingerprint: `${category}-${strategy}-${n}`,
+          }),
+        }));
+      }
+    }
+  }
+  const result = selectDiverseTopicPortfolio(candidates, 10, buildRecentDiversityProfile([], 4));
+  assert.equal(result.selected.length, 20);
+  assert.deepEqual(result.summary.categories, { health: 10, living: 10 });
+  assert.equal(new Set(result.selected).size, result.selected.length);
+  assert.ok((result.summary.strategies.trend ?? 0) >= 2);
+  assert.ok((result.summary.strategies.evergreen ?? 0) >= 6);
+  assert.ok((result.summary.strategies.longtail ?? 0) >= 4);
+
+  const profile = buildRecentDiversityProfile([diversityBlueprint()], 4);
+  const highBaseline = diversityCandidate("high", 130, 0);
+  const diverse = diversityCandidate("diverse", 90, 1, {
+    blueprint: diversityBlueprint({ entity: "new", angle: "new", fingerprint: "new" }),
+  });
+  assert.deepEqual(selectDiverseTopicPortfolio([highBaseline, diverse], 1, profile).selected, ["high"]);
+  const protectedHigh = diversityCandidate("protected-high", 100, 0);
+  const lowerByThirteen = diversityCandidate("lower-by-thirteen", 87, 1, {
+    blueprint: diversityBlueprint({ entity: "fresh", angle: "fresh", fingerprint: "fresh" }),
+  });
+  assert.deepEqual(
+    selectDiverseTopicPortfolio([protectedHigh, lowerByThirteen], 1, profile).selected,
+    ["protected-high"]
+  );
+}
+
+function testTopicDiversityDeterminism() {
+  const candidates = [
+    diversityCandidate("first", 90, 0, { blueprint: null }),
+    diversityCandidate("second", 90, 1, { blueprint: null }),
+    diversityCandidate("first", 100, 2, { blueprint: null }),
+  ];
+  const before = structuredClone(candidates);
+  const profile = buildRecentDiversityProfile([], 4);
+  const first = selectDiverseTopicPortfolio(candidates, 3, profile);
+  const second = selectDiverseTopicPortfolio(candidates, 3, profile);
+  assert.deepEqual(first, second);
+  assert.deepEqual(candidates, before);
+  assert.deepEqual(first.selected, ["first", "second"]);
+  assert.deepEqual(first.diagnostics.map((item) => item.adjustment), [0, 0]);
+}
+
+function testTopicDiversitySyntheticPool() {
+  const strategies = ["trend", "evergreen", "longtail", "performance", "experiment"] as const;
+  const candidates = Array.from({ length: 70 }, (_, index) => {
+    const category = `category-${index % 5}`;
+    return diversityCandidate(index, 100 - (index % 11), index, {
+      category,
+      strategy: strategies[index % strategies.length],
+      blueprint: diversityBlueprint({
+        category,
+        entity: `entity-${index % 14}`,
+        angle: `angle-${index % 9}`,
+        fingerprint: `fingerprint-${index}`,
+        experienceArchetype: `experience-${index % 8}`,
+        titleArchetype: `title-${index % 7}`,
+        introArchetype: `intro-${index % 6}`,
+        structureArchetype: `structure-${index % 5}`,
+      }),
+    });
+  });
+  const result = selectDiverseTopicPortfolio(candidates, 6, buildRecentDiversityProfile([], 10));
+  assert.equal(result.selected.length, 30);
+  assert.deepEqual(Object.values(result.summary.categories), [6, 6, 6, 6, 6]);
+  assert.ok(result.summary.uniqueEntities >= 10);
+  assert.ok(result.summary.uniqueAngles >= 7);
+  assert.ok(result.summary.uniqueArchetypes >= 15);
+}
+
+function testTopicDiversityStore() {
+  const conn = new Database(":memory:");
+  try {
+    conn.exec(`
+      CREATE TABLE topics (id INTEGER PRIMARY KEY, category TEXT NOT NULL, status TEXT NOT NULL);
+      CREATE TABLE content_entities (id INTEGER PRIMARY KEY, normalized_name TEXT NOT NULL);
+      CREATE TABLE topic_blueprints (
+        topic_id INTEGER PRIMARY KEY, entity_id INTEGER NOT NULL, intent TEXT NOT NULL, angle TEXT NOT NULL,
+        situation TEXT NOT NULL, fingerprint TEXT NOT NULL, experience_archetype TEXT NOT NULL,
+        title_archetype TEXT NOT NULL, intro_archetype TEXT NOT NULL, structure_archetype TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO topics VALUES (1, 'health', 'published'), (2, 'living', 'queued');
+      INSERT INTO content_entities VALUES (1, 'older-entity'), (2, 'newer-entity');
+      INSERT INTO topic_blueprints VALUES
+        (1, 1, 'how_to', 'timing', '{"timing":"morning","audience":"adult"}', 'older', 'exp-1', 'title-1', 'intro-1', '{"id":"structure-1"}', '2026-01-02'),
+        (2, 2, 'review', 'cost', 'malformed', 'newer', 'exp-2', 'title-2', 'intro-2', 'malformed', '2026-01-01');
+    `);
+    const profile = loadRecentDiversityProfile(conn, 4);
+    assert.deepEqual(profile.long.records.map((record) => record.entity), ["older-entity", "newer-entity"]);
+    assert.equal(profile.long.records[0].structureArchetype, "structure-1");
+    assert.equal(profile.long.records[0].situationKey, '{"audience":"adult","timing":"morning"}');
+    assert.equal(profile.long.records[1].situationKey, "");
+    assert.equal(profile.long.records[1].structureArchetype, "");
+  } finally {
+    conn.close();
+  }
+}
+
+function contentStudioContext(overrides: Partial<ContentStudioContext> = {}): ContentStudioContext {
+  return {
+    primaryQuery: "루테인 후기",
+    entity: "루테인",
+    intent: "후기",
+    angle: "직접 먹어본 변화와 아쉬운 점",
+    assignedTitleArchetype: "경험고백형",
+    assignedIntroArchetype: "구체적장면",
+    experienceProfile: {
+      id: "일주일기록",
+      outcomeTone: "mixed",
+      signals: ["기록", "며칠"],
+      detailAxes: ["복용 시점", "불편 정도"],
+    },
+    experienceDetailAxes: ["아침 식후", "눈의 피로"],
+    recentSnapshots: [],
+    ...overrides,
+  };
+}
+
+function contentStudioXml(titleCount = 8, introCount = 3): string {
+  const titles = Array.from({ length: titleCount }, (_, index) =>
+    `<title id="t${index + 1}" archetype="${index === 0 ? "경험고백형" : "질문해결형"}">루테인 후기 후보 ${index + 1} 직접 살펴본 이야기</title>`
+  ).join("\n");
+  const intros = Array.from({ length: introCount }, (_, index) =>
+    `<intro id="i${index + 1}" archetype="${index === 0 ? "구체적장면" : "독자질문"}"><hook>루테인 후기를 확인한 장면 ${index + 1}입니다.</hook><lead>처음 기준을 기록했어요.\n아침 식후에 직접 먹어봤습니다.\n며칠 동안 느낌을 살펴봤어요.\n아쉬운 점도 함께 남겨볼게요.</lead></intro>`
+  ).join("\n");
+  return `<candidates version="1">\n${titles}\n${intros}\n</candidates>`;
+}
+
+function replaceOnce(source: string, search: string, replacement: string): string {
+  const index = source.indexOf(search);
+  assert.notEqual(index, -1);
+  return `${source.slice(0, index)}${replacement}${source.slice(index + search.length)}`;
+}
+
+function testContentStudioParser() {
+  assert.deepEqual(parseContentStudioXml(contentStudioXml(8, 3)).titles.length, 8);
+  const maximum = parseContentStudioXml(contentStudioXml(12, 5));
+  assert.equal(maximum.titles.length, 12);
+  assert.equal(maximum.intros.length, 5);
+
+  assert.throws(() => parseContentStudioXml(contentStudioXml(7, 3)), /8~12/);
+  assert.throws(() => parseContentStudioXml(contentStudioXml(8, 6)), /3~5/);
+  assert.throws(() => parseContentStudioXml(contentStudioXml(8, 2)), /3~5/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), 'id="t2"', 'id="t1"')), /중복 candidate id/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "후보 2", "후보 1")), /중복된 title/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), 'archetype="경험고백형"', 'archetype="없는유형"')), /지원하지 않는 title archetype/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "<title ", "<unknown ")), /잘못된 tag|허용되지 않는 tag/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "\n<title", "외부문자\n<title")), /외부 text/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "\n<title", "\n<!-- no -->\n<title")), /주석/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "루테인 후기 후보", "<![CDATA[루테인]]> 후기 후보")), /CDATA/);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "루테인 후기 후보", "## 루테인 후기 후보")), /markdown\/html/);
+  assert.throws(() => parseContentStudioXml(`${contentStudioXml()}${" ".repeat(31 * 1024)}`), /30KB/);
+
+  const entities = parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 &amp; 후기 후보 1"));
+  assert.match(entities.titles[0].text, /루테인 & 후기/);
+  assert.equal(parseContentStudioXml(`\`\`\`xml\n${contentStudioXml()}\n\`\`\``).titles.length, 8);
+  assert.equal(parseContentStudioXml(contentStudioXml().replace('version="1"', "version='1'")).titles.length, 8);
+  assert.match(parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 &#38; 후기 후보 1")).titles[0].text, /&/);
+  assert.throws(() => parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 후기\n후보 1")), /한 줄/);
+  assert.throws(() => parseContentStudioXml(contentStudioXml().replace("루테인 후기를 확인한 장면 1입니다.", "루테인 후기\nhook 1")), /한 줄/);
+}
+
+function testContentStudioIntroReplacement() {
+  const hook = "루테인을 아침 식후에 처음 꺼낸 날이었어요.";
+  const lead = "기준을 먼저 적었습니다.\n직접 먹어봤어요.\n며칠 동안 살펴봤습니다.\n아쉬운 점도 기록했어요.";
+  const intro = assembleCanonicalIntro(hook, lead);
+  assert.equal(intro, `${hook}\n\n안녕하세요.\n오늘도 건강한 하루를 이야기하는\n테스트블로거입니다.\n\n${lead}`);
+  const body = "기존 인트로\r\n### H3는 본문 시작이 아님\r\n:::quote\r\n## 가짜 H2\r\n:::\r\n## 실제 H2\r\n본문";
+  const replaced = replaceBodyIntro(body, intro);
+  assert.equal(replaced, `${intro}\n\n## 실제 H2\n본문`);
+  assert.equal(replaced.match(/안녕하세요\./g)?.length, 1);
+  assert.throws(() => replaceBodyIntro("### H3만 있음\n본문", intro), /H2가 없습니다/);
+  assert.throws(() => replaceBodyIntro(":::quote\n## 닫히지 않은 가짜 H2", intro), /닫히지 않았습니다/);
+  const codeFence = "기존 도입\n\n```md\n## 코드 안 가짜 H2\n```\n\n## 실제 H2\n본문";
+  assert.equal(replaceBodyIntro(codeFence, intro), `${intro}\n\n## 실제 H2\n본문`);
+  const longFence = "기존 도입\n\n````md\n```\n## 네 개 fence 안 가짜 H2\n```\n````\n\n## 실제 H2\n본문";
+  assert.equal(replaceBodyIntro(longFence, intro), `${intro}\n\n## 실제 H2\n본문`);
+}
+
+function testContentStudioScoring() {
+  const context = contentStudioContext({
+    primaryQuery: "루테인 직접 후기",
+    recentSnapshots: [{
+      title: "루테인 직접 후기, 며칠 기록하며 살펴본 변화",
+      intro: assembleCanonicalIntro("루테인을 아침 식후에 꺼낸 날이었어요.", "처음 기준을 기록했어요.\n아침 식후에 먹었습니다.\n며칠 동안 살펴봤어요.\n불편 정도도 남겼습니다."),
+      titleArchetype: "경험고백형",
+      introArchetype: "구체적장면",
+    }],
+  });
+  const titleInputs = [
+    { id: "gap", text: "루테인을 며칠 먹고 남기는 직접 경험 후기", archetype: "경험고백형" },
+    { id: "other", text: "루테인을 며칠 먹고 남기는 직접 경험 후기와 기록", archetype: "질문해결형" },
+    { id: "recent", text: "루테인 직접 후기, 며칠 기록하며 살펴본 변화", archetype: "경험고백형" },
+    { id: "formula", text: "루테인 직접 후기, 며칠 기록하며 확인한 변화", archetype: "경험고백형" },
+    { id: "claim", text: "루테인으로 눈 피로를 무조건 해결한 직접 후기", archetype: "경험고백형" },
+  ];
+  const scoredTitles = scoreTitleCandidates(titleInputs, context);
+  assert.ok(scoredTitles.find((item) => item.id === "gap")!.reasons.some((reason) => reason.includes("keyword token")));
+  assert.ok(scoredTitles.find((item) => item.id === "gap")!.score > scoredTitles.find((item) => item.id === "other")!.score);
+  assert.ok(scoredTitles.find((item) => item.id === "recent")!.reasons.some((reason) => reason.includes("recent similarity")));
+  assert.ok(scoredTitles.find((item) => item.id === "formula")!.reasons.some((reason) => reason.includes("recent formula")));
+  assert.equal(scoredTitles.find((item) => item.id === "claim")!.rejected, true);
+  assert.equal(formulaSignature(titleInputs[2].text), formulaSignature(titleInputs[3].text));
+  assert.ok(textSimilarity(titleInputs[2].text, titleInputs[3].text) > 0.5);
+  const englishIntent = scoreTitleCandidates([
+    { id: "review", text: "루테인을 직접 먹어본 후기와 아쉬웠던 점", archetype: "경험고백형" },
+  ], { ...context, intent: "review" });
+  assert.ok(englishIntent[0].reasons.some((reason) => reason.includes("intent")));
+
+  const introBase = {
+    hook: "루테인 직접 후기를 남기려고 아침 식후에 꺼냈어요.",
+    lead: "처음 기준을 기록했어요.\n아침 식후에 직접 먹었습니다.\n며칠 동안 눈의 피로를 살펴봤어요.\n불편 정도와 아쉬운 점도 남겼습니다.",
+  };
+  const intros = scoreIntroCandidates([
+    { id: "assigned", ...introBase, archetype: "구체적장면" },
+    { id: "other", hook: `${introBase.hook} 다른 날`, lead: introBase.lead, archetype: "독자질문" },
+    { id: "recent", hook: "루테인을 아침 식후에 꺼낸 날이었어요.", lead: "처음 기준을 기록했어요.\n아침 식후에 먹었습니다.\n며칠 동안 살펴봤어요.\n불편 정도도 남겼습니다.", archetype: "구체적장면" },
+  ], context);
+  assert.ok(intros.find((item) => item.id === "assigned")!.score > intros.find((item) => item.id === "other")!.score);
+  assert.ok(intros.find((item) => item.id === "assigned")!.reasons.some((reason) => reason.includes("experience detail")));
+  assert.ok(intros.find((item) => item.id === "recent")!.reasons.some((reason) => reason.includes("recent similarity")));
+}
+
+function testContentStudioSelection() {
+  const context = contentStudioContext();
+  const candidates = parseContentStudioXml(contentStudioXml());
+  const before = structuredClone(candidates);
+  const first = selectContentStudio(candidates.titles, candidates.intros, context);
+  const second = selectContentStudio(candidates.titles, candidates.intros, context);
+  assert.deepEqual(first, second);
+  assert.deepEqual(candidates, before);
+  assert.ok(first);
+  assert.ok(first.title.score >= 55);
+  assert.ok(first.intro.score >= 55);
+}
+
+function testContentStudioFallback() {
+  const context = contentStudioContext();
+  const first = buildFallbackStudioCandidates(context);
+  const second = buildFallbackStudioCandidates(context);
+  assert.deepEqual(first, second);
+  assert.equal(first.titles.length, 8);
+  assert.equal(first.intros.length, 3);
+  assert.ok(first.titles.every((item) => !/\d/.test(item.text)));
+
+  const choices = createContentStudioSelection(null, context, "fallback", "invalid XML");
+  assert.equal(choices.schemaVersion, 1);
+  assert.equal(choices.fallback, true);
+  assert.ok(choices.titles.some((item) => item.id === choices.selectedTitleId));
+  assert.ok(choices.intros.some((item) => item.id === choices.selectedIntroId));
+  assert.equal(choices.selectedTitle, choices.titles.find((item) => item.id === choices.selectedTitleId)?.text);
+  assert.equal(choices.selectedIntro, choices.intros.find((item) => item.id === choices.selectedIntroId)?.assembled);
+  assert.equal(choices.selectedIntro.match(/안녕하세요\./g)?.length, 1);
+
+  const oneCharacter = createContentStudioSelection(null, contentStudioContext({
+    primaryQuery: "눈",
+    entity: "눈",
+  }), "fallback", "candidate unavailable");
+  assert.ok(oneCharacter.selectedTitle);
+  assert.match(oneCharacter.selectedIntro, /눈/);
+  const longQuery = createContentStudioSelection(null, contentStudioContext({
+    primaryQuery: "아침마다 눈이 침침하고 피곤할 때 확인하고 싶은 아주 긴 검색 문장",
+    entity: "눈 피로",
+  }), "fallback", "candidate unavailable");
+  assert.ok([...longQuery.selectedTitle].length <= 38);
+  const longEntity = createContentStudioSelection(null, contentStudioContext({
+    primaryQuery: "초장문건강기능식품복합추출물원료정식명칭확인",
+    entity: "초장문건강기능식품복합추출물원료정식명칭확인",
+  }), "fallback", "candidate unavailable");
+  assert.ok(longEntity.selectedTitle);
+}
+
+function testContentStudioGenericTitleRegression() {
+  const context = contentStudioContext();
+  const scored = scoreTitleCandidates([
+    { id: "bad", text: "루테인 후기 왜 좋을까, 40대 50대가 찾는 이유", archetype: "질문해결형" },
+    { id: "natural", text: "루테인을 직접 먹어본 뒤 달라진 점과 아쉬웠던 점", archetype: "경험고백형" },
+  ], context);
+  assert.ok(scored.find((item) => item.id === "bad")!.score < scored.find((item) => item.id === "natural")!.score);
+}
+
+function testContentStudioIntroExtraction() {
+  const greeting = "안녕하세요.\n오늘도 건강한 하루를 이야기하는\n테스트블로거입니다.";
+  const body = `후킹 문장\r\n\r\n${greeting.replace(/\n/g, "\r\n")}\r\n\r\n도입 문장\r\n\r\n\`\`\`md\r\n## fence 내부\r\n\`\`\`\r\n## 실제 본문\r\n내용`;
+  const intro = extractBodyIntro(body);
+  assert.equal(intro, `후킹 문장\n\n${greeting}\n\n도입 문장\n\n\`\`\`md\n## fence 내부\n\`\`\``);
+  assert.equal(stripCanonicalGreeting(intro!), "후킹 문장\n\n도입 문장\n\n```md\n## fence 내부\n```");
+  assert.equal(stripCanonicalGreeting(`${greeting}\n\n${greeting}`), greeting);
+  assert.equal(extractBodyIntro("도입만 있고 H2 없음"), null);
+  assert.equal(extractBodyIntro(":::quote\n## fence 내부"), null);
+}
+
+function testRecentTitleIntroSnapshots() {
+  const conn = new Database(":memory:");
+  try {
+    conn.exec(`
+      CREATE TABLE drafts (
+        id INTEGER PRIMARY KEY, topic_id INTEGER NOT NULL, title TEXT, body_md TEXT,
+        generated_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE topic_blueprints (
+        topic_id INTEGER PRIMARY KEY, title_archetype TEXT, intro_archetype TEXT
+      );
+      INSERT INTO topic_blueprints VALUES (1, '질문해결형', '독자질문');
+      INSERT INTO drafts VALUES
+        (1, 1, '  오래된 제목  ', '오래된 hook\n\n안녕하세요.\n오늘도 건강한 하루를 이야기하는\n테스트블로거입니다.\n\n오래된 lead\n\n## 본문', '2026-07-10', '2026-07-10'),
+        (2, 2, ' 최신 제목 ', '최신 hook\n\n안녕하세요.\n오늘도 건강한 하루를 이야기하는\n테스트블로거입니다.\n\n최신 lead\n\n## 본문', '2026-07-11', '2026-07-11'),
+        (3, 3, '잘못된 본문', ':::quote\n## 닫히지 않음', '2026-07-12', '2026-07-12'),
+        (4, 4, 'placeholder', '도입\n\n## 본문', NULL, '2026-07-13');
+    `);
+    const snapshots = loadRecentDraftTitleIntroSnapshots(conn);
+    assert.deepEqual(snapshots.map((snapshot) => snapshot.title), ["최신 제목", "오래된 제목"]);
+    assert.equal(snapshots[0].intro, "최신 hook\n\n최신 lead");
+    assert.deepEqual(
+      { title: snapshots[0].titleArchetype, intro: snapshots[0].introArchetype },
+      { title: null, intro: null }
+    );
+    assert.deepEqual(loadRecentDraftTitleIntroSnapshots(conn, 30, 2).map((snapshot) => snapshot.title), ["오래된 제목"]);
+    assert.deepEqual(
+      loadRecentDraftTitleIntroSnapshots(conn, 1).map((snapshot) => snapshot.title),
+      ["최신 제목"],
+      "malformed newest row is skipped and the next valid snapshot fills the limit"
+    );
+  } finally {
+    conn.close();
+  }
+}
+
+function testContentStudioGenerationPrompt() {
+  const context = contentStudioContext({
+    recentSnapshots: Array.from({ length: 13 }, (_, index) => ({
+      title: `최근 제목 ${index + 1}`,
+      intro: `최근 도입 ${index + 1}`,
+      titleArchetype: null,
+      introArchetype: null,
+    })),
+  });
+  const prompt = buildContentStudioCandidatePrompt(context);
+  assert.match(prompt, /assigned title archetype: 경험고백형/);
+  assert.match(prompt, /assigned intro archetype: 구체적장면/);
+  assert.match(prompt, /id: 일주일기록/);
+  assert.match(prompt, /outcome: mixed/);
+  assert.match(prompt, /signals: 기록, 며칠/);
+  assert.match(prompt, /detailAxes: 복용 시점, 불편 정도, 아침 식후, 눈의 피로/);
+  assert.match(prompt, /formula=/);
+  assert.match(prompt, /introStart=최근 도입 1/);
+  assert.doesNotMatch(prompt, /최근 제목 13/);
+  assert.match(prompt, /8~12개/);
+  assert.match(prompt, /3~5개/);
+  assert.match(prompt, /<candidates version="1">/);
+  assert.match(prompt, /<hook>한 줄 hook<\/hook><lead>첫 문장\./);
+  assert.match(prompt, /lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다/);
+}
+
+async function testContentStudioGenerationAdapter() {
+  const context = contentStudioContext();
+  let requests = 0;
+  const normal = await generateContentStudioSelection({
+    context,
+    generate: async (request) => {
+      requests++;
+      assert.equal(request.model, CONTENT_STUDIO_MODEL_ID);
+      assert.ok(request.maxTokens <= 12000);
+      return contentStudioXml();
+    },
+  });
+  assert.equal(normal.fallback, false);
+  assert.equal(normal.model, CONTENT_STUDIO_MODEL_ID);
+  assert.equal(requests, 1);
+
+  const thrown = await generateContentStudioSelection({
+    context,
+    generate: async () => { throw new Error("injected failure"); },
+  });
+  assert.equal(thrown.fallback, true);
+  assert.equal(thrown.fallbackReason, "injected failure");
+
+  const invalid = await generateContentStudioSelection({
+    context,
+    generate: async () => "not XML",
+  });
+  assert.equal(invalid.fallback, true);
+  assert.match(invalid.fallbackReason ?? "", /root/);
+}
+
+async function testContentStudioGenerationAbort() {
+  const aborted = new Error("stop");
+  aborted.name = "AbortError";
+  await assert.rejects(
+    generateContentStudioSelection({ context: contentStudioContext(), generate: async () => { throw aborted; } }),
+    (error) => error === aborted
+  );
+
+  const controller = new AbortController();
+  controller.abort();
+  let called = false;
+  await assert.rejects(
+    generateContentStudioSelection({
+      context: contentStudioContext(),
+      signal: controller.signal,
+      generate: async () => { called = true; return contentStudioXml(); },
+    }),
+    (error: unknown) => error instanceof Error && error.name === "AbortError"
+  );
+  assert.equal(called, false);
+}
+
+function testKeywordFilters() {
+  // 정보성 질의는 통과해야 한다.
+  for (const good of ["갱년기 불면증", "장기요양등급 신청", "이빨 빠지는 꿈", "치매 초기증상"]) {
+    assert.ok(isUsableKeyword(good), `${good}는 사용 가능해야 함`);
+    assert.ok(!looksLikeProduct(good), `${good}는 상품이 아님`);
+    assert.ok(!isOffTopicKeyword(good), `${good}는 주제 이탈이 아님`);
+  }
+
+  // 상품 검색어 — 검색광고 연관키워드에서 대거 유입되던 실측 사례.
+  for (const product of ["수면안대", "무드등", "슬리핑보틀", "마그네슘", "쌀20kg"]) {
+    assert.ok(looksLikeProduct(product), `${product}는 상품으로 걸러야 함`);
+  }
+
+  // 수량·규격 표기 — 경계를 `\b`로 두면 한글 뒤에서 경계가 안 생겨 전부 통과한다.
+  for (const product of ["계란 30개", "3개입", "빨래바구니 3단", "물티슈 10팩", "마스크 50매", "비타민 60정"]) {
+    assert.ok(looksLikeProduct(product), `${product}는 수량 단위로 걸러야 함`);
+  }
+  // 숫자 뒤에 한글이 이어지면 단위가 아니라 다른 단어다 — 이걸 오탐하면 정보성 질의가 죽는다.
+  for (const core of ["욕창 2단계", "치매 3개월", "빈혈 수치 5 증상", "당뇨 1형 차이", "30대 건강검진"]) {
+    assert.ok(!looksLikeProduct(core), `${core}는 정보성 질의로 살려야 함`);
+  }
+  // 단, 원물·성분은 단일 토큰일 때만 상품이다. 정보성 조합은 살려야 한다 —
+  // 필터에서 죽이면 발굴이 가져온 수요 신호까지 사라지고, 상품 프레임을 정보성 주제로
+  // 바꿔 쓰는 건 suggest 프롬프트가 지시한다.
+  for (const informational of ["사과 효능", "마그네슘 영양제", "마그네슘 부족 증상", "갱년기 영양제", "단백질 섭취"]) {
+    assert.ok(!looksLikeProduct(informational), `${informational}는 정보성 질의로 살려야 함`);
+  }
+  // 수식어가 붙어도 상품인 것들(생활·잡화)은 여전히 걸러진다.
+  for (const product of ["스타벅스 텀블러", "지압 슬리퍼", "실내 빨래건조대"]) {
+    assert.ok(looksLikeProduct(product), `${product}는 상품으로 걸러야 함`);
+  }
+
+  // 상품 형태 접미사 — 검색광고가 공백 없이 붙여 주므로 blocklist 정확 일치로는 못 잡는다.
+  // (2026-08-08 실측: 이것들이 6개 카테고리 중 3개의 상위 10개를 차지했다.)
+  for (const product of [
+    "무가당두유", "베지밀검은콩두유", "맥심아이스커피믹스", "도라지배즙",
+    "아기물티슈", "대용량물티슈", "화장실청소세제", "진드기퇴치제", "소독티슈",
+    "코골이양압기", "당뇨측정기", "과민성대장증후군유산균",
+    "다이소냉장고정리함", "계란보관함", "코골이방지밴드", "치매예방퍼즐",
+  ]) {
+    assert.ok(looksLikeProduct(product), `${product}는 상품 접미사로 걸러야 함`);
+  }
+  // 감성 소재의 이미지·음악 질의 — 검색량은 있지만 심리 글감이 아니다.
+  for (const nonTopic of ["새벽 감성 글귀", "새벽 감성 배경화면", "새벽 감성 팝송", "새벽 감성 노래"]) {
+    assert.ok(looksLikeProduct(nonTopic), `${nonTopic}는 비정보성 질의로 걸러야 함`);
+  }
+  // 상품 명사가 붙어 쓰인 복합어 — 정확 일치로는 못 잡아 상위 10개를 채우고 있었다.
+  for (const product of [
+    "허리보호대", "러닝무릎보호대", "화장실제습기", "인버터제습기", "제습기공기청정기",
+    "버넬섬유유연제", "아기섬유유연제", "욕창방지쿠션", "욕창연고", "물걸레청소포", "행주",
+    "홍감자", "돼지감자", "깐마늘", "다진마늘",
+  ]) {
+    assert.ok(looksLikeProduct(product), `${product}는 상품 복합어로 걸러야 함`);
+  }
+  // 접미사 규칙이 핵심 주제어를 오탐하지 않아야 한다 — 이게 깨지면 카테고리가 통째로 빈다.
+  for (const core of [
+    "장기요양 신청", "혈액순환", "도라지청 효능", "치매 예방 게임", "갱년기 영양제",
+    "코골이 원인", "당뇨 초기증상", "냉장고 정리 방법", "진드기 없애는 법", "가족 돌봄 지원 정책",
+    "감자 효능", "마늘 효능", "제습기 없이 습도 낮추기", "무릎 통증 원인", "욕창 단계",
+    "중성지방 낮추는 법", "위염 증상", "허리 통증 스트레칭",
+  ]) {
+    assert.ok(!looksLikeProduct(core), `${core}는 정보성 질의로 살려야 함`);
+  }
+  // 상호명·진료과·기관명 — 검색하면 기관 홈페이지가 걸린다(2026-08-08 실측: 건강관리협회).
+  for (const shop of [
+    "이천정형외과", "소화기내과", "심장내과전문의",
+    "건강관리협회", "대구건강관리협회", "국민건강보험공단",
+  ]) {
+    assert.ok(looksLikeProduct(shop), `${shop}는 상호·기관명으로 걸러야 함`);
+  }
+  // 지역 지점 위치 질의 — 그 지역 주민만 찾는다. 시설 자체는 글감이지만 지점은 아니다.
+  // (2026-08-08 실측: 부모님 건강 상위 10개 중 3개가 지역 치매안심센터였다.)
+  for (const locator of [
+    "부산 치매안심센터", "강남구 치매안심센터", "원주 치매안심센터",
+    "부산치매안심센터", "경기 노인복지센터", "송파구 보건소",
+  ]) {
+    assert.ok(looksLikeProduct(locator), `${locator}는 지역 위치 질의로 걸러야 함`);
+  }
+  // 지역명이 없으면 제도·시설 이용법 질의다 — 이게 죽으면 돌봄 제도 글감이 사라진다.
+  // (시설명 단독 '치매안심센터'는 기존 상호명 규칙대로 걸러진다 — 단독 명사로 검색하면
+  //  블로그가 아니라 기관 페이지가 걸리고, 발굴 점수도 단독 명사에 감점을 준다.)
+  for (const core of [
+    "치매안심센터 이용 방법", "장기요양 등급판정", "노인복지관 프로그램",
+    "보건소 무료 검진", "요양원 비용",
+  ]) {
+    assert.ok(!looksLikeProduct(core), `${core}는 제도 질의로 살려야 함`);
+  }
+  // 콘텐츠·인쇄물 꼬리 — 검색자가 원하는 건 우리 글이 아니라 볼 작품·받을 자료다.
+  // 시공·견적·업체는 우리가 답할 수 있는 질의가 아니다(2026-08-08 실측: 화장실 청소 업체).
+  for (const content of [
+    "빈둥지증후군 영화", "인정욕구 책", "낙상 예방 포스터", "치매 드라마",
+    "낙상 예방 교육 자료", "화장실 청소 업체", "욕실 리모델링 견적",
+  ]) {
+    assert.ok(looksLikeProduct(content), `${content}는 콘텐츠·업체 질의로 걸러야 함`);
+  }
+  // 약품·화학용품·잡화 접미사(2026-08-08 실측: 화장실탈취제·석회제거제·근육이완제·위생장갑).
+  for (const product of [
+    "화장실탈취제", "석회제거제", "근육이완제", "위생장갑", "실리콘장갑",
+    "화장실 청소 스프레이", "차량용방향제",
+  ]) {
+    assert.ok(looksLikeProduct(product), `${product}는 상품 접미사로 걸러야 함`);
+  }
+  // '제'로 끝나는 정보성 주제어는 살려야 한다 — 접미사를 한 글자로 잡으면 여기가 무너진다.
+  for (const core of ["소염제 부작용", "당뇨 식이 절제", "치매 예방", "카페인 절제 방법"]) {
+    assert.ok(!looksLikeProduct(core), `${core}는 정보성 질의로 살려야 함`);
+  }
+  // '책'은 한글이 앞에 붙으면 꼬리가 아니다 — "노인 정책"을 상품으로 오인하면 안 된다.
+  for (const core of ["노인 돌봄 정책", "가족 돌봄 대책"]) {
+    assert.ok(!looksLikeProduct(core), `${core}는 정보성 질의로 살려야 함`);
+  }
+  // 약국·생활용품 시드의 제품명 변종 — 시드가 상품일 때 상단을 채운다.
+  for (const product of ["일본파스", "로키소닌파스", "천연수세미", "수세미거치대", "실리콘고무장갑"]) {
+    assert.ok(looksLikeProduct(product), `${product}는 제품명 변종으로 걸러야 함`);
+  }
+  // 같은 소재의 사용법 질의는 살려야 한다 — 접미사가 끝에 오지 않는다.
+  for (const core of ["파스 붙이는 법", "파스 부작용", "수세미 세균", "고무장갑 냄새 제거"]) {
+    assert.ok(!looksLikeProduct(core), `${core}는 정보성 질의로 살려야 함`);
+  }
+
+  // 주제 이탈 — hint '본인부담금'이 대출·보험을, '직장 상사'가 경조사비를,
+  // '홍수 꿈'이 로또·해몽을 끌어온 실측 사례들.
+  for (const off of [
+    "삼성화재주택담보대출", "한화간병인보험", "부의금 액수", "조의금 봉투",
+    "홍수 꿈 로또", "태몽 해몽", "치매 자격증", "요양원 최저가",
+  ]) {
+    assert.ok(isOffTopicKeyword(off), `${off}는 주제 이탈로 걸러야 함`);
+  }
+
+  // 공백 제거 비교형 — 검색광고가 "갱년기영양제"처럼 붙여 주므로 어절 비교로는 매칭이 안 된다.
+  assert.equal(compactKeyword("갱년기 영양제"), "갱년기영양제");
+  assert.equal(compactKeyword("수면·위생"), "수면위생");
+  assert.equal(normalizeKeyword("  치매   초기증상 "), "치매 초기증상");
+}
+
+function volumeRow(keyword: string, monthlyTotal: number, compIdx: KeywordVolume["compIdx"]): KeywordVolume {
+  return {
+    keyword,
+    monthlyPcQcCnt: Math.round(monthlyTotal / 3),
+    monthlyMobileQcCnt: monthlyTotal - Math.round(monthlyTotal / 3),
+    monthlyTotal,
+    compIdx,
+  };
+}
+
+function testKeywordDiscoveryRanking() {
+  const category = "생활건강::부모님 건강";
+  const hints = ["치매 초기증상", "장기요양등급"];
+  const searchAdRows: KeywordVolume[] = [
+    volumeRow("치매초기증상", 9_000, "낮음"), // 스윗스팟 + 경쟁 낮음 → 최상위
+    volumeRow("치매검사비용", 4_000, "중간"),
+    volumeRow("장기요양등급신청", 3_000, "낮음"),
+    volumeRow("치매영양제", 12_000, "높음"), // 상품 → 제외
+    volumeRow("삼성화재간병보험", 30_000, "낮음"), // 주제 이탈 → 제외
+    volumeRow("치매초기증상테스트", 120, "낮음"), // MIN_VOLUME 미만 → 제외
+    volumeRow("치매", 200_000, "높음"), // MAX_VOLUME 초과 → 제외
+  ];
+  // 한 시드가 결과를 독점하지 못하게 하는 상한(MAX_PER_HINT=6) 검증용으로 8개를 넣는다.
+  const autocomplete = new Map<string, string[]>([
+    ["치매 초기증상", [
+      "치매 초기증상 20대", "치매 초기증상 자가진단", "치매 초기증상 기억력",
+      "치매 초기증상 대화", "치매 초기증상 성격변화", "치매 초기증상 후각",
+      "치매 초기증상 운전", "치매 초기증상 시간감각",
+    ]],
+    // 자동완성 접두사 드리프트 — 시드를 온전히 포함하지 않으면 버려야 한다.
+    ["장기요양등급", ["장기요양등급 판정기준", "장기요양보호사 급여"]],
+  ]);
+
+  const ranked = rankDiscoveredKeywords(category, hints, searchAdRows, autocomplete);
+  const keywords = ranked.map((item) => item.keyword);
+
+  assert.ok(keywords.includes("치매초기증상"), "스윗스팟·저경쟁 키워드는 남아야 함");
+  assert.equal(ranked[0].keyword, "치매초기증상", "검색량·경쟁도 최적 후보가 1위여야 함");
+  for (const dropped of ["삼성화재간병보험", "치매초기증상테스트", "치매"]) {
+    assert.ok(!keywords.includes(dropped), `${dropped}는 걸러져야 함`);
+  }
+  // "○○영양제"는 남기되 경쟁 '높음' 감점으로 뒤에 온다 — 상품 프레임을 정보성 주제로
+  // 재구성하는 건 프롬프트의 몫이고, 여기서 죽이면 수요 신호까지 사라진다.
+  const supplement = ranked.find((item) => item.keyword === "치매영양제");
+  assert.ok(supplement, "성분·건기식 수요 신호는 유지해야 함");
+  assert.ok(
+    supplement!.score < ranked.find((item) => item.keyword === "치매초기증상")!.score,
+    "경쟁 높음 상품 질의가 저경쟁 정보성 질의보다 앞서면 안 된다"
+  );
+  assert.ok(
+    !keywords.includes("장기요양보호사 급여"),
+    "시드를 온전히 포함하지 않는 자동완성 결과는 접두사 드리프트로 버려야 함"
+  );
+  assert.ok(keywords.includes("장기요양등급 판정기준"), "시드를 포함한 롱테일은 남아야 함");
+
+  // 소재 상한(MAX_PER_HINT=4): 한 소재가 다른 소재를 밀어내지 못한다.
+  // 시드 '치매 초기증상'은 후보 9개(연관 1 + 자동완성 8)를 냈지만 다른 소재가 다 나오기
+  // 전까지는 4개만 자리를 차지한다 — 이 상한이 없으면 다양성 레이어가 정반대로 동작한다.
+  const monopoly = "치매 초기증상";
+  const lastOtherHint = ranked.findLastIndex((item) => item.hint !== monopoly);
+  const monopolyAhead = ranked.slice(0, lastOtherHint).filter((item) => item.hint === monopoly).length;
+  assert.ok(monopolyAhead <= 4, `한 소재가 상위 ${monopolyAhead}개를 독점했다`);
+  // 상한 초과분은 버리지 않고 뒤로 밀린다(다른 소재가 부족할 때 채움용).
+  assert.equal(ranked.filter((item) => item.hint === monopoly).length, 9);
+  assert.ok(new Set(ranked.slice(0, 8).map((item) => item.hint)).size >= 3, "상위 구간에 여러 소재가 섞여야 함");
+
+  // 카테고리 어휘와 연결되는지 표기 — 부모님 건강 어휘(치매·장기요양)에 닿는다.
+  assert.ok(ranked.filter((item) => item.relevant).length >= 4);
+
+  // 경쟁 '높음' 감점이 정보 의도 가점보다 커야 한다 — 아니면 두 신호가 상쇄돼 목록이
+  // 전부 헤드 키워드로 채워지고, 상위 노출을 못 할 주제를 최우선으로 추천하게 된다.
+  const competitive = rankDiscoveredKeywords(
+    category,
+    ["치매"],
+    [volumeRow("치매초기증상", 9_000, "높음"), volumeRow("치매검사비용", 3_000, "낮음")],
+    new Map()
+  );
+  assert.equal(
+    competitive[0].keyword,
+    "치매검사비용",
+    "저경쟁 스윗스팟이 고경쟁 헤드보다 앞서야 함"
+  );
+
+  // 카테고리 이름이 한 글자여도 어휘 사전에 들어가야 한다.
+  // (2026-08-08 회귀: length>=2 필터가 "꿈"을 떨어뜨려 '뱀 꿈'·'계단 꿈'이 꿈 심리
+  //  카테고리에서 전부 비관련 판정을 받았다 — 비관련은 -18점이라 발굴 결과가 뒤로 밀린다.)
+  const dreams = rankDiscoveredKeywords(
+    "생활건강::꿈 심리",
+    ["뱀 꿈"],
+    [],
+    new Map([["뱀 꿈", ["뱀 꿈 의미", "초록색 뱀 꿈"]]])
+  );
+  assert.ok(dreams.length >= 2, "꿈 자동완성 결과가 남아야 함");
+  assert.ok(
+    dreams.every((item) => item.relevant),
+    "꿈 키워드는 꿈 심리 카테고리에서 관련으로 판정돼야 함"
+  );
+
+  // 정보 탐색 의도가 드러난 질의가 명사 단독보다 앞선다.
+  // 검색광고는 명사 단독 검색어(버섯·수세미)를 상위에 몰아주는데 그건 구매·탐색 질의라
+  // 정보성 글로는 이길 수 없다(2026-08-08 실측).
+  const informational = rankDiscoveredKeywords(
+    category,
+    ["치매"],
+    [volumeRow("치매초기증상", 5_000, "중간"), volumeRow("치매", 5_000, "중간")],
+    new Map()
+  );
+  assert.equal(informational[0].keyword, "치매초기증상", "질문 형태 질의가 명사 단독보다 앞서야 함");
+  assert.ok(
+    informational[0].score - informational[1].score >= 20,
+    "같은 검색량·경쟁도면 정보 의도 차이가 확실히 벌어져야 함"
+  );
+
+  // 프롬프트 표기: 검색량이 있으면 노출, 없으면 자동완성으로 표기.
+  assert.match(formatDiscoveredKeyword(ranked[0]), /월 9,000.*경쟁 낮음/);
+  assert.equal(
+    formatDiscoveredKeyword({ ...ranked[0], monthlyTotal: null, compIdx: null }),
+    "치매초기증상 (자동완성)"
+  );
+}
+
+function testKeywordDiscoveryHints() {
+  // 시드는 CATEGORY_THEMES exemplars에서만 나온다 — 내 블로그 글이 아니라 카테고리 정의가 출처다.
+  // (테스트 DB는 topics가 비어 있어 커버리지가 전부 0이므로 fallback 경로까지 함께 검증된다.)
+  for (const category of ["생활건강::꿈 심리", "생활건강::부모님 건강"]) {
+    const theme = categoryTheme(category);
+    assert.ok(theme, `${category} 테마 정의가 있어야 함`);
+    const exemplars = new Set(theme!.themes.flatMap((group) => group.exemplars));
+    const hints = discoveryHints(category, 5);
+    assert.ok(hints.length > 0, `${category} 시드가 비면 발굴이 아무것도 못 한다`);
+    assert.ok(hints.length <= 5);
+    assert.equal(new Set(hints).size, hints.length, "시드는 중복되지 않아야 함");
+    for (const hint of hints) {
+      assert.ok(exemplars.has(hint), `${hint}는 카테고리 exemplar에서 와야 함(내 글이 아니라)`);
+    }
+  }
+  assert.deepEqual(discoveryHints("없는::카테고리"), []);
+}
+
+function testTopicIntentBalance() {
+  // 목표 분포는 합이 1이어야 한다 — 비율 계산의 기준.
+  const sum = Object.values(INTENT_TARGET_MIX).reduce((acc, value) => acc + value, 0);
+  assert.ok(Math.abs(sum - 1) < 1e-9, `목표 분포 합이 1이 아님: ${sum}`);
+
+  // 실측 편중 재현: 100개 중 how_to 51 + cause 24.
+  const intents = [
+    ...Array(51).fill("how_to"),
+    ...Array(24).fill("cause"),
+    ...Array(15).fill("benefit"),
+    ...Array(10).fill("side_effect"),
+  ] as string[];
+  const balance = calculateIntentBalance(intents);
+
+  const howTo = balance.find((item) => item.intent === "how_to")!;
+  assert.equal(howTo.recentCount, 51);
+  assert.ok(Math.abs(howTo.recentRatio - 0.51) < 1e-9);
+  assert.ok(howTo.gap < 0, "과잉 의도는 gap이 음수");
+  // 한 번도 안 쓴 의도는 부족분이 목표치 그대로.
+  const comparison = balance.find((item) => item.intent === "comparison")!;
+  assert.equal(comparison.recentCount, 0);
+  assert.ok(comparison.gap > 0);
+  // 정렬은 부족한 순.
+  assert.ok(balance[0].gap >= balance[balance.length - 1].gap);
+
+  const under = underusedIntents(balance, 4);
+  assert.equal(under.length, 4);
+  assert.ok(under.every((item) => item.gap > 0.01));
+  assert.ok(under.some((item) => item.intent === "comparison"));
+  assert.ok(!under.some((item) => item.intent === "how_to"), "과잉 의도가 '늘릴 의도'에 들면 안 됨");
+
+  const over = overusedIntents(balance, 2);
+  assert.ok(over.some((item) => item.intent === "how_to"));
+  assert.ok(over[0].gap <= (over[1]?.gap ?? 0), "가장 과잉인 것이 앞에");
+
+  // 점수 보정은 ±10으로 묶인다 — 검색량·경쟁도 신호를 뒤집으면 안 된다.
+  const howToAdjustment = intentScoreAdjustment("how_to", balance);
+  const comparisonAdjustment = intentScoreAdjustment("comparison", balance);
+  assert.ok(howToAdjustment < 0 && howToAdjustment >= -10, `과잉 의도 감점 범위: ${howToAdjustment}`);
+  assert.ok(comparisonAdjustment > 0 && comparisonAdjustment <= 10, `부족 의도 가점 범위: ${comparisonAdjustment}`);
+
+  // 이력이 없으면 전부 목표치만큼 부족 — 어느 의도도 감점받지 않는다.
+  const empty = calculateIntentBalance([]);
+  assert.ok(empty.every((item) => item.recentRatio === 0 && item.gap > 0));
+  assert.ok(intentScoreAdjustment("how_to", empty) > 0);
+  // 알 수 없는 의도 문자열은 분모에만 반영되고 개별 항목으로는 세지 않는다.
+  const unknown = calculateIntentBalance(["how_to", "legacy_value"]);
+  assert.equal(unknown.find((item) => item.intent === "how_to")!.recentRatio, 0.5);
+}
+
+async function testTopicSuggestionDiscoveryContract() {
+  const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+  // 외부 검색 수요(발굴)가 프롬프트와 선별 점수 양쪽에 들어가야 한다.
+  // 프롬프트 지시만으로는 LLM이 익숙한 how_to·기존 소재로 되돌아간다.
+  assert.match(source, /discoverKeywordsByCategory\(targetCategories\)/);
+  assert.match(source, /formatDiscoveredKeyword\(item\)/);
+  assert.match(source, /getIntentBalance\(\)/);
+  assert.match(source, /intentScoreAdjustment\(strategyResult\.intent, intentBalance\)/);
+
+  // 발굴 결과가 롱테일 풀에 합쳐져 전략 채점에도 반영된다.
+  assert.match(source, /longtailByCategory\[cat\] = \[\.\.\.new Set\(\[\.\.\.discovered/);
+
+  // 모든 enrichSuggestion 호출이 intentBalance를 받는지 — 하나라도 빠지면
+  // 후보 채점과 최종 저장 점수가 갈린다.
+  const prompt = source.indexOf("## 검색 의도 균형");
+  const preliminary = source.indexOf("const preliminary = gated.map(");
+  const enriched = source.indexOf("const enriched = picked.map(");
+  assert.ok(prompt > 0 && preliminary > 0 && enriched > preliminary);
+  for (const [label, start] of [["preliminary", preliminary], ["enriched", enriched]] as const) {
+    const call = source.slice(start, start + 400);
+    assert.match(call, /intentBalance/, `${label} 채점에 intentBalance가 빠졌다`);
+  }
+
+  // 관측성: 발굴이 실패하면 "0건"으로만 드러나므로 응답에 소스별 집계를 남긴다.
+  assert.match(source, /discovery: summarizeDiscovery\(discoveredByCategory\)/);
+  assert.match(source, /searchad: items\.filter/);
+  assert.match(source, /intentBalance: intentBalance/);
+}
+
+async function testNeighborKeywordMixContract() {
+  const source = await fs.readFile(path.join(process.cwd(), "src/app/api/neighbors/keywords/route.ts"), "utf8");
+  // 근본 원인이던 자기참조 루프: 내 topics에서 60%를 뽑던 구조를 발굴 주력으로 뒤집었다.
+  assert.match(source, /discoverKeywordsByCategory\(SUGGEST_CATEGORIES\)/);
+  assert.match(source, /MIX_RATIO = \{ discovery: 0\.6, trend: 0\.25 \}/);
+  assert.doesNotMatch(source, /topicTarget/, "내 주제 풀이 다시 주력이 되면 안 된다");
+
+  // 위생 규칙은 keyword-filters 한 곳에서만 — 라우트에 사본이 살아 있으면 두 소비자가 갈린다.
+  assert.match(source, /from "@\/lib\/keyword-filters"/);
+  assert.doesNotMatch(source, /const STOPWORDS|const PRODUCT_WORDS|function looksLikeProduct/);
+
+  // 카테고리 이름은 검색어가 아니다 — "몸 건강정보"가 이웃 검색어로 노출된 실측 사례.
+  assert.doesNotMatch(source, /addScore\(scores, category/);
+
+  // 쇼핑인사이트 인기검색어는 상품 랭킹이라 검색어 풀에서 제외한다(예초기·채칼·포카리스웨트).
+  // 브랜드명은 무한히 새로 생기므로 blocklist로는 못 이긴다 — 소스 자체를 뺀 것이 요점.
+  assert.doesNotMatch(source, /filterTrends\(bundle, \["datalab-food"/);
+  assert.match(source, /filterTrends\(bundle, \["google"\]\)/);
+
+  // 혼합 비율 실제 동작: 발굴 7 / 트렌드 3 / 주제 2 (total 12).
+  const pool = (prefix: string, count: number): [string, number][] =>
+    Array.from({ length: count }, (_, index) => [`${prefix}${index}`, 10 + index] as [string, number]);
+  const picked = mixNeighborKeywords(pool("d", 40), pool("t", 20), pool("p", 20), new Set(), 12);
+  assert.equal(picked.length, 12);
+  assert.equal(new Set(picked).size, 12, "중복 없이 뽑아야 함");
+  assert.equal(picked.filter((keyword) => keyword.startsWith("d")).length, 7);
+  assert.equal(picked.filter((keyword) => keyword.startsWith("t")).length, 3);
+  assert.equal(picked.filter((keyword) => keyword.startsWith("p")).length, 2);
+
+  // 발굴이 죽으면(키 없음·쿼터 초과) 기존 동작으로 자연 강등돼야 한다.
+  const degraded = mixNeighborKeywords([], pool("t", 20), pool("p", 20), new Set(), 12);
+  assert.equal(degraded.length, 12);
+
+  // exclude된 키워드는 제외하되, 빼고 나면 후보가 모자랄 때는 무시한다(고갈 대비).
+  const excluded = mixNeighborKeywords(pool("d", 40), [], [], new Set(["d0", "d1"]), 12);
+  assert.ok(!excluded.includes("d0") && !excluded.includes("d1"));
+  const exhausted = mixNeighborKeywords(pool("d", 3), [], [], new Set(["d0", "d1", "d2"]), 3);
+  assert.equal(exhausted.length, 3, "후보가 고갈되면 exclude를 무시해 빈 결과를 피한다");
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+  process.exitCode = 1;
+});

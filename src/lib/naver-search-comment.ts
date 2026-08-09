@@ -1,0 +1,278 @@
+import { chromium, type Browser, type BrowserContext } from "playwright";
+import { NAVER_SESSION_PATH } from "./naver-session";
+import { CommentBlockedError, CommentUnavailableError, pickCommentTemplate, writeComment } from "./naver-neighbor-comment";
+import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
+import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
+import { db } from "./db";
+import {
+  SEARCH_COMMENT_BLOG_COOLDOWN_DAYS,
+  hasRecentSearchCommentForBlog,
+  recordCommentAttempt,
+} from "./neighbor-comment-attempt-history";
+import { isSafeCommentText } from "./neighbor-template-quality";
+import fs from "node:fs";
+
+// 검색 글 댓글 작성 자동화.
+//
+// 흐름:
+//   1) SectionSearch(m.blog)에서 키워드로 검색 → 결과 글의 blogId·logNo 수집
+//   2) 각 글의 모바일 PostView로 진입
+//   3) 기존 댓글 로직(writeComment)으로 댓글 문구 1개를 골라 등록
+//
+// 서로이웃 댓글(naver-neighbor-comment)은 내 이웃 목록을 돌지만,
+// 검색 댓글은 키워드 검색 결과 글을 돈다. 댓글 작성 메커니즘은 동일하게 재사용한다.
+
+export interface SearchCommentInput {
+  keyword: string;
+  visitCount: number;
+  commentTemplates: string[];
+  // true면 글 내용을 읽고 AI가 맞춤 댓글 생성 (실패 시 템플릿 fallback).
+  aiComment?: boolean;
+  headed?: boolean;
+  signal?: AbortSignal;
+  onEvent?: (event: SearchCommentEvent) => void;
+}
+
+export type SearchCommentStatus = "commented" | "skipped" | "failed";
+
+export type SearchCommentEvent =
+  | { type: "step"; message: string }
+  | { type: "candidate"; index: number; blogId: string; url: string }
+  | { type: "result"; status: SearchCommentStatus; message: string; blogId?: string; postUrl?: string }
+  | { type: "summary"; summary: SearchCommentSummary };
+
+export interface SearchCommentSummary {
+  visited: number;
+  commented: number;
+  skipped: number;
+  failed: number;
+}
+
+const ABORT_MESSAGE = "검색 글 댓글 자동화 작업이 취소되었습니다.";
+
+export async function runSearchComments(input: SearchCommentInput): Promise<SearchCommentSummary> {
+  if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
+
+  const keyword = input.keyword.trim();
+  if (!keyword) throw new Error("검색 키워드가 비어 있습니다.");
+
+  const summary: SearchCommentSummary = { visited: 0, commented: 0, skipped: 0, failed: 0 };
+  const browser: Browser = await chromium.launch({
+    headless: !input.headed,
+    args: ["--disable-blink-features=AutomationControlled"],
+  });
+  const context: BrowserContext = await browser.newContext({
+    storageState: NAVER_SESSION_PATH,
+    locale: "ko-KR",
+    timezoneId: "Asia/Seoul",
+    viewport: input.headed ? { width: 520, height: 900 } : { width: 430, height: 900 },
+    isMobile: true,
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
+      "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+  });
+
+  try {
+    const page = await context.newPage();
+    input.onEvent?.({ type: "step", message: `'${keyword}' 블로그 검색 접속` });
+    await gotoMobileSearch(page, keyword);
+    if (/nid\.naver\.com\/nidlogin/.test(page.url())) throw new Error("네이버 로그인 만료. npm run naver:login 실행 필요");
+
+    // 후보는 부족하면 검색 페이지를 추가 스크롤해 보충한다.
+    // (이미 댓글 단 글·실패가 많아도 '댓글' 수가 목표에 도달할 때까지 진행 가능)
+    // blogId 단위 dedupe — 같은 블로거의 여러 글에 연달아 댓글을 달면 스팸으로 보일 위험.
+    const feeder = createSearchFeeder(page, {
+      dedupe: "blog",
+      onStep: (message) => input.onEvent?.({ type: "step", message }),
+      signal: input.signal,
+      abortMessage: ABORT_MESSAGE,
+    });
+    await feeder.prefetch(input.visitCount * 2);
+    input.onEvent?.({ type: "step", message: `검색 결과 글 ${feeder.size()}개 수집 (부족하면 추가 수집)` });
+
+    // 댓글(commented) 수가 목표에 도달할 때까지 반복. 비정상 상황 대비 방문 수 안전 상한.
+    const maxVisits = Math.max(input.visitCount * 5, input.visitCount + 30);
+    let index = 0;
+    let consecutiveFailures = 0;
+    while (summary.commented < input.visitCount) {
+      throwIfAborted(input.signal);
+      if (summary.visited >= maxVisits) {
+        input.onEvent?.({ type: "step", message: `방문 안전 상한(${maxVisits}개) 도달 — 작업을 종료합니다.` });
+        break;
+      }
+      const post = await feeder.next();
+      if (!post) {
+        input.onEvent?.({ type: "step", message: "검색 결과에서 더 이상 새 글을 찾지 못해 종료합니다." });
+        break;
+      }
+      index++;
+      const postUrl = `https://m.blog.naver.com/PostView.naver?blogId=${encodeURIComponent(post.blogId)}&logNo=${post.logNo}`;
+      // 방문 = 댓글+건너뜀+실패 합 (글 1개당 결과 1건 보장)
+      summary.visited++;
+      input.onEvent?.({ type: "candidate", index, blogId: post.blogId, url: postUrl });
+
+      // 이미 댓글 단 글이면 진입 전에 건너뛴다 (blog_id+log_no 단위).
+      if (alreadyCommented(post.blogId, post.logNo)) {
+        summary.skipped++;
+        const message = "이미 댓글 단 글";
+        recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword, status: "skipped", message });
+        input.onEvent?.({ type: "result", status: "skipped", message, blogId: post.blogId, postUrl });
+        continue;
+      }
+
+      if (hasRecentSearchCommentForBlog(post.blogId)) {
+        summary.skipped++;
+        const message = `최근 ${SEARCH_COMMENT_BLOG_COOLDOWN_DAYS}일 내 같은 블로그에 검색 댓글 이력이 있어 건너뜀`;
+        recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword, status: "skipped", message });
+        input.onEvent?.({ type: "result", status: "skipped", message, blogId: post.blogId, postUrl });
+        continue;
+      }
+
+      let result: { status: SearchCommentStatus; message: string; comment?: string };
+      let accountBlocked = false;
+      try {
+        result = await withTimeout(
+          commentOnPost(context, postUrl, input.commentTemplates, Boolean(input.aiComment), input.onEvent, post.blogId),
+          90_000,
+          "댓글 처리 시간 초과"
+        );
+      } catch (err) {
+        result = { status: "failed", message: err instanceof Error ? err.message : String(err) };
+        // 계정 단위 차단은 연속 실패 8회를 기다리지 않고 즉시 끊는다(이력은 아래에서 기록).
+        accountBlocked = err instanceof CommentBlockedError;
+      }
+      if (result.status === "commented") {
+        summary.commented++;
+        saveSearchCommentHistory(post.blogId, post.logNo, postUrl, result.comment ?? "");
+      } else if (result.status === "skipped") summary.skipped++;
+      else summary.failed++;
+      recordCommentAttempt({
+        source: "search",
+        blogId: post.blogId,
+        logNo: post.logNo,
+        postUrl,
+        keyword,
+        status: result.status,
+        message: result.message,
+        commentText: result.comment ?? null,
+      });
+      input.onEvent?.({ type: "result", status: result.status, message: result.message, blogId: post.blogId, postUrl });
+
+      if (accountBlocked) {
+        input.onEvent?.({
+          type: "step",
+          message: `네이버가 댓글 등록을 거부했습니다(계정 한도·차단 추정) — 더 시도하면 제재 위험이 커져 즉시 중단합니다. 사유: ${result.message}`,
+        });
+        break;
+      }
+      if (result.status === "failed") {
+        consecutiveFailures++;
+        if (consecutiveFailures >= 8) {
+          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
+          break;
+        }
+      } else {
+        consecutiveFailures = 0;
+      }
+      // 댓글은 스팸 판정 위험이 커서 글 사이 간격을 랜덤(4~9초)으로 둔다.
+      await page.waitForTimeout(4000 + Math.floor(Math.random() * 5000));
+    }
+
+    input.onEvent?.({ type: "summary", summary });
+    return summary;
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+async function commentOnPost(
+  context: BrowserContext,
+  postUrl: string,
+  commentTemplates: string[],
+  aiComment: boolean,
+  onEvent?: (event: SearchCommentEvent) => void,
+  blogId?: string
+): Promise<{ status: SearchCommentStatus; message: string; comment?: string }> {
+  const page = await context.newPage();
+  try {
+    onEvent?.({ type: "step", message: `${blogId ?? ""}: 글 진입 및 댓글 작성` });
+    await page.goto(postUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await page.waitForTimeout(2000);
+    if (/nid\.naver\.com\/nidlogin/.test(page.url())) throw new Error("네이버 로그인 만료");
+
+    // AI 맞춤 댓글: 글 내용을 읽고 생성. 실패하면 템플릿으로 fallback.
+    let comment = "";
+    let source = "템플릿";
+    if (aiComment) {
+      const snippet = await extractPostSnippet(page);
+      if (snippet) {
+        const generated = await generateAiComment(snippet);
+        if (generated === AI_COMMENT_SKIP) {
+          onEvent?.({ type: "step", message: `${blogId ?? ""}: 댓글 부적합 글(부고·투병·광고 등) — 건너뜀` });
+          return { status: "skipped", message: "댓글 부적합 글" };
+        }
+        if (generated && isSafeCommentText(generated)) {
+          comment = generated;
+          source = "AI";
+        } else if (generated) {
+          onEvent?.({ type: "step", message: `${blogId ?? ""}: AI 댓글 위험 표현 감지 — 템플릿 사용` });
+        }
+      }
+      if (!comment) onEvent?.({ type: "step", message: `${blogId ?? ""}: AI 댓글 생성 실패 — 템플릿 사용` });
+    }
+    if (!comment) comment = pickCommentTemplate(commentTemplates);
+    if (!comment) return { status: "skipped", message: "사용 가능한 댓글 문구 없음" };
+    onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(${source}) - ${comment}` });
+
+    try {
+      await writeComment(page, comment);
+    } catch (err) {
+      if (err instanceof CommentUnavailableError) {
+        return { status: "skipped", message: err.message };
+      }
+      throw err;
+    }
+    return { status: "commented", message: "댓글 등록 완료", comment };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error(ABORT_MESSAGE);
+}
+
+// 같은 글(blog_id + log_no)에 이미 댓글을 달았는지 확인.
+function alreadyCommented(blogId: string, logNo: string): boolean {
+  const row = db()
+    .prepare("SELECT 1 FROM search_comment_history WHERE blog_id = ? AND log_no = ?")
+    .get(blogId, logNo);
+  return Boolean(row);
+}
+
+function saveSearchCommentHistory(blogId: string, logNo: string, postUrl: string, commentText: string) {
+  db()
+    .prepare(
+      `INSERT INTO search_comment_history (blog_id, log_no, post_url, comment_text, commented_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(blog_id, log_no) DO UPDATE SET
+         post_url = excluded.post_url,
+         comment_text = excluded.comment_text,
+         commented_at = datetime('now')`
+    )
+    .run(blogId, logNo, postUrl, commentText);
+}

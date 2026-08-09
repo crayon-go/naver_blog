@@ -1,0 +1,97 @@
+// 근접 중복 주제 차단 — 유사문서 필터 방어의 1차 게이트.
+//
+// 배경(2026-07 감사): "자두 효능" 3건, "새벽에 깨는 이유" 3건 등 근접 중복이 12쌍+
+// 발행되어 네이버 유사문서 판정 리스크가 확인됐다. 기존에는 프롬프트의 "각도 바꾸면
+// 허용" 정책과 반복 피로도 감점뿐이라 하드 차단이 없었다. 이 모듈은 제목·키워드의
+// 토큰 겹침으로 근접 중복을 판정해 주제 선정 단계에서 탈락시킨다.
+//
+// 판정 기준(보수적 — 진짜 중복만 자르고 인접 소재는 허용):
+//   1) 정규화 키워드 완전 일치 → 중복
+//   2) 제목 소재 토큰(패턴어 제외) 겹침 3개 이상 → 중복 (사실상 같은 제목 수준)
+// 사용자 판정(2026-07-03): 같은 소재라도 각도가 다르면(오메가3 콜레스테롤 vs 부작용,
+// 오디 갱년기 vs 혈관) 중복이 아니다 — 소재 토큰 2개 겹침은 허용한다.
+
+// 조사·형식어 등 변별력 없는 토큰. "효능", "먹어도 될까", "집에서 하는 관리법" 같은
+// 제목 패턴어는 소재가 달라도 반복되므로("감자 효능" vs "수박 효능") 절반 가중치로만
+// 세고, 차단은 소재(강) 토큰 겹침을 별도로 요구한다 — 실측 39쌍 검증으로 조정한 목록.
+const WEAK_TOKENS = new Set([
+  "효능", "방법", "이유", "관리법", "관리", "원인", "증상", "추천", "종류", "정리",
+  "가지", "때", "법", "팁", "주의점", "부작용", "먹는법", "하는법", "좋은", "나쁜",
+  "여름철", "겨울철", "환절기", "하루", "아침", "저녁", "생활", "건강",
+  "될까", "좋을까", "먹어도", "먹는", "정말", "도움될까", "집에서", "하는",
+  "오래", "쓰는", "고르는", "고르", "종류별", "장단점", "비교", "신호", "신호일", "있어요",
+  "자꾸", "자주", "계속", "중년", "갱년기", "여성", "남성",
+  "법과", "기준", "차이", "시기", "안전하게", "깔끔하게",
+]);
+
+export interface DedupeCandidate {
+  title: string;
+  keyword: string | null;
+}
+
+export interface DedupeMatch {
+  existingTitle: string;
+  reason: string;
+}
+
+export function normalizeForDedupe(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[,.!?~·'"“”‘’()[\]{}:;]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// 어절 끝 조사를 벗겨 어간을 맞춘다("이유와"/"이유", "효능과"/"효능").
+// 형태소 분석 없이 접미 1~2자 제거의 근사 — 3자 이상 어절에만 적용해
+// "사과"(과일) 같은 짧은 명사가 "사"로 깎이는 오탐을 막는다.
+const PARTICLE_RE = /(?:와|과|은|는|이|가|을|를|의|에|로|도|만|에서|까지|부터|보다|하고)$/;
+
+function stripParticle(token: string): string {
+  if (token.length < 3) return token;
+  const stripped = token.replace(PARTICLE_RE, "");
+  return stripped.length >= 2 ? stripped : token;
+}
+
+// 2자 이상 토큰만. 숫자 단독("5")·순수 숫자+가지("5가지")는 제외.
+export function dedupeTokens(title: string): string[] {
+  return normalizeForDedupe(title)
+    .split(" ")
+    .map(stripParticle)
+    .filter((t) => t.length >= 2 && !/^\d+(가지)?$/.test(t));
+}
+
+// 소재(강) 토큰 겹침 수 — 패턴어(WEAK_TOKENS)는 세지 않는다.
+// "감자 효능 먹어도 될까" vs "수박 효능 먹어도 될까"처럼 패턴만 같은 글이
+// 서로 중복 판정되는 오탐을 막고, 소재가 실제로 겹칠 때만 차단한다.
+function strongOverlap(a: string[], b: string[]): number {
+  const setB = new Set(b);
+  let count = 0;
+  for (const token of new Set(a)) {
+    if (setB.has(token) && !WEAK_TOKENS.has(token)) count++;
+  }
+  return count;
+}
+
+// candidate가 existing 중 하나와 근접 중복이면 해당 매치를 반환, 아니면 null.
+export function findNearDuplicate(candidate: DedupeCandidate, existing: DedupeCandidate[]): DedupeMatch | null {
+  const candKeyword = candidate.keyword ? normalizeForDedupe(candidate.keyword).replace(/ /g, "") : null;
+  const candTokens = dedupeTokens(candidate.title);
+
+  for (const ex of existing) {
+    if (candKeyword && ex.keyword) {
+      const exKeyword = normalizeForDedupe(ex.keyword).replace(/ /g, "");
+      if (exKeyword && exKeyword === candKeyword) {
+        return { existingTitle: ex.title, reason: `키워드 일치("${candidate.keyword}")` };
+      }
+    }
+    const exTokens = dedupeTokens(ex.title);
+    if (candTokens.length === 0 || exTokens.length === 0) continue;
+    const strong = strongOverlap(candTokens, exTokens);
+    // 소재 토큰 3개 이상 겹침 = 사실상 같은 제목("새벽+5시+깨는+숙면" 류)만 차단.
+    if (strong >= 3) {
+      return { existingTitle: ex.title, reason: `소재 토큰 겹침 ${strong}` };
+    }
+  }
+  return null;
+}

@@ -1,0 +1,28 @@
+import { NextResponse } from "next/server";
+import { getAutopilotConfig, getAutopilotPreview, setAutopilotConfig, startAutopilotRunInBackground } from "@/lib/autopilot";
+
+// 자동 운전(autopilot) 설정.
+//   GET   — 현재 설정 조회
+//   PATCH — 설정 변경(부분). setAutopilotConfig가 값 검증(시각 clamp 등) 수행.
+//   POST  — 즉시 1회 수동 실행(테스트/강제). 백그라운드로 시작만 하고 바로 응답.
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 3600;
+
+export async function GET() {
+  const config = getAutopilotConfig();
+  return NextResponse.json({ ...config, preview: getAutopilotPreview(config) });
+}
+
+export async function PATCH(req: Request) {
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const config = setAutopilotConfig(body);
+  return NextResponse.json({ ...config, preview: getAutopilotPreview(config) });
+}
+
+export async function POST() {
+  // await하지 않고 백그라운드로 — 자동 운전은 수 분~수십 분 걸린다.
+  const result = startAutopilotRunInBackground();
+  if (!result.started) return NextResponse.json({ ok: false, started: false, error: result.message }, { status: 409 });
+  return NextResponse.json({ ok: true, started: true });
+}

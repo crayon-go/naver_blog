@@ -1,0 +1,1272 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  CalendarClock,
+  Heart,
+  MessageSquareText,
+  RefreshCw,
+  Search,
+  UserMinus,
+  UserPlus,
+} from "lucide-react";
+import {
+  CheckboxField,
+  Label,
+  LogViewer,
+  NumberField,
+  Panel,
+  ProgressBoard,
+  RunButton,
+  SelectedKeywordBadge,
+  TemplateListEditor,
+  statusLabel,
+} from "./components";
+import { useAutomation, usePersistedState } from "./use-automation";
+
+const DEFAULT_KEYWORDS = [
+  "중년 건강",
+  "생활건강 정보",
+  "관절 건강",
+  "갱년기 건강",
+  "건강한 식단",
+  "리빙 정보",
+];
+
+const DEFAULT_GROUPS = ["그룹1"];
+
+const DEFAULT_NEIGHBOR_MESSAGES = [
+  `블로그에 좋은 정보가 많아
+읽다 보니 시간 가는 줄 몰랐어요!
+저는 소소한 일상을 기록 중이예요.
+서로이웃으로 자주 소통하고 싶습니다. :)`,
+  `우연히 들렀다가 글이 좋아서
+한참 읽고 갑니다.
+저도 생활 정보를 기록하는 블로거예요.
+서로이웃하며 소통하고 싶어요!`,
+  `유익한 글 잘 보고 있습니다.
+비슷한 관심사를 가진 것 같아 반가워요.
+서로이웃 맺고 자주 왕래하면 좋겠습니다 :)`,
+  `글 하나 보려고 들어왔다가
+여러 편을 내리 읽고 갑니다.
+따뜻한 글이 많아 마음이 편해지네요.
+서로이웃으로 오래 소통하고 싶습니다.`,
+  `검색하다 우연히 닿았는데
+정성 들여 쓰신 글이라 반가웠어요.
+저도 일상을 조금씩 남기는 사람입니다.
+서로이웃 맺고 지내면 좋겠어요.`,
+  `읽다 보니 관심사가 겹치는 것 같아
+인사드리고 싶었습니다.
+꾸준히 글 남기시는 모습이 보기 좋네요.
+서로이웃하며 자주 뵙고 싶어요.`,
+  `오늘 우연히 들렀는데
+글마다 정성이 느껴집니다.
+저도 소소한 기록을 이어가는 중이라
+서로이웃으로 인연 맺고 싶습니다.`,
+  `차분하게 정리된 글이 마음에 들어
+한참 머물다 갑니다.
+비슷한 이야기를 담는 블로거예요.
+서로이웃하며 소통하면 좋겠습니다.`,
+  `글 분위기가 편안해서
+자주 들여다볼 것 같아요.
+저도 일상 기록을 이어가는 중입니다.
+서로이웃으로 반갑게 지내고 싶어요.`,
+  `글을 읽다 보니 시간 가는 줄 몰랐네요.
+관심 있던 주제라 더 반가웠습니다.
+저도 생활 속 이야기를 기록하고 있어요.
+서로이웃 맺고 자주 왕래하고 싶습니다.`,
+];
+
+// 어뷰징 문구 검열(isSafeCommentText / analyzeTemplateRisk)을 전부 통과하도록 정리한 기본 댓글.
+// 배제 기준: 상호반응 요구("반사"·"맞팔"), 자기 블로그 유도("제 블로그 놀러오세요"),
+// 공감/구독 유도, 이모지 과다, 12자 미만·너무 일반적인 한 줄. 실제 글 어디에나 자연스럽게 붙는 톤.
+const DEFAULT_COMMENT_TEMPLATES = [
+  "글 읽는 내내 마음이 따뜻해졌어요. 이렇게 정성껏 담아주셔서 고맙습니다.",
+  "오다가다 들렀는데 좋은 글 덕분에 기분이 환해졌어요. 감사합니다.",
+  "찾던 내용이라 얼마나 반가웠는지 몰라요. 자세히 알려주셔서 정말 고맙습니다.",
+  "평소 궁금했던 이야기라 눈이 반짝했어요. 쉽게 풀어주셔서 쏙쏙 들어옵니다.",
+  "찬찬히 읽다 보니 마음이 편안해지네요. 좋은 글 나눠주셔서 감사해요.",
+  "내용이 어찌나 알찬지 메모하며 읽었어요. 이런 글 만나면 참 반갑습니다.",
+  "바로 써먹을 수 있는 정보라 얼른 저장해뒀어요. 알려주셔서 고맙습니다.",
+  "사진 하나하나에 정성이 느껴져서 보는 내내 흐뭇했어요. 잘 보고 갑니다.",
+  "놓칠 뻔한 부분을 콕 짚어주셔서 얼마나 도움이 됐는지 몰라요. 고맙습니다.",
+  "필요한 얘기만 쏙쏙 담아주셔서 읽기 참 좋았어요. 다음 글도 기다릴게요.",
+  "차분하게 정리된 글이라 읽는 내내 마음이 놓였어요. 잘 읽고 갑니다.",
+  "어려울까 걱정했는데 어찌나 쉽게 설명해주셨는지, 덕분에 잘 배웠어요.",
+  "직접 겪으신 이야기라 그런지 더 마음에 와닿았어요. 소중한 글 고맙습니다.",
+  "이런 정보 만나기 쉽지 않은데 정리해주셔서 어찌나 고마운지요. 잘 봤습니다.",
+  "읽다 보니 궁금증이 사르르 풀렸어요. 앞으로도 좋은 글 기대할게요.",
+  "자세한 설명 덕분에 머릿속이 환해졌어요. 오늘 하루도 행복하게 보내세요.",
+  "필요한 내용이 한눈에 들어와서 얼마나 편했는지요. 정리해주셔서 고맙습니다.",
+  "읽으면서 참 많은 걸 얻어갑니다. 늘 건강하고 좋은 일만 가득하시길 바라요.",
+  "생각보다 알차서 나도 모르게 감탄했어요. 좋은 이야기 들려주셔서 고맙습니다.",
+  "천천히 곱씹으며 잘 배웠어요. 이렇게 따뜻한 글 자주 만나고 싶습니다.",
+  "설명이 어찌나 친절한지 초보인 저도 술술 따라갔어요. 정말 고맙습니다.",
+  "경험에서 우러난 조언이라 마음이 든든해졌어요. 잘 새겨두겠습니다.",
+  "실용적인 내용이 가득해서 바로 도움이 됐어요. 나눠주셔서 감사해요.",
+  "늘 헷갈리던 부분이 이 글로 말끔해졌어요. 정성껏 써주셔서 고맙습니다.",
+  "한 글자 한 글자 꼼꼼함이 느껴져요. 덕분에 기분 좋게 배우고 갑니다.",
+  "읽는 내내 고개를 끄덕끄덕했어요. 이렇게 좋은 이야기 들려주셔서 고맙습니다.",
+  "두고두고 다시 보려고 살포시 저장해뒀어요. 좋은 정보 정말 고맙습니다.",
+  "어찌나 재미있는지 시간 가는 줄도 몰랐네요. 즐겁게 잘 읽고 갑니다.",
+  "막막하던 참이었는데 이 글이 큰 힘이 됐어요. 진심으로 감사드립니다.",
+  "정성 가득한 글 덕분에 마음까지 포근해졌어요. 오늘도 좋은 하루 보내세요.",
+];
+
+interface NeighborStatus {
+  todayRequested: number;
+  dailyLimit: number;
+  runningKind: string | null;
+  runningLabel: string | null;
+  keywordStats: { keyword: string; requested: number; accepted: number }[];
+  activitySummary?: {
+    requests7d: number;
+    accepted7d: number;
+    likes7d: number;
+    searchLikes7d: number;
+    feedLikes7d: number;
+    comments7d: number;
+    searchComments7d: number;
+    neighborComments7d: number;
+    failedComments7d: number;
+    skippedComments7d: number;
+    recentSkips: { source: string; message: string; count: number }[];
+  };
+}
+
+interface RoutineStepConfig {
+  kind: string;
+  params: Record<string, unknown>;
+}
+
+interface Routine {
+  id: number;
+  run_at_hour: number;
+  run_at_minute: number;
+  steps: RoutineStepConfig[];
+  enabled: boolean;
+  last_run_date: string | null;
+}
+
+type NeighborTab = "overview" | "request" | "like" | "comment" | "routine" | "roadmap";
+
+const NEIGHBOR_TABS: { key: NeighborTab; label: string; description: string }[] = [
+  { key: "overview", label: "개요", description: "키워드와 오늘 상태" },
+  { key: "request", label: "신청", description: "서로이웃 신청" },
+  { key: "like", label: "하트", description: "이웃/검색 하트" },
+  { key: "comment", label: "댓글", description: "이웃/검색 댓글" },
+  { key: "routine", label: "루틴", description: "매일 자동 실행" },
+  { key: "roadmap", label: "로드맵", description: "준비 중 기능" },
+];
+
+export default function NeighborsPage() {
+  const [activeTab, setActiveTab] = useState<NeighborTab>("overview");
+  // ── 페이지 공용 검색 키워드 — 신청·검색 하트·검색 댓글 패널이 모두 이 선택값을 참조 ──
+  const [keywords, setKeywords] = usePersistedState<string[]>("neighbors.keywords", DEFAULT_KEYWORDS);
+  const [selectedKeyword, setSelectedKeyword] = usePersistedState("neighbors.selectedKeyword", DEFAULT_KEYWORDS[0]);
+  const [keywordsRefreshing, setKeywordsRefreshing] = useState(false);
+  const [keywordsNotice, setKeywordsNotice] = useState<string | null>(null);
+
+  // ── 설정값 (localStorage 영속화) ──
+  const [groups, setGroups] = usePersistedState<string[]>("neighbors.groups", DEFAULT_GROUPS);
+  const [selectedGroup, setSelectedGroup] = usePersistedState("neighbors.selectedGroup", DEFAULT_GROUPS[0]);
+  const [newGroup, setNewGroup] = useState("");
+  const [requestCount, setRequestCount] = usePersistedState("neighbors.requestCount.v2", 30);
+  const [requestInterval, setRequestInterval] = usePersistedState("neighbors.requestInterval.v2", 60);
+  const [cancelCount, setCancelCount] = usePersistedState("neighbors.cancelCount", 20);
+  const [requestMessages, setRequestMessages] = usePersistedState<string[]>(
+    "neighbors.requestMessages",
+    DEFAULT_NEIGHBOR_MESSAGES
+  );
+  const [requestHeaded, setRequestHeaded] = usePersistedState("neighbors.requestHeaded", false);
+  const [commentVisitCount, setCommentVisitCount] = usePersistedState("neighbors.commentVisitCount", 20);
+  const [commentTemplates, setCommentTemplates] = usePersistedState<string[]>(
+    "neighbors.commentTemplates",
+    DEFAULT_COMMENT_TEMPLATES
+  );
+  const [commentStrategy, setCommentStrategy] = usePersistedState<"updated" | "added">("neighbors.commentStrategy", "updated");
+  // 아래 두 키는 v3로 올려 저장값을 한 번 버린다. 2026-07-10~07-31 동안 localStorage에
+  // commentVisitAll=true / commentAi=false가 박혀 있어, 기본값이 안전하게 바뀌어도
+  // 브라우저에 남은 값이 계속 이겼다(7/31 어뷰징 경고의 배경).
+  const [commentVisitAll, setCommentVisitAll] = usePersistedState("neighbors.commentVisitAll.v3", false);
+  const [commentHeaded, setCommentHeaded] = usePersistedState("neighbors.commentHeaded", false);
+  const [commentAi, setCommentAi] = usePersistedState("neighbors.commentAi.v3", true);
+  const [likeTargetCount, setLikeTargetCount] = usePersistedState("neighbors.likeTargetCount", 20);
+  const [likeHeaded, setLikeHeaded] = usePersistedState("neighbors.likeHeaded", false);
+  const [searchLikeTargetCount, setSearchLikeTargetCount] = usePersistedState("neighbors.searchLikeTargetCount", 20);
+  const [searchLikeHeaded, setSearchLikeHeaded] = usePersistedState("neighbors.searchLikeHeaded", false);
+  const [searchCommentVisitCount, setSearchCommentVisitCount] = usePersistedState("neighbors.searchCommentVisitCount.v2", 5);
+  const [searchCommentHeaded, setSearchCommentHeaded] = usePersistedState("neighbors.searchCommentHeaded", false);
+  const [searchCommentAi, setSearchCommentAi] = usePersistedState("neighbors.searchCommentAi.v3", true);
+
+  // ── 서버 상태 (오늘 신청 누적·실행 중 자동화·수락률) ──
+  const [status, setStatus] = useState<NeighborStatus | null>(null);
+  const refreshStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/neighbors/status", { cache: "no-store" });
+      if (res.ok) setStatus((await res.json()) as NeighborStatus);
+    } catch {
+      // 상태 조회 실패는 치명적이지 않음
+    }
+  }, []);
+  useEffect(() => {
+    const initial = window.setTimeout(refreshStatus, 0);
+    const timer = window.setInterval(refreshStatus, 15_000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
+  }, [refreshStatus]);
+
+  // ── 진행률 상태 ──
+  const [requestProgress, setRequestProgress] = useState({ requested: 0, alreadyNeighbor: 0, alreadyPending: 0, skipped: 0, failed: 0 });
+  const [likeProgress, setLikeProgress] = useState({ liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 });
+  const [searchLikeProgress, setSearchLikeProgress] = useState({ liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 });
+  const [commentProgress, setCommentProgress] = useState({ commented: 0, noNewPost: 0, skipped: 0, failed: 0 });
+  const [searchCommentProgress, setSearchCommentProgress] = useState({ commented: 0, skipped: 0, failed: 0 });
+
+  // ── 자동화 스트림 훅 (5종) ──
+  const request = useAutomation({
+    endpoint: "/api/neighbors/request",
+    onReset: () => setRequestProgress({ requested: 0, alreadyNeighbor: 0, alreadyPending: 0, skipped: 0, failed: 0 }),
+    onEvent: (type, data) => {
+      if (type === "result") {
+        const s = String(data.status);
+        setRequestProgress((prev) => ({
+          ...prev,
+          requested: prev.requested + (s === "requested" ? 1 : 0),
+          alreadyNeighbor: prev.alreadyNeighbor + (s === "already-neighbor" ? 1 : 0),
+          alreadyPending: prev.alreadyPending + (s === "already-pending" ? 1 : 0),
+          skipped: prev.skipped + (s === "skipped" ? 1 : 0),
+          failed: prev.failed + (s === "failed" ? 1 : 0),
+        }));
+      }
+      if (type === "done" || type === "error" || type === "cancelled") refreshStatus();
+    },
+    formatLog: (type, data) => {
+      if (type === "step") return `단계: ${data.message}`;
+      if (type === "candidate") return `후보 ${data.index}: ${data.title}`;
+      if (type === "result") return `결과: ${statusLabel(String(data.status))} - ${data.message}`;
+      if (type === "error") return `오류: ${data.message}`;
+      if (type === "cancelled") return "진행 취소됨";
+      if (type === "done") return "작업 완료";
+      return null;
+    },
+  });
+
+  const feedLike = useAutomation({
+    endpoint: "/api/neighbors/like",
+    onReset: () => setLikeProgress({ liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 }),
+    onEvent: (type, data) => {
+      if (type === "result") {
+        const s = String(data.status);
+        setLikeProgress((prev) => ({
+          ...prev,
+          liked: prev.liked + (s === "liked" ? 1 : 0),
+          alreadyLiked: prev.alreadyLiked + (s === "already-liked" ? 1 : 0),
+          skipped: prev.skipped + (s === "skipped" ? 1 : 0),
+          failed: prev.failed + (s === "failed" ? 1 : 0),
+        }));
+      }
+      if (type === "done" || type === "error" || type === "cancelled") refreshStatus();
+    },
+    formatLog: likeLogFormatter,
+  });
+
+  const searchLike = useAutomation({
+    endpoint: "/api/neighbors/search-like",
+    onReset: () => setSearchLikeProgress({ liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 }),
+    onEvent: (type, data) => {
+      if (type === "result") {
+        const s = String(data.status);
+        setSearchLikeProgress((prev) => ({
+          ...prev,
+          liked: prev.liked + (s === "liked" ? 1 : 0),
+          alreadyLiked: prev.alreadyLiked + (s === "already-liked" ? 1 : 0),
+          skipped: prev.skipped + (s === "skipped" ? 1 : 0),
+          failed: prev.failed + (s === "failed" ? 1 : 0),
+        }));
+      }
+      if (type === "done" || type === "error" || type === "cancelled") refreshStatus();
+    },
+    formatLog: likeLogFormatter,
+  });
+
+  const comment = useAutomation({
+    endpoint: "/api/neighbors/comment",
+    onReset: () => setCommentProgress({ commented: 0, noNewPost: 0, skipped: 0, failed: 0 }),
+    onEvent: (type, data) => {
+      if (type === "result") {
+        const s = String(data.status);
+        setCommentProgress((prev) => ({
+          ...prev,
+          commented: prev.commented + (s === "commented" ? 1 : 0),
+          noNewPost: prev.noNewPost + (s === "no-new-post" ? 1 : 0),
+          skipped: prev.skipped + (s === "skipped" ? 1 : 0),
+          failed: prev.failed + (s === "failed" ? 1 : 0),
+        }));
+      }
+      if (type === "done" || type === "error" || type === "cancelled") refreshStatus();
+    },
+    formatLog: commentLogFormatter,
+  });
+
+  const searchComment = useAutomation({
+    endpoint: "/api/neighbors/search-comment",
+    onReset: () => setSearchCommentProgress({ commented: 0, skipped: 0, failed: 0 }),
+    onEvent: (type, data) => {
+      if (type === "result") {
+        const s = String(data.status);
+        setSearchCommentProgress((prev) => ({
+          ...prev,
+          commented: prev.commented + (s === "commented" ? 1 : 0),
+          skipped: prev.skipped + (s === "skipped" ? 1 : 0),
+          failed: prev.failed + (s === "failed" ? 1 : 0),
+        }));
+      }
+      if (type === "done" || type === "error" || type === "cancelled") refreshStatus();
+    },
+    formatLog: commentLogFormatter,
+  });
+
+  // 다른 자동화가 실행 중이면 시작 버튼 비활성 (서버 가드의 UI 반영).
+  const anyLocalRunning =
+    request.running || feedLike.running || searchLike.running || comment.running || searchComment.running;
+  const serverRunning = Boolean(status?.runningKind);
+  const blocked = anyLocalRunning || serverRunning;
+  const blockedReason = status?.runningLabel
+    ? `다른 자동화(${status.runningLabel})가 실행 중입니다.`
+    : anyLocalRunning
+      ? "다른 자동화가 실행 중입니다."
+      : null;
+
+  function disabledFor(running: boolean) {
+    return { disabled: blocked && !running, disabledReason: blockedReason };
+  }
+
+  // ── 키워드 새로고침 — 트렌드 첫 수집은 수십 초 걸릴 수 있어 타임아웃 90초 ──
+  async function refreshKeywords() {
+    if (keywordsRefreshing) return;
+    setKeywordsRefreshing(true);
+    setKeywordsNotice("실시간 인기 키워드를 수집하는 중입니다… (첫 수집은 최대 1분)");
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 90_000);
+    try {
+      const params = new URLSearchParams({ exclude: keywords.join(",") });
+      const res = await fetch(`/api/neighbors/keywords?${params}`, { cache: "no-store", signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { keywords?: string[] };
+      const next = data.keywords?.filter(Boolean) ?? [];
+      if (next.length > 0) {
+        setKeywords(next);
+        setSelectedKeyword(next[0]);
+      }
+      setKeywordsNotice(null);
+    } catch (err) {
+      const message =
+        err instanceof DOMException && err.name === "AbortError"
+          ? "요청 시간 초과"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setKeywordsNotice(`키워드 새로고침 실패: ${message}`);
+    } finally {
+      window.clearTimeout(timer);
+      setKeywordsRefreshing(false);
+    }
+  }
+
+  // ── 수락 동기화 (이웃 목록 ↔ 신청 이력 대조) ──
+  const [acceptSyncing, setAcceptSyncing] = useState(false);
+  const [acceptSyncNotice, setAcceptSyncNotice] = useState<string | null>(null);
+  async function syncAcceptance() {
+    if (acceptSyncing) return;
+    setAcceptSyncing(true);
+    setAcceptSyncNotice(null);
+    try {
+      const res = await fetch("/api/neighbors/status", { method: "POST" });
+      const data = (await res.json()) as { buddies?: number; newlyAccepted?: number; error?: string };
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setAcceptSyncNotice(`이웃 ${data.buddies}명 확인 — 새로 수락 확인 ${data.newlyAccepted}건`);
+      refreshStatus();
+    } catch (err) {
+      setAcceptSyncNotice(`동기화 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAcceptSyncing(false);
+    }
+  }
+
+  function addGroup() {
+    const value = newGroup.trim();
+    if (!value || groups.includes(value)) return;
+    setGroups((prev) => [...prev, value]);
+    setSelectedGroup(value);
+    setNewGroup("");
+  }
+
+  function removeGroup(group: string) {
+    setGroups((prev) => prev.filter((item) => item !== group));
+    if (selectedGroup === group) setSelectedGroup(groups.find((item) => item !== group) ?? "");
+  }
+
+  // ── 일일 루틴 ──
+  const [routines, setRoutines] = useState<Routine[]>([]);
+  const [routineHour, setRoutineHour] = usePersistedState("neighbors.routineHour", 9);
+  const [routineMinute, setRoutineMinute] = usePersistedState("neighbors.routineMinute", 0);
+  const [routineFeedLike, setRoutineFeedLike] = usePersistedState("neighbors.routineFeedLike", true);
+  const [routineRequest, setRoutineRequest] = usePersistedState("neighbors.routineRequest", true);
+  const [routineComment, setRoutineComment] = usePersistedState("neighbors.routineComment", false);
+  const [routineNotice, setRoutineNotice] = useState<string | null>(null);
+
+  const loadRoutines = useCallback(async () => {
+    try {
+      const res = await fetch("/api/neighbors/routines", { cache: "no-store" });
+      if (res.ok) setRoutines(((await res.json()) as { routines: Routine[] }).routines);
+    } catch {
+      // 무시
+    }
+  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(loadRoutines, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadRoutines]);
+
+  async function saveRoutine() {
+    setRoutineNotice(null);
+    // 단계 구성은 현재 패널 설정값을 그대로 사용한다.
+    const steps: RoutineStepConfig[] = [];
+    if (routineFeedLike) steps.push({ kind: "neighbor-feed-like", params: { targetCount: likeTargetCount } });
+    if (routineRequest)
+      steps.push({
+        kind: "neighbor-request",
+        params: {
+          keyword: selectedKeyword,
+          limit: requestCount,
+          intervalSeconds: requestInterval,
+          groupName: selectedGroup,
+          messages: requestMessages,
+        },
+      });
+    if (routineComment)
+      steps.push({
+        kind: "neighbor-comment",
+        params: { sortType: commentStrategy, visitCount: commentVisitCount, commentTemplates, aiComment: commentAi },
+      });
+    if (steps.length === 0) {
+      setRoutineNotice("루틴에 포함할 단계를 한 개 이상 선택해주세요.");
+      return;
+    }
+    const existing = routines[0];
+    const res = await fetch("/api/neighbors/routines", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: existing?.id,
+        run_at_hour: routineHour,
+        run_at_minute: routineMinute,
+        steps,
+        enabled: true,
+      }),
+    });
+    if (res.ok) {
+      setRoutines(((await res.json()) as { routines: Routine[] }).routines);
+      setRoutineNotice("저장됐습니다. 매일 설정 시각에 자동 실행됩니다.");
+    } else {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      setRoutineNotice(data.error ?? "저장 실패");
+    }
+  }
+
+  async function removeRoutine(id: number) {
+    const res = await fetch(`/api/neighbors/routines?id=${id}`, { method: "DELETE" });
+    if (res.ok) setRoutines(((await res.json()) as { routines: Routine[] }).routines);
+  }
+
+  const requestHandled =
+    requestProgress.requested + requestProgress.alreadyNeighbor + requestProgress.alreadyPending + requestProgress.skipped + requestProgress.failed;
+  const likeHandled = likeProgress.liked + likeProgress.alreadyLiked + likeProgress.skipped + likeProgress.failed;
+  const searchLikeHandled =
+    searchLikeProgress.liked + searchLikeProgress.alreadyLiked + searchLikeProgress.skipped + searchLikeProgress.failed;
+  const commentHandled =
+    commentProgress.commented + commentProgress.noNewPost + commentProgress.skipped + commentProgress.failed;
+  const searchCommentHandled = searchCommentProgress.commented + searchCommentProgress.skipped + searchCommentProgress.failed;
+
+  return (
+    <div className="min-h-screen bg-zinc-50 text-zinc-950 dark:bg-zinc-950 dark:text-zinc-50">
+      <header className="border-b bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+          <div>
+            <Link href="/" className="mb-2 inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">
+              <ArrowLeft className="h-3.5 w-3.5" /> 발행 스튜디오로 돌아가기
+            </Link>
+            <h1 className="text-xl font-bold tracking-tight">이웃 자동화</h1>
+            <p className="text-sm text-zinc-500">신청, 하트, 댓글, 루틴을 나눠 관리합니다.</p>
+          </div>
+          {status && (
+            <div className="flex items-center gap-3 text-xs">
+              {status.runningLabel && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  {status.runningLabel} 실행 중
+                </span>
+              )}
+              <span
+                className={`rounded-full px-3 py-1.5 font-medium ${
+                  status.todayRequested >= status.dailyLimit
+                    ? "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"
+                    : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                }`}
+                title="네이버 서로이웃 신청 일일 한도 기준 (신청 성공 수)"
+              >
+                오늘 신청 {status.todayRequested}/{status.dailyLimit}
+              </span>
+            </div>
+          )}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-6 py-6">
+        <section className="space-y-6">
+          <NeighborTabNav active={activeTab} onChange={setActiveTab} />
+
+          <Panel
+            icon={<Search className="h-5 w-5" />}
+            title="검색 키워드 관리"
+            description="자동화에 사용할 검색 키워드를 선택합니다."
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <Label>키워드 선택</Label>
+                <button
+                  onClick={refreshKeywords}
+                  disabled={keywordsRefreshing}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  title="실시간 인기 검색어 + 내 블로그 주제 기반으로 키워드 후보 교체"
+                >
+                  <RefreshCw className={`h-3 w-3 ${keywordsRefreshing ? "animate-spin" : ""}`} />
+                  새로고침
+                </button>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {keywords.map((keyword) => (
+                  <button
+                    key={keyword}
+                    onClick={() => setSelectedKeyword(keyword)}
+                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                      selectedKeyword === keyword
+                        ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
+                        : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    {keyword}
+                  </button>
+                ))}
+              </div>
+              {keywordsNotice && <p className="mt-2 text-[11px] text-zinc-500" role="status" aria-live="polite">{keywordsNotice}</p>}
+              {status && status.keywordStats.length > 0 && (
+                <div className="mt-3 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-500">키워드별 신청 → 수락 통계</span>
+                    <button
+                      onClick={syncAcceptance}
+                      disabled={acceptSyncing || blocked}
+                      className="rounded border border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      title="내 이웃 목록을 수집해 신청 이력과 대조합니다 (수십 초 소요)"
+                    >
+                      {acceptSyncing ? "동기화 중…" : "수락 동기화"}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {status.keywordStats.slice(0, 10).map((s) => (
+                      <span key={s.keyword} className="rounded bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        {s.keyword} · 신청 {s.requested}
+                        {s.accepted > 0 ? ` · 수락 ${s.accepted} (${Math.round((s.accepted / s.requested) * 100)}%)` : ""}
+                      </span>
+                    ))}
+                  </div>
+                  {acceptSyncNotice && <p className="mt-1.5 text-[11px] text-zinc-500" role="status" aria-live="polite">{acceptSyncNotice}</p>}
+                </div>
+              )}
+            </div>
+          </Panel>
+
+          <div
+            id={`neighbor-panel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`neighbor-tab-${activeTab}`}
+            tabIndex={0}
+            className="space-y-6 outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+          {activeTab === "overview" && (
+            <NeighborOverview
+              status={status}
+              running={blockedReason}
+              selectedKeyword={selectedKeyword}
+              routines={routines.length}
+              logs={request.logs.length + feedLike.logs.length + searchLike.logs.length + comment.logs.length + searchComment.logs.length}
+            />
+          )}
+
+          {activeTab === "request" && (
+          <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
+            <Panel
+              icon={<UserPlus className="h-5 w-5" />}
+              title="서로이웃 신청 자동화"
+              description="활동 중인 블로그에 서로이웃 신청을 보냅니다."
+            >
+              <div className="grid gap-5">
+                <SelectedKeywordBadge keyword={selectedKeyword} />
+
+                <div className="grid gap-4 md:grid-cols-2">
+                  <NumberField label="신청할 이웃 수" value={requestCount} min={1} onChange={setRequestCount} suffix="명" />
+                  <NumberField label="신청 간격" value={requestInterval} min={0} onChange={setRequestInterval} suffix="초" />
+                </div>
+
+                <div>
+                  <Label>서로이웃 추가 그룹</Label>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {groups.map((group) => (
+                      <button
+                        key={group}
+                        onClick={() => setSelectedGroup(group)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition ${
+                          selectedGroup === group
+                            ? "border-emerald-700 bg-emerald-600 text-white"
+                            : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                        }`}
+                      >
+                        {group}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <input
+                      aria-label="새 서로이웃 그룹 이름"
+                      value={newGroup}
+                      onChange={(e) => setNewGroup(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") addGroup();
+                      }}
+                      placeholder="새 그룹 이름"
+                      className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-500 focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                    <button onClick={addGroup} className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900">
+                      추가
+                    </button>
+                    <button
+                      onClick={() => removeGroup(selectedGroup)}
+                      disabled={groups.length <= 1}
+                      className="rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-600 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    >
+                      선택 삭제
+                    </button>
+                  </div>
+                </div>
+
+                <CheckboxField
+                  checked={requestHeaded}
+                  onChange={setRequestHeaded}
+                  accent="accent-emerald-600"
+                  title="브라우저 화면 표시"
+                  description="켜면 신청 과정을 직접 볼 수 있고, 끄면 백그라운드에서 진행됩니다."
+                />
+
+                <TemplateListEditor
+                  templates={requestMessages}
+                  onAdd={(value) => setRequestMessages((prev) => (prev.includes(value) ? prev : [...prev, value]))}
+                  onRemove={(index) => setRequestMessages((prev) => prev.filter((_, i) => i !== index))}
+                  placeholder="새 신청 메시지 (여러 개 등록하면 랜덤 발송)"
+                  countLabel="신청 메시지 (랜덤 발송)"
+                  multiline
+                />
+
+                <div className="flex flex-col justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="text-sm">
+                    <div className="font-semibold">현재 신청 계획</div>
+                    <div className="mt-1 text-xs text-zinc-500">
+                      키워드 `{selectedKeyword}` · 그룹 `{selectedGroup}` · 신청 성공 {requestCount}명 도달까지 반복 · 메시지 {requestMessages.length}종 랜덤
+                      {status && ` · 오늘 잔여 한도 ${Math.max(0, status.dailyLimit - status.todayRequested)}명`}
+                    </div>
+                  </div>
+                  <RunButton
+                    running={request.running}
+                    onStart={() => {
+                      request.start({
+                        keyword: selectedKeyword,
+                        limit: requestCount,
+                        intervalSeconds: requestInterval,
+                        groupName: selectedGroup,
+                        messages: requestMessages,
+                        headed: requestHeaded,
+                      });
+                      refreshStatus();
+                    }}
+                    onCancel={request.cancel}
+                    idleText="서로이웃 신청 시작"
+                    runningText="서로이웃 신청 진행 중"
+                    colorClass="bg-emerald-600"
+                    {...disabledFor(request.running)}
+                  />
+                </div>
+                {(request.running || request.logs.length > 0) && (
+                  <div>
+                    <ProgressBoard
+                      doneLabel="성공"
+                      done={requestProgress.requested}
+                      target={requestCount}
+                      barClass="bg-emerald-500"
+                      stats={[
+                        { label: "방문", value: requestHandled },
+                        { label: "성공", value: requestProgress.requested, tone: "emerald" },
+                        { label: "실패", value: requestProgress.failed, tone: "red" },
+                        { label: "진행중", value: requestProgress.alreadyPending, tone: "amber" },
+                        { label: "이미이웃", value: requestProgress.alreadyNeighbor },
+                        { label: "건너뜀", value: requestProgress.skipped },
+                      ]}
+                    />
+                    <LogViewer title="신청 진행 로그" logs={request.logs} notice={request.notice} connection={request.connection} />
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
+          )}
+
+          {activeTab === "routine" && (
+            <div className="grid gap-6 lg:grid-cols-2 [&>section]:min-w-0">
+              <Panel
+                icon={<CalendarClock className="h-5 w-5" />}
+                title="일일 루틴 자동 실행"
+                description="선택한 자동화를 매일 실행합니다."
+              >
+                <div className="grid gap-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <NumberField label="실행 시각 (시)" value={routineHour} min={0} max={23} onChange={setRoutineHour} suffix="시" />
+                    <NumberField label="실행 시각 (분)" value={routineMinute} min={0} max={59} onChange={setRoutineMinute} suffix="분" />
+                  </div>
+                  <div className="grid gap-2">
+                    <CheckboxField
+                      checked={routineFeedLike}
+                      onChange={setRoutineFeedLike}
+                      accent="accent-pink-600"
+                      title={`이웃새글 하트 ${likeTargetCount}개`}
+                      description="이웃새글 하트 패널의 현재 설정으로 실행"
+                    />
+                    <CheckboxField
+                      checked={routineRequest}
+                      onChange={setRoutineRequest}
+                      accent="accent-emerald-600"
+                      title={`서로이웃 신청 ${requestCount}명 (키워드: ${selectedKeyword})`}
+                      description="서로이웃 신청 패널의 현재 설정으로 실행"
+                    />
+                    <CheckboxField
+                      checked={routineComment}
+                      onChange={setRoutineComment}
+                      accent="accent-blue-600"
+                      title={`서로이웃 댓글 ${commentVisitCount}명`}
+                      description="서로이웃 댓글 패널의 현재 설정으로 실행"
+                    />
+                  </div>
+                  <button
+                    onClick={saveRoutine}
+                    className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
+                  >
+                    매일 {routineHour}시 {routineMinute > 0 ? `${routineMinute}분` : ""} 루틴 저장
+                  </button>
+                  {routineNotice && <p className="text-[11px] text-zinc-500" role="status" aria-live="polite">{routineNotice}</p>}
+                  {routines.length > 0 && (
+                    <div className="rounded-md border border-zinc-200 p-2 text-xs dark:border-zinc-800">
+                      {routines.map((r) => (
+                        <div key={r.id} className="flex items-center justify-between gap-2 py-1">
+                          <span>
+                            매일 {r.run_at_hour}시 {r.run_at_minute > 0 ? `${r.run_at_minute}분` : ""} · {r.steps.length}단계
+                            {r.last_run_date && ` · 마지막 실행 ${r.last_run_date}`}
+                          </span>
+                          <button onClick={() => removeRoutine(r.id)} className="rounded px-2 py-0.5 text-[11px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950">
+                            삭제
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </Panel>
+            </div>
+          )}
+
+          {activeTab === "roadmap" && (
+            <div className="grid gap-6 lg:grid-cols-2 [&>section]:min-w-0">
+              <Panel
+                icon={<UserMinus className="h-5 w-5" />}
+                title="서로이웃 취소 자동화"
+                description="준비 중인 기능입니다. 실제 취소 자동화는 나중에 연결합니다."
+              >
+                <div className="grid gap-5">
+                  <NumberField label="취소할 이웃 수" value={cancelCount} min={0} max={100} onChange={setCancelCount} suffix="명" />
+                  <div className="flex flex-col justify-between gap-3 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="text-sm">
+                      <div className="font-semibold">로드맵에 보관됨</div>
+                      <div className="mt-1 text-xs text-zinc-500">설정값만 미리 볼 수 있습니다. 현재는 실행되지 않습니다 · {cancelCount}명</div>
+                    </div>
+                    <button disabled className="cursor-not-allowed rounded-md bg-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400" title="향후 지원 예정">
+                      준비 중
+                    </button>
+                  </div>
+                </div>
+              </Panel>
+            </div>
+          )}
+
+          {activeTab === "like" && (
+          <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
+            <Panel
+              icon={<Heart className="h-5 w-5" />}
+              title="이웃새글 하트 자동화"
+              description="이웃 새 글에 하트를 남깁니다."
+            >
+              <div className="grid gap-5">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <NumberField label="누를 하트 수" value={likeTargetCount} min={1} onChange={setLikeTargetCount} suffix="개" />
+                  <CheckboxField
+                    checked={likeHeaded}
+                    onChange={setLikeHeaded}
+                    accent="accent-pink-600"
+                    title="브라우저 화면 표시"
+                    description="이웃새글 하트 진행 과정을 직접 확인합니다."
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="text-sm">
+                    <div className="font-semibold">하트 활동 계획</div>
+                    <div className="mt-1 text-xs text-zinc-500">목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 2~5초 랜덤 간격</div>
+                  </div>
+                  <RunButton
+                    running={feedLike.running}
+                    onStart={() => {
+                      feedLike.start({ targetCount: likeTargetCount, headed: likeHeaded });
+                      refreshStatus();
+                    }}
+                    onCancel={feedLike.cancel}
+                    idleText="하트 시작"
+                    runningText="하트 진행 중"
+                    colorClass="bg-pink-600"
+                    {...disabledFor(feedLike.running)}
+                  />
+                </div>
+                {(feedLike.running || feedLike.logs.length > 0) && (
+                  <div>
+                    <ProgressBoard
+                      doneLabel="하트"
+                      done={likeProgress.liked}
+                      target={likeTargetCount}
+                      barClass="bg-pink-500"
+                      stats={[
+                        { label: "확인", value: likeHandled },
+                        { label: "하트", value: likeProgress.liked, tone: "emerald" },
+                        { label: "이미하트", value: likeProgress.alreadyLiked, tone: "amber" },
+                        { label: "건너뜀", value: likeProgress.skipped },
+                        { label: "실패", value: likeProgress.failed, tone: "red" },
+                      ]}
+                    />
+                    <LogViewer title="하트 진행 로그" logs={feedLike.logs} notice={feedLike.notice} connection={feedLike.connection} />
+                  </div>
+                )}
+              </div>
+            </Panel>
+
+            <Panel
+              icon={<Search className="h-5 w-5" />}
+              title="검색 하트 자동화"
+              description="검색 결과 글에 하트를 남깁니다."
+            >
+              <div className="grid gap-5">
+                <SelectedKeywordBadge keyword={selectedKeyword} />
+
+                <div className="grid gap-4 md:grid-cols-2">
+                  <NumberField label="누를 하트 수" value={searchLikeTargetCount} min={1} onChange={setSearchLikeTargetCount} suffix="개" />
+                  <CheckboxField
+                    checked={searchLikeHeaded}
+                    onChange={setSearchLikeHeaded}
+                    accent="accent-pink-600"
+                    title="브라우저 화면 표시"
+                    description="검색 하트 진행 과정을 직접 확인합니다."
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="text-sm">
+                    <div className="font-semibold">검색 하트 활동 계획</div>
+                    <div className="mt-1 text-xs text-zinc-500">키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 2~5초 랜덤 간격</div>
+                  </div>
+                  <RunButton
+                    running={searchLike.running}
+                    onStart={() => {
+                      searchLike.start({ keyword: selectedKeyword, targetCount: searchLikeTargetCount, headed: searchLikeHeaded });
+                      refreshStatus();
+                    }}
+                    onCancel={searchLike.cancel}
+                    idleText="하트 시작"
+                    runningText="하트 진행 중"
+                    colorClass="bg-pink-600"
+                    {...disabledFor(searchLike.running)}
+                  />
+                </div>
+                {(searchLike.running || searchLike.logs.length > 0) && (
+                  <div>
+                    <ProgressBoard
+                      doneLabel="하트"
+                      done={searchLikeProgress.liked}
+                      target={searchLikeTargetCount}
+                      barClass="bg-pink-500"
+                      stats={[
+                        { label: "확인", value: searchLikeHandled },
+                        { label: "하트", value: searchLikeProgress.liked, tone: "emerald" },
+                        { label: "이미하트", value: searchLikeProgress.alreadyLiked, tone: "amber" },
+                        { label: "건너뜀", value: searchLikeProgress.skipped },
+                        { label: "실패", value: searchLikeProgress.failed, tone: "red" },
+                      ]}
+                    />
+                    <LogViewer title="검색 하트 진행 로그" logs={searchLike.logs} notice={searchLike.notice} connection={searchLike.connection} />
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
+          )}
+
+          {activeTab === "comment" && (
+          <div className="grid items-start gap-6">
+            {/* 서로이웃 댓글·검색 댓글이 함께 쓰는 공용 문구 리스트. 편집기는 여기 한 곳만 둔다. */}
+            <Panel
+              icon={<MessageSquareText className="h-5 w-5" />}
+              title="댓글 문구 리스트"
+              description="서로이웃 댓글과 검색 댓글이 함께 사용합니다. AI 맞춤 댓글 생성에 실패했을 때 이 문구 중 하나를 무작위로 사용합니다."
+            >
+              <TemplateListEditor
+                templates={commentTemplates}
+                onAdd={(value) => setCommentTemplates((prev) => (prev.includes(value) ? prev : [...prev, value]))}
+                onRemove={(index) => setCommentTemplates((prev) => prev.filter((_, i) => i !== index))}
+                placeholder="새 댓글 문구"
+                countLabel="댓글 문구 리스트"
+              />
+            </Panel>
+
+          <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
+            <Panel
+              icon={<MessageSquareText className="h-5 w-5" />}
+              title="서로이웃 글 댓글 작성 자동화"
+              description="서로이웃 최근 글에 댓글을 남깁니다."
+            >
+              <div className="grid gap-5">
+                <div className="grid gap-4 md:grid-cols-2">
+                  <NumberField label="방문 수" value={commentVisitCount} min={1} onChange={setCommentVisitCount} suffix="명" />
+                  <div>
+                    <Label>댓글 대상 전략</Label>
+                    <select
+                      aria-label="댓글 대상 전략"
+                      value={commentStrategy}
+                      onChange={(e) => setCommentStrategy(e.target.value as "updated" | "added")}
+                      className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="updated">업데이트순</option>
+                      <option value="added">이웃추가순</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-2 md:grid-cols-2">
+                  <CheckboxField
+                    checked={commentVisitAll}
+                    onChange={setCommentVisitAll}
+                    accent="accent-blue-600"
+                    title="전체 방문"
+                    description="위 '방문 수'를 무시하고 수집된 이웃 전체(최대 500명)를 방문합니다. 이웃이 많으면 수백 건이 한 번에 나가 어뷰징 판정 위험이 큽니다."
+                  />
+                  <CheckboxField
+                    checked={commentHeaded}
+                    onChange={setCommentHeaded}
+                    accent="accent-blue-600"
+                    title="브라우저 화면 표시"
+                    description="댓글 작성 과정을 직접 확인합니다."
+                  />
+                </div>
+
+                <CheckboxField
+                  checked={commentAi}
+                  onChange={setCommentAi}
+                  accent="accent-violet-600"
+                  title="AI 맞춤 댓글"
+                  description="글 내용을 읽고 그 글에 맞는 자연스러운 댓글을 생성합니다. 생성 실패 시 공용 문구 리스트를 사용합니다."
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="text-sm">
+                    <div className="font-semibold">댓글 활동 계획</div>
+                    <div className="mt-1 text-xs text-zinc-500">
+                      {commentVisitAll ? "전체 방문(방문 수 무시)" : `${commentVisitCount}명 방문`} · {commentStrategy === "updated" ? "업데이트순" : "이웃추가순"} ·{" "}
+                      {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 4~9초 랜덤 간격
+                    </div>
+                    {commentVisitAll && (
+                      <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
+                        ⚠ 전체 방문은 이웃 수만큼 댓글이 나갑니다(2026-07-31: 429건 → 어뷰징 경고).
+                      </div>
+                    )}
+                    {!commentAi && (
+                      <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
+                        ⚠ AI 맞춤 댓글이 꺼져 있어 아래 문구 {commentTemplates.length}개만 반복됩니다.
+                      </div>
+                    )}
+                  </div>
+                  <RunButton
+                    running={comment.running}
+                    onStart={() => {
+                      comment.start({
+                        sortType: commentStrategy,
+                        visitCount: commentVisitCount,
+                        visitAll: commentVisitAll,
+                        commentTemplates,
+                        aiComment: commentAi,
+                        headed: commentHeaded,
+                      });
+                      refreshStatus();
+                    }}
+                    onCancel={comment.cancel}
+                    idleText="댓글 작성 시작"
+                    runningText="댓글 작성 진행 중"
+                    colorClass="bg-blue-600"
+                    {...disabledFor(comment.running)}
+                  />
+                </div>
+                {(comment.running || comment.logs.length > 0) && (
+                  <div>
+                    <ProgressBoard
+                      doneLabel="댓글"
+                      done={commentProgress.commented}
+                      target={commentVisitAll ? Math.max(commentHandled, 1) : commentVisitCount}
+                      barClass="bg-blue-500"
+                      stats={[
+                        { label: "방문", value: commentHandled },
+                        { label: "댓글", value: commentProgress.commented, tone: "emerald" },
+                        { label: "새글없음", value: commentProgress.noNewPost, tone: "amber" },
+                        { label: "건너뜀", value: commentProgress.skipped },
+                        { label: "실패", value: commentProgress.failed, tone: "red" },
+                      ]}
+                    />
+                    <LogViewer title="댓글 진행 로그" logs={comment.logs} notice={comment.notice} connection={comment.connection} />
+                  </div>
+                )}
+              </div>
+            </Panel>
+
+            <Panel
+              icon={<Search className="h-5 w-5" />}
+              title="검색 글 댓글 작성 자동화"
+              description="검색 결과 글에 댓글을 남깁니다. 중복 댓글은 제외합니다."
+            >
+              <div className="grid gap-5">
+                <SelectedKeywordBadge keyword={selectedKeyword} />
+
+                <div className="grid gap-4 md:grid-cols-2">
+                  <NumberField label="방문 수" value={searchCommentVisitCount} min={1} onChange={setSearchCommentVisitCount} suffix="명" />
+                  <CheckboxField
+                    checked={searchCommentHeaded}
+                    onChange={setSearchCommentHeaded}
+                    accent="accent-blue-600"
+                    title="브라우저 화면 표시"
+                    description="검색 댓글 진행 과정을 직접 확인합니다."
+                  />
+                </div>
+
+                <CheckboxField
+                  checked={searchCommentAi}
+                  onChange={setSearchCommentAi}
+                  accent="accent-violet-600"
+                  title="AI 맞춤 댓글"
+                  description="글 내용을 읽고 그 글에 맞는 자연스러운 댓글을 생성합니다. 생성 실패 시 공용 문구 리스트를 사용합니다."
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="text-sm">
+                    <div className="font-semibold">검색 댓글 활동 계획</div>
+                    <div className="mt-1 text-xs text-zinc-500">
+                      키워드 `{selectedKeyword}` · 댓글 {searchCommentVisitCount}개 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이 4~9초 랜덤 간격
+                    </div>
+                    {!searchCommentAi && (
+                      <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
+                        ⚠ AI 맞춤 댓글이 꺼져 있어 공용 문구 리스트만 반복됩니다.
+                      </div>
+                    )}
+                  </div>
+                  <RunButton
+                    running={searchComment.running}
+                    onStart={() => {
+                      searchComment.start({
+                        keyword: selectedKeyword,
+                        visitCount: searchCommentVisitCount,
+                        commentTemplates,
+                        aiComment: searchCommentAi,
+                        headed: searchCommentHeaded,
+                      });
+                      refreshStatus();
+                    }}
+                    onCancel={searchComment.cancel}
+                    idleText="댓글 작성 시작"
+                    runningText="댓글 작성 진행 중"
+                    colorClass="bg-blue-600"
+                    {...disabledFor(searchComment.running)}
+                  />
+                </div>
+                {(searchComment.running || searchComment.logs.length > 0) && (
+                  <div>
+                    <ProgressBoard
+                      doneLabel="댓글"
+                      done={searchCommentProgress.commented}
+                      target={searchCommentVisitCount}
+                      barClass="bg-blue-500"
+                      stats={[
+                        { label: "방문", value: searchCommentHandled },
+                        { label: "댓글", value: searchCommentProgress.commented, tone: "emerald" },
+                        { label: "건너뜀", value: searchCommentProgress.skipped },
+                        { label: "실패", value: searchCommentProgress.failed, tone: "red" },
+                      ]}
+                    />
+                    <LogViewer title="검색 댓글 진행 로그" logs={searchComment.logs} notice={searchComment.notice} connection={searchComment.connection} />
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
+          </div>
+          )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function NeighborTabNav({ active, onChange }: { active: NeighborTab; onChange: (tab: NeighborTab) => void }) {
+  function moveFocus(current: NeighborTab, key: string) {
+    const index = NEIGHBOR_TABS.findIndex((tab) => tab.key === current);
+    let nextIndex: number | null = null;
+    if (key === "ArrowRight") nextIndex = (index + 1) % NEIGHBOR_TABS.length;
+    if (key === "ArrowLeft") nextIndex = (index - 1 + NEIGHBOR_TABS.length) % NEIGHBOR_TABS.length;
+    if (key === "Home") nextIndex = 0;
+    if (key === "End") nextIndex = NEIGHBOR_TABS.length - 1;
+    if (nextIndex === null) return;
+    const next = NEIGHBOR_TABS[nextIndex];
+    onChange(next.key);
+    requestAnimationFrame(() => document.getElementById(`neighbor-tab-${next.key}`)?.focus());
+  }
+
+  return (
+    <div className="rounded-2xl border border-zinc-200 bg-white p-2 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6" role="tablist" aria-label="이웃 자동화 기능">
+        {NEIGHBOR_TABS.map((tab) => {
+          const selected = active === tab.key;
+          return (
+            <button
+              key={tab.key}
+              id={`neighbor-tab-${tab.key}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`neighbor-panel-${tab.key}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onChange(tab.key)}
+              onKeyDown={(event) => {
+                if (["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) {
+                  event.preventDefault();
+                  moveFocus(tab.key, event.key);
+                }
+              }}
+              className={`rounded-xl px-3 py-3 text-left transition ${
+                selected
+                  ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-950"
+                  : "bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:bg-zinc-950/60 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              }`}
+            >
+              <span className="block text-sm font-bold">{tab.label}</span>
+              <span className={`mt-0.5 block text-[11px] ${selected ? "text-zinc-300 dark:text-zinc-600" : "text-zinc-400"}`}>{tab.description}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function NeighborOverview({
+  status,
+  running,
+  selectedKeyword,
+  routines,
+  logs,
+}: {
+  status: NeighborStatus | null;
+  running: string | null;
+  selectedKeyword: string;
+  routines: number;
+  logs: number;
+}) {
+  const stats = [
+    { label: "선택 키워드", value: selectedKeyword || "-", desc: "신청·검색 하트·검색 댓글에 적용" },
+    { label: "오늘 신청", value: status ? `${status.todayRequested}/${status.dailyLimit}` : "-", desc: "서로이웃 신청 성공 기준" },
+    { label: "실행 상태", value: status?.runningLabel ?? "대기", desc: running || "현재 실행 중인 이웃 자동화 없음" },
+    { label: "7일 하트", value: `${status?.activitySummary?.likes7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.feedLikes7d ?? 0} · 검색 ${status?.activitySummary?.searchLikes7d ?? 0}` },
+    { label: "7일 댓글", value: `${status?.activitySummary?.comments7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.neighborComments7d ?? 0} · 검색 ${status?.activitySummary?.searchComments7d ?? 0}` },
+    { label: "저장 루틴", value: `${routines}개`, desc: `최근 화면 로그 ${logs}개` },
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        {stats.map((item) => (
+          <div key={item.label} className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="text-xs font-semibold text-zinc-500">{item.label}</div>
+            <div className="mt-2 truncate text-xl font-black tracking-tight text-zinc-950 dark:text-zinc-50">{item.value}</div>
+            <div className="mt-2 text-[11px] leading-relaxed text-zinc-500">{item.desc}</div>
+          </div>
+        ))}
+      </div>
+      {status?.activitySummary && (status.activitySummary.failedComments7d > 0 || status.activitySummary.skippedComments7d > 0 || status.activitySummary.recentSkips.length > 0) && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+          <div className="font-bold">최근 7일 댓글 제외/실패 요약</div>
+          <div className="mt-1 text-xs opacity-80">스킵 {status.activitySummary.skippedComments7d}건 · 실패 {status.activitySummary.failedComments7d}건</div>
+          {status.activitySummary.recentSkips.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {status.activitySummary.recentSkips.map((item) => (
+                <span key={`${item.source}-${item.message}`} className="rounded bg-white/70 px-2 py-1 text-[11px] dark:bg-black/20">
+                  {item.source === "search" ? "검색" : "이웃"} · {item.message} {item.count}건
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function likeLogFormatter(type: string, data: Record<string, unknown>): string | null {
+  if (type === "start") {
+    return data.keyword ? `'${data.keyword}' 검색 하트 시작: 목표 ${data.targetCount}개` : `하트 작업 시작: 목표 ${data.targetCount}개`;
+  }
+  if (type === "step") return `단계: ${data.message}`;
+  if (type === "result") return `결과: ${statusLabel(String(data.status))} - ${data.message}`;
+  if (type === "error") return `오류: ${data.message}`;
+  if (type === "cancelled") return "진행 취소됨";
+  if (type === "done") return "작업 완료";
+  return null;
+}
+
+function commentLogFormatter(type: string, data: Record<string, unknown>): string | null {
+  if (type === "start") return data.keyword ? `'${data.keyword}' 검색 댓글 시작` : "댓글 작업 시작";
+  if (type === "step") return `단계: ${data.message}`;
+  if (type === "candidate") return `후보 ${data.index}: ${data.blogId}`;
+  if (type === "result") return `결과: ${statusLabel(String(data.status))} - ${data.message}`;
+  if (type === "error") return `오류: ${data.message}`;
+  if (type === "cancelled") return "진행 취소됨";
+  if (type === "done") return "작업 완료";
+  return null;
+}
