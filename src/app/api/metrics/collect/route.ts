@@ -11,11 +11,12 @@ import {
 
 // 발행 글 성과(공감·댓글) 수집/조회.
 //   GET  — 최신 측정치 집계(MetricsSummary). 빠름(DB만).
-//   POST — Playwright로 발행 글을 순회하며 공감·댓글 재측정 후 집계 반환. 느림(글당 ~5초).
+//   POST — 모바일 목록 API를 스윕해 공감·댓글·조회수를 재측정 후 집계 반환.
+//          30글당 호출 1회로 209글이 약 5초다(2026-08-11 전환 — post-metrics.ts 상단 주석).
 // 수집은 브라우저를 띄우므로 발행·이웃 자동화와 동시 실행을 피한다(같은 세션 충돌·봇 판정 방지).
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 3600;
+export const maxDuration = 600;
 
 export async function GET() {
   // 대시보드 새로고침을 트리거로, 마지막 체크가 오래됐을 때만 검색 노출 체크를

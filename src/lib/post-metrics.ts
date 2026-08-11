@@ -1,22 +1,31 @@
 // 발행 글 성과(공감·댓글·조회수) 수집 모듈.
 //
-// 목적: 애드포스트 수익의 선행지표를 쌓는다. 발행 완료(published) 글의 naver_post_url을
-//       PC PostView로 방문해 공감수·댓글수를 읽고 post_metrics에 일자별로 upsert한다.
-//       이렇게 쌓인 시계열을 키워드·카테고리별로 집계하면 "성과 좋은 키워드"를 알 수 있어
-//       주제 추천(suggest)으로 환류해 수익형 글을 더 많이 만든다.
+// 목적: 애드포스트 수익의 선행지표를 쌓는다. 발행 완료(published) 글의 공감·댓글·조회수를
+//       읽어 post_metrics에 일자별로 upsert한다. 이렇게 쌓인 시계열을 키워드·카테고리별로
+//       집계하면 "성과 좋은 키워드"를 알 수 있어 주제 추천(suggest)으로 환류한다.
 //
-// PostView 진입 패턴은 naver-search-like.ts와 동일:
-//   데스크톱 UA + viewport 1440x1100. 공감/댓글 위젯은 본문 문서(또는 mainFrame iframe)에 있다.
+// 수집 방식 — 모바일 블로그 목록 API 스윕 (2026-08-11 전환). 페이징은 blog-post-list.ts 공용.
+//   응답 items[]에 commentCnt · sympathyCnt · readCount가 함께 온다. 30글당 호출 1회.
 //
-// 셀렉터(2026-06-13 probe, scripts/probe-metrics.ts로 12개 글 실측 확정):
-//   - 공감수: a.u_likeit_button .u_likeit_text._count.num 의 텍스트(없으면 "0")
-//   - 댓글수: em#commentCount 의 텍스트. 빈 문자열이면 0(라벨이 "첫 댓글을 남겨보세요").
-//   - view_count: PostView에는 노출되지 않는다(크리에이터 어드바이저 전용). 수집 시점에는
-//     NULL로 넣고, creator_advisor_article_metrics의 views를 syncViewCountsFromArticleMetrics()로
-//     draft_id+measured_date 기준 백필한다(성과 수집·article metrics 수집 직후 호출).
+// 왜 바꿨나: 이전에는 글 하나씩 PC PostView를 열어 위젯 텍스트를 긁었다(글당 약 5.7초).
+//   글 수에 선형으로 늘어나 209글에 20분이 걸렸고, 네이버 작업 락을 그만큼 점유해 이웃·발행이
+//   막혔다. 500글 근처에서는 수집 타임아웃(45분)에 걸려 매일 실패하고 10분마다 재시도하는
+//   구조였다. 목록 API로 바꾸니 209글이 호출 9회·4.3초다(실측). 하루 10글로 5,000글이 쌓여도
+//   호출 167회·약 90초로, 소요가 글 수에 사실상 무관해진다.
+//
+// 정확도: 스크래핑보다 낫다. 실측 대조에서 어긋난 글을 실제 페이지로 확인하니 목록 API가
+//   맞고 스크래핑이 틀렸다(위젯 지연 로드를 0/null로 오독).
+//
+// 인증: 목록 API는 공개글 데이터라 비로그인으로도 같은 결과가 나온다(실측 218 = 218).
+//   세션이 만료돼도 성과 수집만은 계속 성공한다.
+//
+// view_count 소스 2개: 어드바이저 views(방문 분석 기반, 더 정확) > 목록 readCount(항상 읽힘).
+//   readCount를 먼저 넣고 어드바이저 데이터가 있는 행만 덮어쓴다 — upsertReadCount 주석 참조.
 
-import { chromium, type Browser, type BrowserContext, type Frame } from "playwright";
+import { chromium, type Browser, type BrowserContext } from "playwright";
 import { desktopUserAgent } from "./browser-ua";
+import { requireBlogId } from "./blog-identity";
+import { extractLogNo, fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
 import { db } from "./db";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import fs from "node:fs";
@@ -91,76 +100,6 @@ function fetchPublishedTargets(limit: number): PublishedTarget[] {
     .all(limit) as PublishedTarget[];
 }
 
-// PostView URL을 표준형(PostView.naver?blogId=..&logNo=..)으로 변환.
-// naver_post_url은 blog.naver.com/{id}/{logNo} 또는 PostView 쿼리형 둘 다 들어올 수 있다.
-function toPostViewUrl(raw: string): string | null {
-  const blogId =
-    raw.match(/blog\.naver\.com\/([A-Za-z0-9_-]+)\/\d+/)?.[1] ??
-    raw.match(/[?&]blogId=([A-Za-z0-9_-]+)/)?.[1];
-  const logNo =
-    raw.match(/blog\.naver\.com\/[A-Za-z0-9_-]+\/(\d+)/)?.[1] ??
-    raw.match(/[?&]logNo=(\d+)/)?.[1];
-  if (!blogId || !logNo) return null;
-  return `https://blog.naver.com/PostView.naver?blogId=${encodeURIComponent(blogId)}&logNo=${logNo}`;
-}
-
-// 텍스트에서 숫자만 뽑는다(천단위 콤마 제거). 빈 문자열/비숫자면 null.
-function parseCount(text: string | null | undefined): number | null {
-  if (text == null) return null;
-  const cleaned = text.replace(/[^\d]/g, "");
-  if (cleaned === "") return null;
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
-}
-
-// 한 글의 PostView에서 공감수·댓글수를 추출. 읽기 전용(클릭 없음).
-async function extractCounts(
-  context: BrowserContext,
-  postViewUrl: string
-): Promise<{ sympathy: number | null; comment: number | null }> {
-  const page = await context.newPage();
-  try {
-    await page.goto(postViewUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
-    await page.waitForTimeout(3000);
-    if (/nid\.naver\.com\/nidlogin/.test(page.url())) throw new Error("네이버 로그인 만료");
-
-    // 위젯은 본문 문서에 직접 있거나(스킨에 따라) mainFrame iframe 안에 있다 — 둘 다 본다.
-    const frames: Frame[] = [page.mainFrame(), ...page.frames().filter((f) => f.name() === "mainFrame")];
-    for (const frame of frames) {
-      // tsx __name 회피: evaluate 본문을 문자열 IIFE로 전달(명명 함수 금지).
-      // likePresent/cmtPresent를 따로 반환 — 위젯이 "없음"(측정 실패)과 "0"(진짜 0)을 구분한다.
-      const result = (await frame
-        .evaluate(
-          `(function () {
-            var likeEl = document.querySelector("a.u_likeit_button .u_likeit_text._count.num");
-            var cmtEl = document.getElementById("commentCount");
-            return {
-              has: Boolean(likeEl || cmtEl),
-              likePresent: Boolean(likeEl),
-              cmtPresent: Boolean(cmtEl),
-              like: likeEl ? (likeEl.textContent || "").trim() : null,
-              comment: cmtEl ? (cmtEl.textContent || "").trim() : ""
-            };
-          })()`
-        )
-        .catch(() => null)) as
-        | { has: boolean; likePresent: boolean; cmtPresent: boolean; like: string | null; comment: string }
-        | null;
-
-      if (result && result.has) {
-        // 위젯이 있으면 공감 0개도 정상값(0). 위젯 자체가 없으면(지연 로드 실패 등) null로 남겨
-        // "측정 실패"와 "진짜 0"을 구분 — 집계 평균이 0으로 왜곡되는 것을 막는다.
-        const sympathy = result.likePresent ? parseCount(result.like) ?? 0 : null;
-        const comment = result.cmtPresent ? parseCount(result.comment) ?? 0 : null;
-        return { sympathy, comment };
-      }
-    }
-    return { sympathy: null, comment: null };
-  } finally {
-    await page.close().catch(() => {});
-  }
-}
-
 // 측정치 upsert — (draft_id, measured_date) 단위 1행. 같은 날 재수집하면 최신 값으로 덮어쓴다.
 function upsertMetric(target: PublishedTarget, sympathy: number | null, comment: number | null, measuredDate: string) {
   db()
@@ -178,17 +117,32 @@ function upsertMetric(target: PublishedTarget, sympathy: number | null, comment:
     .run(target.draftId, target.topicId, target.url, sympathy, comment, measuredDate);
 }
 
+// 목록 API의 readCount를 view_count에 넣는다 — 어드바이저 조회수의 대체(fallback) 소스.
+//
+// 우선순위: 어드바이저 views > 목록 readCount. collectPublishedMetrics는 readCount를 먼저 쓰고
+// 그 뒤 syncViewCountsFromArticleMetrics가 어드바이저 데이터가 있는 행만 덮어쓴다. 어드바이저는
+// 방문 분석 기반이라 더 정확하지만 서명·세션 문제로 끊기는 일이 있었고(8/9~8/11 3일 공백),
+// readCount는 세션 없이도 늘 읽히므로 조회수가 통째로 비는 상황을 막아준다.
+function upsertReadCount(draftId: number, readCount: number | null, measuredDate: string) {
+  if (readCount == null) return;
+  db()
+    .prepare(
+      `UPDATE post_metrics SET view_count = ?
+       WHERE draft_id = ? AND measured_date = ?`
+    )
+    .run(readCount, draftId, measuredDate);
+}
+
 // 발행 완료 글들의 성과를 수집해 post_metrics에 일자별로 저장.
-// 브라우저 1개를 재사용하고, 글 사이 1~2초 간격(과도한 연속 요청 회피).
+//
+// 목록 API 1회 스윕으로 전 글의 공감·댓글·조회수를 받고, DB의 발행 글과 logNo로 맞춘다.
+// 소요는 글 수에 거의 무관하다(30글당 호출 1회) — 하루 10글 발행으로 5,000글이 쌓여도
+// 호출 167회·약 90초. 이전 구조는 같은 조건에서 8시간이었다.
 export async function collectPublishedMetrics(opts?: {
   limit?: number;
   onProgress?: (msg: string) => void;
 }): Promise<{ measured: number; failed: number }> {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) {
-    throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
-  }
-
-  const limit = Math.max(1, opts?.limit ?? 500);
+  const limit = Math.max(1, opts?.limit ?? 5000);
   const targets = fetchPublishedTargets(limit);
   const progress = opts?.onProgress ?? (() => {});
   progress(`발행 완료 글 ${targets.length}개 성과 수집 시작`);
@@ -203,8 +157,9 @@ export async function collectPublishedMetrics(opts?: {
     headless: true,
     args: ["--disable-blink-features=AutomationControlled"],
   });
+  // 목록 API는 공개 데이터라 세션이 없어도 동작한다 — storageState가 있으면 쓰고, 없으면 익명으로.
   const context: BrowserContext = await browser.newContext({
-    storageState: NAVER_SESSION_PATH,
+    ...(fs.existsSync(NAVER_SESSION_PATH) ? { storageState: NAVER_SESSION_PATH } : {}),
     locale: "ko-KR",
     timezoneId: "Asia/Seoul",
     viewport: { width: 1440, height: 1100 },
@@ -212,33 +167,28 @@ export async function collectPublishedMetrics(opts?: {
   });
 
   try {
-    for (let i = 0; i < targets.length; i++) {
-      const target = targets[i];
-      const postViewUrl = target.url ? toPostViewUrl(target.url) : null;
-      if (!postViewUrl) {
+    const blogId = requireBlogId();
+    const page = await context.newPage();
+    await gotoBlogHome(page, blogId);
+    const counts = await fetchAllBlogPosts(page, blogId, progress);
+    if (counts.size === 0) {
+      throw new Error("목록 API에서 글을 받지 못했습니다(블로그 ID·네트워크 확인 필요).");
+    }
+    progress(`목록 API 수집 완료: ${counts.size}글`);
+
+    for (const target of targets) {
+      const logNo = target.url ? extractLogNo(target.url) : null;
+      const found = logNo ? counts.get(logNo) : undefined;
+      if (!found) {
         failed++;
-        progress(`[${i + 1}/${targets.length}] URL 해석 실패: ${target.url}`);
         continue;
       }
-      try {
-        const { sympathy, comment } = await extractCounts(context, postViewUrl);
-        if (sympathy == null && comment == null) {
-          failed++;
-          progress(`[${i + 1}/${targets.length}] 위젯을 찾지 못함: ${target.title ?? target.url}`);
-        } else {
-          upsertMetric(target, sympathy, comment, measuredDate);
-          measured++;
-          progress(`[${i + 1}/${targets.length}] 공감 ${sympathy ?? "?"} · 댓글 ${comment ?? "?"} — ${target.title ?? ""}`);
-        }
-      } catch (err) {
-        failed++;
-        progress(`[${i + 1}/${targets.length}] 실패: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      // 글 사이 1~2초 — 마지막 글 뒤에는 대기 생략.
-      if (i < targets.length - 1) {
-        await new Promise((r) => setTimeout(r, 1000 + Math.floor(Math.random() * 1000)));
-      }
+      upsertMetric(target, found.sympathy, found.comment, measuredDate);
+      upsertReadCount(target.draftId, found.readCount, measuredDate);
+      measured++;
     }
+    progress(`성과 반영: ${measured}건 (매칭 실패 ${failed}건)`);
+
     const synced = syncViewCountsFromArticleMetrics();
     if (synced > 0) progress(`조회수 백필: ${synced}행 (creator advisor 데이터 기준)`);
     return { measured, failed };

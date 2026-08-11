@@ -113,7 +113,13 @@ export async function fetchCreatorAdvisorSnapshot(): Promise<CreatorAdvisorSnaps
     await page.goto("https://creator-advisor.naver.com/", { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(3500);
     const finalUrl = page.url();
-    if (/nid\.naver\.com\/nidlogin/.test(finalUrl)) {
+    // 미인증 판정은 nidlogin 리다이렉트만으로는 부족하다.
+    // 2026-08-11 실측: 세션이 만료되면 어드바이저는 로그인 페이지로 튕기지 않고
+    // /introduction(서비스 소개) 페이지를 200으로 그대로 보여준다. nidlogin 정규식만 보던
+    // 이전 코드는 이걸 통과시켜 ok:true + 값 전부 NULL을 "성공"으로 기록했고, 그 결과
+    // 조회수·유입·트렌드 수집이 3일간(8/9~8/11) 조용히 끊긴 채 매일 last_success가 찍혔다.
+    // 채널 경로(/naver_blog/{blogId})에 도달하지 못한 모든 경우를 미인증으로 본다.
+    if (!isAuthenticatedAdvisorUrl(finalUrl)) {
       return {
         ok: false,
         fetchedAt: new Date().toISOString(),
@@ -124,7 +130,7 @@ export async function fetchCreatorAdvisorSnapshot(): Promise<CreatorAdvisorSnaps
         yesterdayVisitors: null,
         yesterdayEstimatedRevenue: null,
         topContents: [],
-        message: "Creator Advisor 로그인이 필요합니다.",
+        message: `Creator Advisor 로그인이 필요합니다(도달 URL: ${finalUrl}).`,
       };
     }
     const body = await page.locator("body").innerText({ timeout: 8000 }).catch(() => "");
@@ -279,6 +285,16 @@ function dataArray<T>(json: unknown): T[] {
   return Array.isArray(data) ? (data as T[]) : [];
 }
 
+// 어드바이저에 "인증된 상태로" 도달했는지 판정.
+//
+// 세션 만료 시 네이버는 nidlogin으로 리다이렉트하지 않고 /introduction을 200으로 보여준다
+// (2026-08-11 실측 — 비로그인 컨텍스트로 확인). 그래서 URL 블랙리스트(nidlogin 여부)가 아니라
+// 화이트리스트(내 채널 경로에 있는지)로 판정한다. 새 안내/이벤트 페이지가 생겨도 안 깨진다.
+function isAuthenticatedAdvisorUrl(url: string): boolean {
+  if (!/creator-advisor\.naver\.com/.test(url)) return false;
+  return url.includes(`/naver_blog/${requireBlogId()}`);
+}
+
 // ── 서명된 API 대응: 직접 호출 대신 화면의 응답을 가로채기 ──────────────────────
 //
 // 2026-07-26 실측: 네이버가 어드바이저 일부 API에 요청 서명을 붙였다.
@@ -324,6 +340,11 @@ async function harvestFromScreen(
   page.on("response", onResponse);
   try {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    // 세션이 만료되면 /introduction으로 갈아치워지고 API 호출이 아예 안 나간다 →
+    // timeoutMs를 통째로 기다려 봐야 빈 손이다. 즉시 만료로 끊어 원인을 분명히 남긴다.
+    if (!isAuthenticatedAdvisorUrl(page.url())) {
+      throw new Error(`Creator Advisor 세션 만료(도달 URL: ${page.url()}).`);
+    }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (expected.every((m) => harvested.has(m))) break;
@@ -381,7 +402,21 @@ function fetchArticleTargets(limit: number): PublishedArticleTarget[] {
     });
 }
 
-export async function fetchCreatorAdvisorArticleMetrics(limit = 10, days = 15): Promise<{ measured: number; failed: number }> {
+// 글별 지표(조회수·체류) 1회 수집 상한 — 자동 ticker와 수동 API가 공유한다.
+//
+// 공감·댓글은 목록 API로 글 수와 무관하게 끝나지만, 어드바이저는 글당 API 1회가 필요해
+// 여기가 유일하게 글 수에 비례하는 구간이다(글당 약 0.5초). 하루 10글 발행이면 1년에
+// 3,650글이 되므로 무제한이면 수집이 다시 타임아웃 구조로 돌아간다.
+//
+// 500글 ≈ 4~5분. fetchArticleTargets 정렬이 "가장 오래 안 본 글 우선"이라 상한에 걸려도
+// 버려지지 않고 다음 회차로 넘어가, 전 글이 며칠 주기로 순회된다. 조회수 시계열은 어드바이저가
+// 15일치를 한 번에 주므로 매일 안 봐도 공백이 생기지 않는다.
+export const ADVISOR_ARTICLE_LIMIT = 500;
+
+export async function fetchCreatorAdvisorArticleMetrics(
+  limit = ADVISOR_ARTICLE_LIMIT,
+  days = 15
+): Promise<{ measured: number; failed: number; firstError?: string }> {
   if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`네이버 세션이 없습니다: ${NAVER_SESSION_PATH}`);
   const targets = fetchArticleTargets(limit);
   if (targets.length === 0) return { measured: 0, failed: 0 };
@@ -389,16 +424,24 @@ export async function fetchCreatorAdvisorArticleMetrics(limit = 10, days = 15): 
   const fetchedAt = new Date().toISOString();
   let measured = 0;
   let failed = 0;
+  // 첫 실패 사유를 기억해 호출부(로그)로 올린다. 예전엔 catch {}가 원인을 통째로 삼켜서
+  // "failed: 200"만 남고 왜 실패했는지 알 수 없었다(2026-08-11).
+  let firstError: string | undefined;
   const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
   try {
     const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, locale: "ko-KR", timezoneId: "Asia/Seoul" });
     const page = await context.newPage();
     await page.goto(creatorAdvisorUrl(), { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(1500);
+    // 세션이 죽었으면 200글을 하나씩 실패시키며 도는 게 무의미하다 — 즉시 원인을 던진다.
+    if (!isAuthenticatedAdvisorUrl(page.url())) {
+      throw new Error(`Creator Advisor 세션 만료(도달 URL: ${page.url()}).`);
+    }
     for (const target of targets) {
       const contentUrl = normalizePostUrl(target.postUrl);
       if (!contentUrl) {
         failed++;
+        firstError ??= `URL 해석 실패: ${target.postUrl}`;
         continue;
       }
       try {
@@ -415,11 +458,12 @@ export async function fetchCreatorAdvisorArticleMetrics(limit = 10, days = 15): 
           likeCount: row.likeCount ?? null,
         })), fetchedAt);
         measured++;
-      } catch {
+      } catch (err) {
         failed++;
+        firstError ??= err instanceof Error ? err.message : String(err);
       }
     }
-    return { measured, failed };
+    return { measured, failed, firstError };
   } finally {
     await browser.close().catch(() => {});
   }

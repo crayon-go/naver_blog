@@ -8,6 +8,7 @@ import {
   saveCreatorAdvisorSnapshot,
 } from "@/lib/creator-advisor";
 import { syncViewCountsFromArticleMetrics } from "@/lib/post-metrics";
+import { ensureNaverSession } from "@/lib/ensure-naver-session";
 import {
   currentNaverOperation,
   runWithNaverOperation,
@@ -28,13 +29,20 @@ export async function GET() {
     );
   }
   return runWithNaverOperation(lease, async () => {
+    // 어드바이저는 로그인 필수다. 만료된 채로 진행하면 /introduction을 받아 전량 실패하므로
+    // 먼저 세션을 보증한다(살아 있으면 통과, 만료면 저장된 자격증명으로 1회 자동 재로그인).
+    const session = await ensureNaverSession();
+    if (!session.ok) {
+      return NextResponse.json({ ok: false, error: `세션 확인 실패: ${session.message}`, latest }, { status: 503 });
+    }
+
     const snapshot = await fetchCreatorAdvisorSnapshot();
     const savedId = saveCreatorAdvisorSnapshot(snapshot);
     const detail = snapshot.ok ? await fetchCreatorAdvisorDetailSnapshot(15) : null;
     if (detail?.ok) saveCreatorAdvisorDetailSnapshot(detail);
-    // limit 200: 발행 전체를 커버(글당 API 1콜, 페이지 이동 없음 — 저부하).
-    // 과거 limit 10으로 최근 10개 글만 수집되어 view_count 백필 커버리지가 좁았다.
-    const articleStats = snapshot.ok ? await fetchCreatorAdvisorArticleMetrics(200, 15).catch((err) => ({ measured: 0, failed: 1, error: err instanceof Error ? err.message : String(err) })) : null;
+    // 상한은 자동 ticker와 같은 ADVISOR_ARTICLE_LIMIT을 쓴다(기본값 = 그 상수).
+    // 예전엔 여기만 200으로 박혀 있어 ticker(500)와 커버리지가 어긋났다.
+    const articleStats = snapshot.ok ? await fetchCreatorAdvisorArticleMetrics(undefined, 15).catch((err) => ({ measured: 0, failed: 1, error: err instanceof Error ? err.message : String(err) })) : null;
     if (articleStats && articleStats.measured > 0) syncViewCountsFromArticleMetrics();
     return NextResponse.json(
       {

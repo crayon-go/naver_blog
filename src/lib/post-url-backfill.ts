@@ -4,7 +4,7 @@
 //       publish_schedules.naver_post_url이 비어 있다. 그래서 관련글 링크(related-posts)와
 //       성과 수집(post-metrics)이 후보를 못 찾는다.
 //
-// 해결: 네이버 블로그 글목록(PostList)을 스크롤하며 "제목 → logNo" 맵을 만들고,
+// 해결: 모바일 목록 API로 "제목 → logNo" 맵을 만들고(blog-post-list.ts),
 //       url이 비어 있는 발행글의 제목과 매칭해 naver_post_url을 채운다.
 //
 // 호출 시점(주기적 ticker ❌ — 필요할 때만 on-demand):
@@ -13,12 +13,18 @@
 //   3) 성과 수집(/api/metrics/collect POST) 가장 먼저
 //
 // url이 빈 발행글이 0개면 브라우저를 띄우지 않고 즉시 반환한다(불필요한 반복 방지).
+//
+// 2026-08-11 전환: PostList를 최대 40회 스크롤해 링크를 긁던 방식을 목록 API로 바꿨다.
+//   - 세션 불필요: 공개글 API라 로그인 없이 같은 결과가 온다. 세션 만료가 백필을 막지 않는다.
+//     (이전에는 storageState를 요구하고 nidlogin 리다이렉트만 검사했다 — 어드바이저와 같은
+//      false-positive 구조. 세션 없이 돌 수 있으면 검사할 것도 없어지는 게 가장 확실한 해결이다.)
+//   - 전 글 커버: 스크롤은 40회 상한 때문에 오래된 글을 놓칠 수 있었지만 API는 전량을 본다.
+//   - 소요: 218글이 호출 8회로 끝난다(스크롤 40회 × 1.2초 대기 = 최소 48초였다).
 
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext } from "playwright";
 import { requireBlogId } from "./blog-identity";
+import { fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
 import { db } from "./db";
-import { NAVER_SESSION_PATH } from "./naver-session";
-import fs from "node:fs";
 import { runNaverOperation } from "./naver-operation-lock";
 
 
@@ -65,58 +71,6 @@ function normalizeTitle(s: string): string {
     .trim();
 }
 
-// 글목록에서 수집한 (제목 → logNo).
-interface CollectedPost {
-  title: string;
-  logNo: string;
-}
-
-// 모바일 PostList를 스크롤하며 글 링크에서 제목·logNo를 모은다. 읽기 전용(클릭 없음).
-async function collectPostsFromList(page: Page, maxScrolls: number): Promise<CollectedPost[]> {
-  const byLogNo = new Map<string, string>();
-
-  const harvest = async () => {
-    // tsx __name 회피: evaluate 본문을 문자열 IIFE로 전달(명명 함수 금지).
-    const items = (await page
-      .evaluate(
-        `(function () {
-          var out = [];
-          var anchors = Array.from(document.querySelectorAll("a[href*='blog.naver.com']"));
-          for (var i = 0; i < anchors.length; i++) {
-            var a = anchors[i];
-            var href = a.href || "";
-            var m = href.match(/blog\\.naver\\.com\\/[A-Za-z0-9_-]+\\/(\\d+)/) || href.match(/[?&]logNo=(\\d+)/);
-            if (!m) continue;
-            var logNo = m[1];
-            // 제목: 썸네일 img의 alt("{제목} 섬네일")가 가장 깨끗하다. 없으면 링크 텍스트 첫 줄.
-            var title = "";
-            var img = a.querySelector("img[alt]");
-            if (img) title = (img.getAttribute("alt") || "").replace(/\\s*섬네일\\s*$/, "").trim();
-            if (!title) {
-              var t = (a.textContent || "").replace(/\\s+/g, " ").trim();
-              title = t.slice(0, 60);
-            }
-            if (title) out.push({ title: title, logNo: logNo });
-          }
-          return out;
-        })()`
-      )
-      .catch(() => [])) as CollectedPost[];
-    for (const it of items) {
-      if (it.logNo && it.title && !byLogNo.has(it.logNo)) byLogNo.set(it.logNo, it.title);
-    }
-  };
-
-  await harvest();
-  for (let i = 0; i < maxScrolls; i++) {
-    await page.evaluate(() => window.scrollBy(0, window.innerHeight * 0.9)).catch(() => {});
-    await page.waitForTimeout(1200);
-    await harvest();
-  }
-
-  return Array.from(byLogNo.entries()).map(([logNo, title]) => ({ logNo, title }));
-}
-
 // schedule.naver_post_url 갱신.
 function updateUrl(scheduleId: number, url: string) {
   db()
@@ -128,7 +82,6 @@ function updateUrl(scheduleId: number, url: string) {
 // onProgress로 진행 메시지를 흘릴 수 있다(없으면 무시).
 export async function backfillPostUrls(opts?: {
   onProgress?: (msg: string) => void;
-  maxScrolls?: number;
 }): Promise<BackfillResult> {
   // 이미 실행 중이면 그 작업에 합류한다(중복 브라우저 방지).
   if (inflight) return inflight;
@@ -140,7 +93,6 @@ export async function backfillPostUrls(opts?: {
 
 async function runBackfill(opts?: {
   onProgress?: (msg: string) => void;
-  maxScrolls?: number;
 }): Promise<BackfillResult> {
   const progress = opts?.onProgress ?? (() => {});
   const pending = fetchPending();
@@ -150,11 +102,7 @@ async function runBackfill(opts?: {
     return { pending: 0, filled: 0, unmatched: 0, ran: false };
   }
 
-  if (!fs.existsSync(NAVER_SESSION_PATH)) {
-    throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
-  }
-
-  progress(`URL 미수집 발행글 ${pending.length}개 — 글목록에서 링크 수집 시작`);
+  progress(`URL 미수집 발행글 ${pending.length}개 — 목록 API에서 제목·logNo 수집 시작`);
 
   // 정규화 제목 → pending 행. 같은 제목이 여러 개면 첫 행만(드묾).
   const wanted = new Map<string, PendingRow>();
@@ -167,8 +115,8 @@ async function runBackfill(opts?: {
     headless: true,
     args: ["--disable-blink-features=AutomationControlled"],
   });
+  // 목록 API는 공개글 데이터라 세션 없이 익명 컨텍스트로 충분하다.
   const context: BrowserContext = await browser.newContext({
-    storageState: NAVER_SESSION_PATH,
     locale: "ko-KR",
     timezoneId: "Asia/Seoul",
     viewport: { width: 430, height: 900 },
@@ -179,24 +127,19 @@ async function runBackfill(opts?: {
   });
 
   try {
+    const blogId = requireBlogId();
     const page = await context.newPage();
-    await page.goto(`https://m.blog.naver.com/PostList.naver?blogId=${encodeURIComponent(requireBlogId())}`, {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-    if (/nid\.naver\.com\/nidlogin/.test(page.url())) {
-      throw new Error("네이버 세션이 만료됐습니다. npm run naver:login으로 다시 로그인해주세요.");
+    await gotoBlogHome(page, blogId);
+    const collected = await fetchAllBlogPosts(page, blogId, progress);
+    if (collected.size === 0) {
+      throw new Error("목록 API에서 글을 받지 못했습니다(블로그 ID·네트워크 확인 필요).");
     }
-    await page.waitForTimeout(2500);
+    progress(`목록 API에서 ${collected.size}개 글 수집 — 제목 매칭 중`);
 
-    // 미수집 글 수에 비례해 스크롤(최소 8회, 글 많으면 더). 상한은 둔다.
-    const maxScrolls = opts?.maxScrolls ?? Math.min(40, Math.max(8, pending.length));
-    const collected = await collectPostsFromList(page, maxScrolls);
-    progress(`글목록에서 ${collected.length}개 글 수집 — 제목 매칭 중`);
-
-    // 수집된 글의 정규화 제목 → logNo.
+    // 수집된 글의 정규화 제목 → logNo. 같은 제목이 여러 개면 최신 글(먼저 오는 쪽)을 쓴다.
     const foundByTitle = new Map<string, string>();
-    for (const post of collected) {
+    for (const post of collected.values()) {
+      if (!post.title) continue;
       const key = normalizeTitle(post.title);
       if (!foundByTitle.has(key)) foundByTitle.set(key, post.logNo);
     }
@@ -209,7 +152,7 @@ async function runBackfill(opts?: {
         unmatched++;
         continue;
       }
-      const url = `https://blog.naver.com/${requireBlogId()}/${logNo}`;
+      const url = `https://blog.naver.com/${blogId}/${logNo}`;
       updateUrl(row.scheduleId, url);
       filled++;
     }
