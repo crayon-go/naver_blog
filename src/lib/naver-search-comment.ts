@@ -10,6 +10,12 @@ import {
   recordCommentAttempt,
 } from "./neighbor-comment-attempt-history";
 import { isSafeCommentText } from "./neighbor-template-quality";
+import {
+  COMMENT_JITTER_MS,
+  DEFAULT_COMMENT_INTERVAL_SECONDS,
+  intervalRangeLabel,
+  waitInterval,
+} from "./automation-interval";
 import fs from "node:fs";
 
 // 검색 글 댓글 작성 자동화.
@@ -26,6 +32,8 @@ export interface SearchCommentInput {
   keyword: string;
   visitCount: number;
   commentTemplates: string[];
+  /** 글 사이 간격(초). 여기에 0~5초 랜덤 지터가 더 붙는다. 미지정 시 기본 4초. */
+  intervalSeconds?: number;
   // true면 글 내용을 읽고 AI가 맞춤 댓글 생성 (실패 시 템플릿 fallback).
   aiComment?: boolean;
   headed?: boolean;
@@ -57,6 +65,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
   if (!keyword) throw new Error("검색 키워드가 비어 있습니다.");
 
   const summary: SearchCommentSummary = { visited: 0, commented: 0, skipped: 0, failed: 0 };
+  const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch({
     headless: !input.headed,
     args: ["--disable-blink-features=AutomationControlled"],
@@ -89,6 +98,10 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     });
     await feeder.prefetch(input.visitCount * 2);
     input.onEvent?.({ type: "step", message: `검색 결과 글 ${feeder.size()}개 수집 (부족하면 추가 수집)` });
+    input.onEvent?.({
+      type: "step",
+      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, COMMENT_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+    });
 
     // 댓글(commented) 수가 목표에 도달할 때까지 반복. 비정상 상황 대비 방문 수 안전 상한.
     const maxVisits = Math.max(input.visitCount * 5, input.visitCount + 30);
@@ -174,8 +187,13 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       } else {
         consecutiveFailures = 0;
       }
-      // 댓글은 스팸 판정 위험이 커서 글 사이 간격을 랜덤(4~9초)으로 둔다.
-      await page.waitForTimeout(4000 + Math.floor(Math.random() * 5000));
+      // 댓글은 스팸 판정 위험이 커서 글 사이 간격을 UI 설정값 + 랜덤 지터로 둔다.
+      await waitInterval({
+        seconds: intervalSeconds,
+        jitterMs: COMMENT_JITTER_MS,
+        signal: input.signal,
+        abortMessage: ABORT_MESSAGE,
+      });
     }
 
     input.onEvent?.({ type: "summary", summary });

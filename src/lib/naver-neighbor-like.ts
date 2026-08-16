@@ -3,10 +3,13 @@ import { desktopUserAgent } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { hasRecentLikeHistory, normalizePostIdentity, recordLikeHistory } from "./neighbor-like-history";
+import { DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
 import fs from "node:fs";
 
 export interface NeighborLikeInput {
   targetCount: number;
+  /** 글 사이 간격(초). 여기에 0~3초 랜덤 지터가 더 붙는다. 미지정 시 기본 2초. */
+  intervalSeconds?: number;
   headed?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: NeighborLikeEvent) => void;
@@ -25,10 +28,13 @@ export interface NeighborLikeSummary {
   failed: number;
 }
 
+const ABORT_MESSAGE = "이웃새글 하트 자동화 작업이 취소되었습니다.";
+
 export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<NeighborLikeSummary> {
   if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
 
   const summary: NeighborLikeSummary = { visited: 0, liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 };
+  const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch({
     headless: !input.headed,
     args: ["--disable-blink-features=AutomationControlled"],
@@ -43,6 +49,10 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
 
   try {
     const page = await context.newPage();
+    input.onEvent?.({
+      type: "step",
+      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, LIKE_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+    });
     // 연속 실패 회로 차단기 — 검색 하트(naver-search-like.ts)와 동일. 단, 실패는 렌더 단위로
     // 뭉치므로(예: 한 페이지 10개 통째 실패) 페이지 진입마다 0으로 리셋한다.
     let consecutiveFailures = 0;
@@ -141,10 +151,15 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
         } else {
           consecutiveFailures = 0;
         }
-        // 사람은 글 하나 보는 데 수 초 걸린다 — 고정 간격은 기계적 패턴이라 2~5초 랜덤.
+        // 사람은 글 하나 보는 데 수 초 걸린다 — 간격은 UI 설정값 + 랜덤 지터.
         // 실패 직후엔 살짝 더 쉬어(백오프) 일시적 부하/지연을 흘려보낸다.
-        const backoff = result.status === "failed" ? 1500 : 0;
-        await page.waitForTimeout(2000 + backoff + Math.floor(Math.random() * 3000));
+        await waitInterval({
+          seconds: intervalSeconds,
+          jitterMs: LIKE_JITTER_MS,
+          extraMs: result.status === "failed" ? 1500 : 0,
+          signal: input.signal,
+          abortMessage: ABORT_MESSAGE,
+        });
       }
     }
     input.onEvent?.({ type: "summary", summary });
@@ -168,5 +183,5 @@ function feedUrl(pageNo: number): string {
 }
 
 function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw new Error("이웃새글 하트 자동화 작업이 취소되었습니다.");
+  if (signal?.aborted) throw new Error(ABORT_MESSAGE);
 }

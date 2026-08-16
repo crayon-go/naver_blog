@@ -22,6 +22,15 @@ import { normalizePostIdentity, recordLikeHistory, hasRecentLikeHistory } from "
 import { hasRecentSearchCommentForBlog, recordCommentAttempt } from "../src/lib/neighbor-comment-attempt-history";
 import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
 import { classifyBuddyAddText } from "../src/lib/naver-neighbor";
+import {
+  COMMENT_JITTER_MS,
+  DEFAULT_COMMENT_INTERVAL_SECONDS,
+  DEFAULT_LIKE_INTERVAL_SECONDS,
+  LIKE_JITTER_MS,
+  intervalRangeLabel,
+  parseIntervalSeconds,
+  waitInterval,
+} from "../src/lib/automation-interval";
 import { getLatestCreatorAdvisorSnapshot, parseCreatorAdvisorText, saveCreatorAdvisorArticleMetrics, saveCreatorAdvisorDetailSnapshot, saveCreatorAdvisorSnapshot } from "../src/lib/creator-advisor";
 import { getAutopilotConfig, getAutopilotPreview } from "../src/lib/autopilot";
 import { publishedTargetOrderSql } from "../src/lib/post-metrics";
@@ -272,6 +281,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topic-intent-balance: measures skew and bounds the score adjustment", fn: testTopicIntentBalance },
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
+  { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
 ];
 
 async function main() {
@@ -4108,6 +4118,63 @@ async function testNeighborKeywordMixContract() {
   assert.ok(!excluded.includes("d0") && !excluded.includes("d1"));
   const exhausted = mixNeighborKeywords(pool("d", 3), [], [], new Set(["d0", "d1", "d2"]), 3);
   assert.equal(exhausted.length, 3, "후보가 고갈되면 exclude를 무시해 빈 결과를 피한다");
+}
+
+async function testAutomationIntervalContract() {
+  // 간격 정규화: 0(간격 없음)은 유효값, 음수·문자열·빈값은 기본값으로 되돌린다.
+  assert.equal(parseIntervalSeconds(0, 4), 0);
+  assert.equal(parseIntervalSeconds("12", 4), 12);
+  assert.equal(parseIntervalSeconds(-3, 4), 4);
+  assert.equal(parseIntervalSeconds("초", 4), 4);
+  assert.equal(parseIntervalSeconds(undefined, 2), 2);
+
+  // 표시 라벨은 설정값 + 지터 상한 범위 — 화면 문구와 진행 로그가 같은 계산을 쓴다.
+  assert.equal(intervalRangeLabel(DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS), "2~5초");
+  assert.equal(intervalRangeLabel(DEFAULT_COMMENT_INTERVAL_SECONDS, COMMENT_JITTER_MS), "4~9초");
+  assert.equal(intervalRangeLabel(0, 0), "0~0초");
+
+  // 지터 없는 0초는 즉시 통과해야 한다(간격 0 설정이 무한 대기로 오해되면 안 됨).
+  const started = Date.now();
+  await waitInterval({ seconds: 0, jitterMs: 0 });
+  assert.ok(Date.now() - started < 50);
+
+  // 대기 중 취소는 즉시 먹어야 한다 — page.waitForTimeout이던 시절엔 간격을 길게 잡으면
+  // 취소 버튼이 그 시간만큼 먹히지 않았다.
+  const controller = new AbortController();
+  const waiting = waitInterval({ seconds: 60, jitterMs: 0, signal: controller.signal, abortMessage: "취소됨" });
+  controller.abort();
+  await assert.rejects(waiting, /취소됨/);
+  // 이미 취소된 신호로 들어오면 대기 없이 바로 실패.
+  await assert.rejects(waitInterval({ seconds: 60, jitterMs: 0, signal: controller.signal, abortMessage: "취소됨" }), /취소됨/);
+
+  // 4종 자동화가 하드코딩 간격으로 되돌아가지 않게 못박는다.
+  for (const file of [
+    "src/lib/naver-neighbor-like.ts",
+    "src/lib/naver-search-like.ts",
+    "src/lib/naver-neighbor-comment.ts",
+    "src/lib/naver-search-comment.ts",
+  ]) {
+    const source = await fs.readFile(path.join(process.cwd(), file), "utf8");
+    assert.match(source, /waitInterval\(\{/, `${file}: 공용 대기 헬퍼를 써야 한다`);
+    assert.doesNotMatch(source, /waitForTimeout\((?:2000|4000) \+/, `${file}: 항목 사이 간격 하드코딩 금지`);
+  }
+
+  // 라우트·루틴 모두 intervalSeconds를 관통시켜야 한다(수동 실행과 루틴 실행 동작 일치).
+  for (const file of [
+    "src/app/api/neighbors/like/route.ts",
+    "src/app/api/neighbors/search-like/route.ts",
+    "src/app/api/neighbors/comment/route.ts",
+    "src/app/api/neighbors/search-comment/route.ts",
+  ]) {
+    const source = await fs.readFile(path.join(process.cwd(), file), "utf8");
+    assert.match(source, /parseIntervalSeconds\(body\.intervalSeconds/, `${file}: body 간격 파싱 누락`);
+  }
+  const routine = await fs.readFile(path.join(process.cwd(), "src/lib/neighbor-routine.ts"), "utf8");
+  assert.equal(
+    routine.match(/parseIntervalSeconds\(params\.intervalSeconds/g)?.length,
+    4,
+    "루틴 4단계(하트 2종·댓글 2종) 모두 간격을 넘겨야 한다"
+  );
 }
 
 main().catch((err) => {

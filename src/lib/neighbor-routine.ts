@@ -19,6 +19,11 @@ import { runNeighborFeedLikes } from "./naver-neighbor-like";
 import { runSearchLikes } from "./naver-search-like";
 import { runNeighborComments } from "./naver-neighbor-comment";
 import { runSearchComments } from "./naver-search-comment";
+import {
+  DEFAULT_COMMENT_INTERVAL_SECONDS,
+  DEFAULT_LIKE_INTERVAL_SECONDS,
+  parseIntervalSeconds,
+} from "./automation-interval";
 
 export interface RoutineStep {
   kind: NeighborJobKind;
@@ -171,9 +176,20 @@ function runRoutineStep(step: RoutineStep): Promise<void> {
             onEvent,
           });
         case "neighbor-feed-like":
-          return runNeighborFeedLikes({ targetCount: Number(params.targetCount ?? 20), signal, onEvent });
+          return runNeighborFeedLikes({
+            targetCount: Number(params.targetCount ?? 20),
+            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS),
+            signal,
+            onEvent,
+          });
         case "neighbor-search-like":
-          return runSearchLikes({ keyword: String(params.keyword ?? ""), targetCount: Number(params.targetCount ?? 20), signal, onEvent });
+          return runSearchLikes({
+            keyword: String(params.keyword ?? ""),
+            targetCount: Number(params.targetCount ?? 20),
+            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS),
+            signal,
+            onEvent,
+          });
         case "neighbor-comment":
           return runNeighborComments({
             sortType: params.sortType === "added" ? "added" : "updated",
@@ -182,6 +198,7 @@ function runRoutineStep(step: RoutineStep): Promise<void> {
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
             // AI 댓글이 기본 — 템플릿 재사용은 유니크 문구 27개/550건 사고의 원인(2026-07 감사).
             aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
+            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS),
             signal,
             onEvent,
           });
@@ -192,6 +209,7 @@ function runRoutineStep(step: RoutineStep): Promise<void> {
             visitCount: Number(params.visitCount ?? 5),
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
             aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
+            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS),
             signal,
             onEvent,
           });

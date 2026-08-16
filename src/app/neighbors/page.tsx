@@ -25,6 +25,13 @@ import {
   statusLabel,
 } from "./components";
 import { useAutomation, usePersistedState } from "./use-automation";
+import {
+  COMMENT_JITTER_MS,
+  DEFAULT_COMMENT_INTERVAL_SECONDS,
+  DEFAULT_LIKE_INTERVAL_SECONDS,
+  LIKE_JITTER_MS,
+  intervalRangeLabel,
+} from "@/lib/automation-interval";
 
 const DEFAULT_KEYWORDS = [
   "중년 건강",
@@ -182,6 +189,11 @@ export default function NeighborsPage() {
   );
   const [requestHeaded, setRequestHeaded] = usePersistedState("neighbors.requestHeaded", false);
   const [commentVisitCount, setCommentVisitCount] = usePersistedState("neighbors.commentVisitCount", 20);
+  // 하트·댓글 간격(초). 저장값에 랜덤 지터가 더 붙는다(하트 +0~3초, 댓글 +0~5초).
+  const [commentInterval, setCommentInterval] = usePersistedState(
+    "neighbors.commentInterval",
+    DEFAULT_COMMENT_INTERVAL_SECONDS
+  );
   const [commentTemplates, setCommentTemplates] = usePersistedState<string[]>(
     "neighbors.commentTemplates",
     DEFAULT_COMMENT_TEMPLATES
@@ -194,10 +206,19 @@ export default function NeighborsPage() {
   const [commentHeaded, setCommentHeaded] = usePersistedState("neighbors.commentHeaded", false);
   const [commentAi, setCommentAi] = usePersistedState("neighbors.commentAi.v3", true);
   const [likeTargetCount, setLikeTargetCount] = usePersistedState("neighbors.likeTargetCount", 20);
+  const [likeInterval, setLikeInterval] = usePersistedState("neighbors.likeInterval", DEFAULT_LIKE_INTERVAL_SECONDS);
   const [likeHeaded, setLikeHeaded] = usePersistedState("neighbors.likeHeaded", false);
   const [searchLikeTargetCount, setSearchLikeTargetCount] = usePersistedState("neighbors.searchLikeTargetCount", 20);
+  const [searchLikeInterval, setSearchLikeInterval] = usePersistedState(
+    "neighbors.searchLikeInterval",
+    DEFAULT_LIKE_INTERVAL_SECONDS
+  );
   const [searchLikeHeaded, setSearchLikeHeaded] = usePersistedState("neighbors.searchLikeHeaded", false);
   const [searchCommentVisitCount, setSearchCommentVisitCount] = usePersistedState("neighbors.searchCommentVisitCount.v2", 5);
+  const [searchCommentInterval, setSearchCommentInterval] = usePersistedState(
+    "neighbors.searchCommentInterval",
+    DEFAULT_COMMENT_INTERVAL_SECONDS
+  );
   const [searchCommentHeaded, setSearchCommentHeaded] = usePersistedState("neighbors.searchCommentHeaded", false);
   const [searchCommentAi, setSearchCommentAi] = usePersistedState("neighbors.searchCommentAi.v3", true);
 
@@ -437,7 +458,8 @@ export default function NeighborsPage() {
     setRoutineNotice(null);
     // 단계 구성은 현재 패널 설정값을 그대로 사용한다.
     const steps: RoutineStepConfig[] = [];
-    if (routineFeedLike) steps.push({ kind: "neighbor-feed-like", params: { targetCount: likeTargetCount } });
+    if (routineFeedLike)
+      steps.push({ kind: "neighbor-feed-like", params: { targetCount: likeTargetCount, intervalSeconds: likeInterval } });
     if (routineRequest)
       steps.push({
         kind: "neighbor-request",
@@ -452,7 +474,13 @@ export default function NeighborsPage() {
     if (routineComment)
       steps.push({
         kind: "neighbor-comment",
-        params: { sortType: commentStrategy, visitCount: commentVisitCount, commentTemplates, aiComment: commentAi },
+        params: {
+          sortType: commentStrategy,
+          visitCount: commentVisitCount,
+          commentTemplates,
+          aiComment: commentAi,
+          intervalSeconds: commentInterval,
+        },
       });
     if (steps.length === 0) {
       setRoutineNotice("루틴에 포함할 단계를 한 개 이상 선택해주세요.");
@@ -829,23 +857,26 @@ export default function NeighborsPage() {
               <div className="grid gap-5">
                 <div className="grid gap-4 md:grid-cols-2">
                   <NumberField label="누를 하트 수" value={likeTargetCount} min={1} onChange={setLikeTargetCount} suffix="개" />
-                  <CheckboxField
-                    checked={likeHeaded}
-                    onChange={setLikeHeaded}
-                    accent="accent-pink-600"
-                    title="브라우저 화면 표시"
-                    description="이웃새글 하트 진행 과정을 직접 확인합니다."
-                  />
+                  <NumberField label="글 사이 간격" value={likeInterval} min={0} onChange={setLikeInterval} suffix="초" />
                 </div>
+                <CheckboxField
+                  checked={likeHeaded}
+                  onChange={setLikeHeaded}
+                  accent="accent-pink-600"
+                  title="브라우저 화면 표시"
+                  description="이웃새글 하트 진행 과정을 직접 확인합니다."
+                />
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
                     <div className="font-semibold">하트 활동 계획</div>
-                    <div className="mt-1 text-xs text-zinc-500">목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 2~5초 랜덤 간격</div>
+                    <div className="mt-1 text-xs text-zinc-500">
+                      목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 {intervalRangeLabel(likeInterval, LIKE_JITTER_MS)} 랜덤 간격
+                    </div>
                   </div>
                   <RunButton
                     running={feedLike.running}
                     onStart={() => {
-                      feedLike.start({ targetCount: likeTargetCount, headed: likeHeaded });
+                      feedLike.start({ targetCount: likeTargetCount, intervalSeconds: likeInterval, headed: likeHeaded });
                       refreshStatus();
                     }}
                     onCancel={feedLike.cancel}
@@ -886,23 +917,31 @@ export default function NeighborsPage() {
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <NumberField label="누를 하트 수" value={searchLikeTargetCount} min={1} onChange={setSearchLikeTargetCount} suffix="개" />
-                  <CheckboxField
-                    checked={searchLikeHeaded}
-                    onChange={setSearchLikeHeaded}
-                    accent="accent-pink-600"
-                    title="브라우저 화면 표시"
-                    description="검색 하트 진행 과정을 직접 확인합니다."
-                  />
+                  <NumberField label="글 사이 간격" value={searchLikeInterval} min={0} onChange={setSearchLikeInterval} suffix="초" />
                 </div>
+                <CheckboxField
+                  checked={searchLikeHeaded}
+                  onChange={setSearchLikeHeaded}
+                  accent="accent-pink-600"
+                  title="브라우저 화면 표시"
+                  description="검색 하트 진행 과정을 직접 확인합니다."
+                />
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
                     <div className="font-semibold">검색 하트 활동 계획</div>
-                    <div className="mt-1 text-xs text-zinc-500">키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 2~5초 랜덤 간격</div>
+                    <div className="mt-1 text-xs text-zinc-500">
+                      키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 {intervalRangeLabel(searchLikeInterval, LIKE_JITTER_MS)} 랜덤 간격
+                    </div>
                   </div>
                   <RunButton
                     running={searchLike.running}
                     onStart={() => {
-                      searchLike.start({ keyword: selectedKeyword, targetCount: searchLikeTargetCount, headed: searchLikeHeaded });
+                      searchLike.start({
+                        keyword: selectedKeyword,
+                        targetCount: searchLikeTargetCount,
+                        intervalSeconds: searchLikeInterval,
+                        headed: searchLikeHeaded,
+                      });
                       refreshStatus();
                     }}
                     onCancel={searchLike.cancel}
@@ -961,18 +1000,20 @@ export default function NeighborsPage() {
               <div className="grid gap-5">
                 <div className="grid gap-4 md:grid-cols-2">
                   <NumberField label="방문 수" value={commentVisitCount} min={1} onChange={setCommentVisitCount} suffix="명" />
-                  <div>
-                    <Label>댓글 대상 전략</Label>
-                    <select
-                      aria-label="댓글 대상 전략"
-                      value={commentStrategy}
-                      onChange={(e) => setCommentStrategy(e.target.value as "updated" | "added")}
-                      className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
-                    >
-                      <option value="updated">업데이트순</option>
-                      <option value="added">이웃추가순</option>
-                    </select>
-                  </div>
+                  <NumberField label="이웃 사이 간격" value={commentInterval} min={0} onChange={setCommentInterval} suffix="초" />
+                </div>
+
+                <div>
+                  <Label>댓글 대상 전략</Label>
+                  <select
+                    aria-label="댓글 대상 전략"
+                    value={commentStrategy}
+                    onChange={(e) => setCommentStrategy(e.target.value as "updated" | "added")}
+                    className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
+                  >
+                    <option value="updated">업데이트순</option>
+                    <option value="added">이웃추가순</option>
+                  </select>
                 </div>
 
                 <div className="grid gap-2 md:grid-cols-2">
@@ -1005,7 +1046,7 @@ export default function NeighborsPage() {
                     <div className="font-semibold">댓글 활동 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       {commentVisitAll ? "전체 방문(방문 수 무시)" : `${commentVisitCount}명 방문`} · {commentStrategy === "updated" ? "업데이트순" : "이웃추가순"} ·{" "}
-                      {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 4~9초 랜덤 간격
+                      {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, COMMENT_JITTER_MS)} 랜덤 간격
                     </div>
                     {commentVisitAll && (
                       <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
@@ -1027,6 +1068,7 @@ export default function NeighborsPage() {
                         visitAll: commentVisitAll,
                         commentTemplates,
                         aiComment: commentAi,
+                        intervalSeconds: commentInterval,
                         headed: commentHeaded,
                       });
                       refreshStatus();
@@ -1069,14 +1111,16 @@ export default function NeighborsPage() {
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <NumberField label="방문 수" value={searchCommentVisitCount} min={1} onChange={setSearchCommentVisitCount} suffix="명" />
-                  <CheckboxField
-                    checked={searchCommentHeaded}
-                    onChange={setSearchCommentHeaded}
-                    accent="accent-blue-600"
-                    title="브라우저 화면 표시"
-                    description="검색 댓글 진행 과정을 직접 확인합니다."
-                  />
+                  <NumberField label="글 사이 간격" value={searchCommentInterval} min={0} onChange={setSearchCommentInterval} suffix="초" />
                 </div>
+
+                <CheckboxField
+                  checked={searchCommentHeaded}
+                  onChange={setSearchCommentHeaded}
+                  accent="accent-blue-600"
+                  title="브라우저 화면 표시"
+                  description="검색 댓글 진행 과정을 직접 확인합니다."
+                />
 
                 <CheckboxField
                   checked={searchCommentAi}
@@ -1090,7 +1134,8 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">검색 댓글 활동 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 댓글 {searchCommentVisitCount}개 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이 4~9초 랜덤 간격
+                      키워드 `{selectedKeyword}` · 댓글 {searchCommentVisitCount}개 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이{" "}
+                      {intervalRangeLabel(searchCommentInterval, COMMENT_JITTER_MS)} 랜덤 간격
                     </div>
                     {!searchCommentAi && (
                       <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
@@ -1106,6 +1151,7 @@ export default function NeighborsPage() {
                         visitCount: searchCommentVisitCount,
                         commentTemplates,
                         aiComment: searchCommentAi,
+                        intervalSeconds: searchCommentInterval,
                         headed: searchCommentHeaded,
                       });
                       refreshStatus();

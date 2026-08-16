@@ -4,6 +4,7 @@ import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
+import { DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
 import fs from "node:fs";
 
 // 검색 하트 자동화.
@@ -20,6 +21,8 @@ import fs from "node:fs";
 export interface SearchLikeInput {
   keyword: string;
   targetCount: number;
+  /** 글 사이 간격(초). 여기에 0~3초 랜덤 지터가 더 붙는다. 미지정 시 기본 2초. */
+  intervalSeconds?: number;
   headed?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: SearchLikeEvent) => void;
@@ -47,6 +50,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
   if (!keyword) throw new Error("검색 키워드가 비어 있습니다.");
 
   const summary: SearchLikeSummary = { visited: 0, liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 };
+  const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch({
     headless: !input.headed,
     args: ["--disable-blink-features=AutomationControlled"],
@@ -75,6 +79,10 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
     });
     await feeder.prefetch(input.targetCount * 2);
     input.onEvent?.({ type: "step", message: `검색 결과 글 ${feeder.size()}개 수집 (부족하면 추가 수집)` });
+    input.onEvent?.({
+      type: "step",
+      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, LIKE_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+    });
 
     // 하트(liked) 수가 목표에 도달할 때까지 반복. 비정상 상황 대비 확인 수 안전 상한.
     const maxVisits = Math.max(input.targetCount * 5, input.targetCount + 30);
@@ -132,8 +140,13 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
       } else {
         consecutiveFailures = 0;
       }
-      // 사람은 글 하나 보는 데 수 초 걸린다 — 고정 간격은 기계적 패턴이라 2~5초 랜덤.
-      await page.waitForTimeout(2000 + Math.floor(Math.random() * 3000));
+      // 사람은 글 하나 보는 데 수 초 걸린다 — 간격은 UI 설정값 + 랜덤 지터.
+      await waitInterval({
+        seconds: intervalSeconds,
+        jitterMs: LIKE_JITTER_MS,
+        signal: input.signal,
+        abortMessage: ABORT_MESSAGE,
+      });
     }
 
     input.onEvent?.({ type: "summary", summary });

@@ -5,6 +5,12 @@ import { NAVER_SESSION_PATH } from "./naver-session";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
 import { recordCommentAttempt } from "./neighbor-comment-attempt-history";
 import { isSafeCommentText, safeCommentTemplates } from "./neighbor-template-quality";
+import {
+  COMMENT_JITTER_MS,
+  DEFAULT_COMMENT_INTERVAL_SECONDS,
+  intervalRangeLabel,
+  waitInterval,
+} from "./automation-interval";
 import fs from "node:fs";
 
 
@@ -15,6 +21,8 @@ export interface NeighborCommentInput {
   visitCount: number;
   visitAll: boolean;
   commentTemplates: string[];
+  /** 이웃 사이 간격(초). 여기에 0~5초 랜덤 지터가 더 붙는다. 미지정 시 기본 4초. */
+  intervalSeconds?: number;
   // true면 글 내용을 읽고 AI가 맞춤 댓글 생성 (실패 시 템플릿 fallback).
   aiComment?: boolean;
   headed?: boolean;
@@ -42,6 +50,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
   if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
 
   const summary: NeighborCommentSummary = { visited: 0, commented: 0, noNewPost: 0, skipped: 0, failed: 0 };
+  const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch({
     headless: !input.headed,
     args: ["--disable-blink-features=AutomationControlled"],
@@ -66,12 +75,18 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     const limit = input.visitAll ? buddies.length : Math.min(input.visitCount, buddies.length);
     // 전체 방문은 설정된 '방문 수'를 무시한다(2026-07-31: 방문 수 20인데 500명 방문).
     // 개수 상한은 사용자 결정이라 두지 않되, 실제 규모를 로그로 분명히 알린다.
+    // 이웃 1명당 소요 = 글 진입·댓글 작성 약 12초 + 설정 간격 + 지터 평균.
+    const secondsPerBuddy = 12 + intervalSeconds + COMMENT_JITTER_MS / 2000;
     if (input.visitAll) {
       input.onEvent?.({
         type: "step",
-        message: `전체 방문 모드 — 설정된 방문 수(${input.visitCount}명)를 무시하고 수집된 이웃 ${limit}명 전체를 방문합니다. 예상 소요 약 ${Math.round((limit * 19) / 60)}분.`,
+        message: `전체 방문 모드 — 설정된 방문 수(${input.visitCount}명)를 무시하고 수집된 이웃 ${limit}명 전체를 방문합니다. 예상 소요 약 ${Math.round((limit * secondsPerBuddy) / 60)}분.`,
       });
     }
+    input.onEvent?.({
+      type: "step",
+      message: `이웃 사이 간격 ${intervalRangeLabel(intervalSeconds, COMMENT_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+    });
     let consecutiveFailures = 0;
     for (let i = 0; i < limit; i++) {
       throwIfAborted(input.signal);
@@ -115,8 +130,15 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
         break;
       }
-      // 댓글은 스팸 판정 위험이 커서 이웃 사이 간격을 랜덤(4~9초)으로 둔다.
-      if (i < limit - 1) await page.waitForTimeout(4000 + Math.floor(Math.random() * 5000));
+      // 댓글은 스팸 판정 위험이 커서 이웃 사이 간격을 UI 설정값 + 랜덤 지터로 둔다.
+      if (i < limit - 1) {
+        await waitInterval({
+          seconds: intervalSeconds,
+          jitterMs: COMMENT_JITTER_MS,
+          signal: input.signal,
+          abortMessage: "댓글 자동화 작업이 취소되었습니다.",
+        });
+      }
     }
 
     input.onEvent?.({ type: "summary", summary });

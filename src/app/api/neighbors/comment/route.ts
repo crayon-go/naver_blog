@@ -1,4 +1,5 @@
 import { runNeighborComments, type NeighborCommentInput } from "@/lib/naver-neighbor-comment";
+import { DEFAULT_COMMENT_INTERVAL_SECONDS, parseIntervalSeconds } from "@/lib/automation-interval";
 import { emitProgress, neighborRouteHandlers } from "../_lib/route-factory";
 
 export const runtime = "nodejs";
@@ -16,6 +17,8 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
       return { error: "댓글 문구가 없습니다. 문구를 추가하거나 AI 댓글을 켜주세요." };
     }
     const sortType = body.sortType === "added" ? "added" as const : "updated" as const;
+    // 간격은 UI 설정값을 그대로 쓴다(하한 없음). 0으로 두면 랜덤 지터만 남는다.
+    const intervalSeconds = parseIntervalSeconds(body.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS);
     return {
       input: {
         sortType,
@@ -23,13 +26,14 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
         visitAll: Boolean(body.visitAll),
         commentTemplates,
         aiComment,
+        intervalSeconds,
         headed: Boolean(body.headed),
       },
-      detail: { sortType, visitAll: Boolean(body.visitAll), aiComment },
+      detail: { sortType, visitAll: Boolean(body.visitAll), aiComment, intervalSeconds },
     };
   },
   (input, job, signal) => {
-    emitProgress(job, "start", { sortType: input.sortType });
+    emitProgress(job, "start", { sortType: input.sortType, intervalSeconds: input.intervalSeconds });
     return runNeighborComments({ ...input, signal, onEvent: (event) => emitProgress(job, event.type, event) });
   }
 );
