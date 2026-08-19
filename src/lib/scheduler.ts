@@ -2,7 +2,7 @@
 //
 // 설계:
 //   - 매일 capacity N = daily_publish_count (고정)
-//   - 골든타임 창(출근 07:00~09:30 / 점심 11:00~13:00 / 저녁 18:00~21:00)에 우선 배치,
+//   - 골든타임 창(출근 07:00~09:30 / 점심 11:00~13:00 / 저녁 18:00~22:00)에 우선 배치,
 //     각 창 안에서 랜덤 시각 1개 (10분 그리드). capacity가 창 수를 넘으면 N등분 폴백.
 //     — 2026-07 감사: 기계적 N등분은 성과와 무관한 낮 시간대에도 균등 배치했다.
 //   - 주 1일 휴무: 주차 해시로 정해지는 요일은 발행을 건너뛴다(매일 정속 발행의
@@ -55,9 +55,9 @@ export interface SchedulePreviewResult {
   startedFrom: string;
 }
 
-// 발행 가능 시간 — 7:00 ~ 21:00 (21:00 미포함)
+// 발행 가능 시간 — 7:00 ~ 22:00 (22:00 미포함)
 const DAY_START_MIN = 7 * 60; // 420
-const DAY_END_MIN = 21 * 60; // 1260
+const DAY_END_MIN = 22 * 60; // 1320
 const MINUTE_GRID = 10; // 네이버 예약 10분 단위
 const MAX_LOOKAHEAD_DAYS = 30;
 
@@ -66,7 +66,7 @@ const MAX_LOOKAHEAD_DAYS = 30;
 const GOLDEN_WINDOWS: { startMin: number; endMin: number }[] = [
   { startMin: 7 * 60, endMin: 9 * 60 + 30 },   // 07:00~09:30 출근
   { startMin: 11 * 60, endMin: 13 * 60 },      // 11:00~13:00 점심
-  { startMin: 18 * 60, endMin: 21 * 60 },      // 18:00~21:00 저녁
+  { startMin: 18 * 60, endMin: 22 * 60 },      // 18:00~22:00 저녁
 ];
 
 // 주 1일 휴무 — ISO 주차 기반 해시로 월~일 중 하루를 결정적으로 고른다.
@@ -270,7 +270,7 @@ function collectAvailableSlots(
     const remaining = Math.max(0, cap - existing);
     if (remaining === 0) continue;
 
-    // capacity N에 맞춰 7:00~21:00을 N등분한 구간 내에서 시각을 뽑는다.
+    // capacity N에 맞춰 7:00~22:00을 N등분한 구간 내에서 시각을 뽑는다.
     // 이미 existing개가 잡혀 있으면 앞 existing개 구간은 건너뛰고 그 뒤부터(=마지막 업로드 이후) 채운다.
     const slots = pickSlotsForDay(day, now, cap, existing, remaining);
     for (const s of slots) {
@@ -305,7 +305,7 @@ function pickSlotsForDay(
   } else if (capacity <= GOLDEN_WINDOWS.length) {
     intervals = GOLDEN_WINDOWS.slice(0, capacity);
   } else {
-    const total = DAY_END_MIN - DAY_START_MIN; // 840
+    const total = DAY_END_MIN - DAY_START_MIN; // 900
     const span = total / capacity; // 분 단위, 소수점 가능
     intervals = [];
     for (let i = 0; i < capacity; i++) {

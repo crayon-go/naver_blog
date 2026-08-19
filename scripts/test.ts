@@ -872,7 +872,7 @@ function testSchedulerSlots() {
   for (const slot of all) {
     const d = slot.scheduledAt;
     assert.equal(d.getMinutes() % 10, 0);
-    assert.ok(d.getHours() >= 7 && d.getHours() < 21);
+    assert.ok(d.getHours() >= 7 && d.getHours() < 22);
   }
 
   const afternoon = new Date(2026, 0, 1, 13, 0, 0, 0);
