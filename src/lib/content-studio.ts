@@ -470,22 +470,33 @@ export function scoreIntroCandidates(
     const reasons: string[] = [];
     const rejectionReasons: string[] = [];
     const assembled = assembleCanonicalIntro(candidate.hook, candidate.lead);
+    const block = `${candidate.hook}\n${candidate.lead}`;
     const entityPresent = containsEntity(candidate.hook, context);
     const coverage = keywordCoverage(candidate.hook, context.primaryQuery);
+    // SEO에 필요한 건 "도입부에 키워드가 있다"이고, 그건 후크가 아니라 lead가 담아도 똑같다.
+    const blockEntityPresent = entityPresent || containsEntity(block, context);
+    const blockCoverage = Math.max(coverage, keywordCoverage(block, context.primaryQuery));
     const leadLines = candidate.lead.split("\n").filter((line) => line.trim()).length;
-    const signalCount = experienceSignals(context).filter((signal) => containsAny(`${candidate.hook}\n${candidate.lead}`, [signal])).length;
+    const signalCount = experienceSignals(context).filter((signal) => containsAny(block, [signal])).length;
     const similarity = maxSimilarity(
       stripCanonicalGreeting(assembled),
       context.recentSnapshots.map((item) => stripCanonicalGreeting(item.intro))
     );
     const preview = normalizedText(candidate.hook).split(/\s+/).slice(0, 3).join(" ");
     let score = 27;
-    score += addReason(reasons, entityPresent, 16, "hook entity");
-    if (coverage > 0) {
-      const keywordScore = Math.round(coverage * 12);
+    // 배점을 후크에서 도입부 전체로 옮겼다. 종전 배점(hook entity +16, hook keyword coverage*12)은
+    // 키워드를 통째로 박은 템플릿 후크를 자연스러운 후크보다 항상 높게 만들었다 — 탈락 규칙만 완화하면
+    // 선택 단계에서 다시 템플릿이 이기므로 프롬프트("어색하면 lead에 쓰라")와 채점기가 서로 싸운다.
+    // 합계는 종전과 같게 맞췄다(20 + coverage*8 = 28 = 16 + 12). 그래서 lead에만 키워드가 있는 후보가
+    // 종전에 후크에 키워드가 있던 후보와 동점이 되고, 55점 문턱 때문에 새로 떨어지는 후보는 없다(실측 확인).
+    score += addReason(reasons, blockEntityPresent, 20, "intro entity");
+    if (blockCoverage > 0) {
+      const keywordScore = Math.round(blockCoverage * 8);
       score += keywordScore;
-      reasons.push(`hook keyword +${keywordScore}`);
+      reasons.push(`intro keyword +${keywordScore}`);
     }
+    // 후크에까지 들어가 있으면 가산은 하되, 그것만으로 뒤집히지 않을 크기로 둔다.
+    score += addReason(reasons, entityPresent || coverage >= 0.5, 6, "hook keyword");
     score += addReason(reasons, candidate.archetype === context.assignedIntroArchetype, 10, "assigned archetype");
     score += addReason(reasons, leadLines >= 4 && leadLines <= 7, 10, "lead lines");
     if (signalCount) {
@@ -497,21 +508,22 @@ export function scoreIntroCandidates(
     else { score -= 7; reasons.push("repeated scroll preview -7"); }
     if (similarity >= 0.72) { score -= 25; reasons.push("recent similarity -25"); }
     else if (similarity >= 0.5) { score -= 13; reasons.push("recent similarity -13"); }
-    // 종전엔 엔티티와 키워드를 **둘 다** 요구했다(`!entityPresent || coverage === 0`). 그런데 containsEntity가
-    // 공백 기준 완전일치라 한국어 조사가 이걸 깬다 — entity "폐건전지 버리는법"에 후크 "폐건전지는 그냥 버려도
-    // 된다고 생각했는데"가 탈락했다("폐건전지는" !== "폐건전지"). 자연스럽게 쓸수록 떨어지고, 키워드를 통째로
-    // 박아 만드는 fallback 후크만 통과하는 역설이 생겼다. 실측 후보 496개 중 150개(30%)가 이 규칙 하나로 죽었고,
-    // 인트로가 전멸하면 selectContentStudio가 제목까지 fallback으로 갈아치우기 때문에 깡통 제목의 주범이었다.
-    // → 엔티티든 키워드 절반이든 하나만 있으면 통과로 완화(2026-08-22).
-    //   실측 재적용: 탈락 30% → 21%, 통과 후보가 1개 이하인 위험 초안 20건 → 9건.
-    if (!entityPresent && coverage < 0.5) {
-      rejectionReasons.push("hook must contain the entity or at least half of the keyword tokens");
+    // 키워드 요구를 **후크 한 줄에서 도입부(hook+lead) 전체로** 옮겼다(2026-08-22).
+    // 종전엔 후크에 엔티티와 키워드를 둘 다 요구했다(`!entityPresent || coverage === 0`). containsEntity가
+    // 공백 기준 완전일치라 한국어 조사가 이걸 깼고 — entity "폐건전지 버리는법"에 후크 "폐건전지는 그냥 버려도
+    // 된다고 생각했는데"가 탈락 — 자연스럽게 쓸수록 떨어지고 키워드를 통째로 박은 fallback 후크만 통과하는
+    // 역설이 있었다. 실측 후보 496개 중 150개(30%)가 이 규칙 하나로 죽었고, 인트로가 전멸하면
+    // selectContentStudio가 제목까지 fallback으로 갈아치우기 때문에 깡통 제목의 주범이었다.
+    // SEO가 요구하는 건 "도입부에 키워드가 있다"까지이고 그건 lead가 담아도 동일하다. 반면 후크는
+    // 홈피드 미리보기의 유일한 문장이라 클릭률을 좌우한다 — 두 역할을 한 문장에 겹치게 강제할 이유가 없다.
+    if (!blockEntityPresent && blockCoverage < 0.5) {
+      rejectionReasons.push("intro must contain the entity or at least half of the keyword tokens");
     }
     if (leadLines < 4 || leadLines > 7) rejectionReasons.push("lead must have 4~7 nonempty lines");
-    if (introForbidden().test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("intro contains greeting, H2, fence, or image syntax");
-    if (OVERCLAIM.test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("overclaim");
-    if (CLICKBAIT.test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("clickbait");
-    const avoided = context.experienceProfile?.avoidPhrases?.filter((phrase) => phrase && `${candidate.hook}\n${candidate.lead}`.includes(phrase)) ?? [];
+    if (introForbidden().test(block)) rejectionReasons.push("intro contains greeting, H2, fence, or image syntax");
+    if (OVERCLAIM.test(block)) rejectionReasons.push("overclaim");
+    if (CLICKBAIT.test(block)) rejectionReasons.push("clickbait");
+    const avoided = context.experienceProfile?.avoidPhrases?.filter((phrase) => phrase && block.includes(phrase)) ?? [];
     if (avoided.length > 0) rejectionReasons.push(`avoided experience phrase: ${avoided.join(", ")}`);
     return {
       id: candidate.id, hook: candidate.hook, lead: candidate.lead, archetype: candidate.archetype,

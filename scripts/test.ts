@@ -3597,8 +3597,9 @@ function testContentStudioScoring() {
   assert.ok(intros.find((item) => item.id === "assigned")!.reasons.some((reason) => reason.includes("experience detail")));
   assert.ok(intros.find((item) => item.id === "recent")!.reasons.some((reason) => reason.includes("recent similarity")));
 
-  // 조사가 붙은 자연스러운 후크는 통과해야 한다 — "폐건전지는" !== "폐건전지"라는 공백 완전일치 때문에
-  // 종전엔 탈락했고, 인트로가 전멸하면 제목까지 fallback(고정 깡통 제목)으로 갈아치워졌다.
+  // 키워드 요구는 후크 한 줄이 아니라 도입부(hook+lead) 전체에 걸린다. 홈피드가 보여주는 유일한
+  // 문장인 후크를 키워드 창고로 쓰지 않아도 되게 하려는 것 — 종전엔 조사만 붙어도("폐건전지는" !==
+  // "폐건전지") 탈락했고, 인트로가 전멸하면 제목까지 fallback(고정 깡통 제목)으로 갈아치워졌다.
   const particleContext = contentStudioContext({
     primaryQuery: "폐건전지 버리는법",
     entity: "폐건전지 버리는법",
@@ -3606,15 +3607,28 @@ function testContentStudioScoring() {
     experienceDetailAxes: ["분리수거함 위치", "봉투 종류"],
   });
   const particleLead = "저는 처음엔 그냥 종량제 봉투에 넣었어요.\n직접 주민센터 수거함을 찾아가 봤습니다.\n봉투 종류를 잘못 골라 되돌아온 적도 있어요.\n헷갈렸던 기준을 정리해 남겨봅니다.";
+  const keywordLead = `폐건전지 버리는법을 그때 처음 찾아봤어요.\n${particleLead}`;
   const particleIntros = scoreIntroCandidates([
-    { id: "particle", hook: "폐건전지는 그냥 버려도 된다고 생각했는데, 실제로는 달랐어요.", lead: particleLead, archetype: "구체적장면" },
-    { id: "keywordless", hook: "재활용 표시를 한참 들여다보다가 결국 손을 놨어요.", lead: particleLead, archetype: "구체적장면" },
+    { id: "particle", hook: "폐건전지는 그냥 버려도 된다고 생각했는데, 실제로는 달랐어요.", lead: keywordLead, archetype: "구체적장면" },
+    { id: "leadonly", hook: "재활용 표시를 한참 들여다보다가 결국 손을 놨어요.", lead: keywordLead, archetype: "구체적장면" },
+    { id: "hookonly", hook: "저는 폐건전지를 아무 데나 버려도 되는 줄 알았어요.", lead: particleLead, archetype: "구체적장면" },
+    { id: "keywordless", hook: "재활용 표시가 너무 작아서 한참 들여다봤어요.", lead: particleLead, archetype: "구체적장면" },
   ], particleContext);
+  // 조사가 붙은 자연스러운 후크가 통과하고, 후크 가산점도 받는다.
   const particle = particleIntros.find((item) => item.id === "particle")!;
   assert.equal(particle.rejected, false);
-  assert.ok(!particle.reasons.some((reason) => reason.includes("hook must contain")));
-  // 키워드를 아예 안 쓴 후크는 그대로 탈락이다(규칙을 없앤 게 아니라 완화했을 뿐).
-  assert.equal(particleIntros.find((item) => item.id === "keywordless")!.rejected, true);
+  assert.ok(particle.reasons.some((reason) => reason.startsWith("hook keyword")));
+  // 후크가 키워드를 안 써도 lead가 담고 있으면 통과한다. 단 후크 가산점 6점은 못 받는다.
+  const leadOnly = particleIntros.find((item) => item.id === "leadonly")!;
+  assert.equal(leadOnly.rejected, false);
+  assert.ok(!leadOnly.reasons.some((reason) => reason.startsWith("hook keyword")));
+  assert.equal(particle.score - leadOnly.score, 6);
+  // 반대로 lead가 키워드를 안 써도 후크가 담고 있으면 통과한다.
+  assert.equal(particleIntros.find((item) => item.id === "hookonly")!.rejected, false);
+  // 도입부 어디에도 키워드가 없으면 그대로 탈락이다(규칙을 없앤 게 아니라 후크→도입부로 옮겼을 뿐).
+  const keywordless = particleIntros.find((item) => item.id === "keywordless")!;
+  assert.equal(keywordless.rejected, true);
+  assert.ok(keywordless.rejectionReasons.some((reason) => reason.startsWith("intro must contain")));
 }
 
 function testContentStudioSelection() {
@@ -3754,8 +3768,10 @@ function testContentStudioGenerationPrompt() {
   assert.doesNotMatch(prompt, /최근 제목 13/);
   assert.match(prompt, /8~12개/);
   assert.match(prompt, /6~8개/);
-  // 후크에서 키워드를 요구하는 규칙은 프롬프트에도 알려줘야 한다 — 채점기만 알고 있으면 모델이 맞출 수 없다.
-  assert.match(prompt, /hook에는 대상 키워드.*절반 이상/);
+  // 키워드 규칙은 프롬프트에도 알려줘야 한다 — 채점기만 알고 있으면 모델이 맞출 수 없다.
+  // 그리고 hook이 아니라 hook '또는' lead라는 점까지 말해야 후크를 키워드 창고로 쓰지 않는다.
+  assert.match(prompt, /절반 이상이 hook 또는 lead 어딘가에/);
+  assert.match(prompt, /홈피드 미리보기/);
   assert.match(prompt, /<candidates version="1">/);
   assert.match(prompt, /<hook>한 줄 hook<\/hook><lead>첫 문장\./);
   assert.match(prompt, /lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다/);
