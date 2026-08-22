@@ -85,7 +85,10 @@ export async function POST(req: Request) {
   const perCategory = count ?? (category ? 5 : 3);
   // 성과 기반 차등 배분 — 균등 배분은 저성과 카테고리에 발행 자원을 계속 쏟는 구조였다.
   // 가중치는 CATEGORY_SUGGEST_WEIGHTS(최근 45일 평균 조회수 실측 기반).
-  const allocation = allocateCategoryCounts(requestedCategories, perCategory);
+  // 최근 14일 실제 생성량을 함께 넘겨 "목표 점유율 대비 부족분" 기준으로 배분한다 — 회차별 반올림
+  // 오차가 다음 회차에서 상계되므로 실제 비중이 가중치에 수렴한다(2026-08-22, 종전엔 0.5가 0.67로 샜다).
+  const balanceCounts = recentTopicCountsByCategory(14);
+  const allocation = allocateCategoryCounts(requestedCategories, perCategory, balanceCounts);
   // 주간 상한이 걸린 카테고리(예: 꿈 심리 주 1건)는 최근 7일 신규 토픽 수를 빼서 남은 몫만 추천한다.
   const weeklyCounts = recentTopicCountsByCategory(7);
   const cappedOut: string[] = [];

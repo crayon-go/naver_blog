@@ -74,6 +74,7 @@ import {
   draftSystemPrompt,
   SUGGEST_CATEGORIES,
   allocateCategoryCounts,
+  categorySuggestWeight,
   categoryTheme,
   categoryWeeklyCap,
 } from "../src/lib/anthropic";
@@ -1874,20 +1875,59 @@ function testTopicPortfolioSelection() {
   assert.equal(selectTopicPortfolio(mixed, { A: 1 }).length, 1);
 }
 
-// 성과 기반 차등 배분 — 저성과 카테고리는 몫이 줄고, 상한 카테고리는 주 1건으로 묶인다.
+// 성과 기반 차등 배분 — 저성과 카테고리는 몫이 줄고, 상한 카테고리는 주 1~2건으로 묶인다.
 function testCategoryAllocation() {
-  const alloc = allocateCategoryCounts([...SUGGEST_CATEGORIES], 3);
+  const cats = [...SUGGEST_CATEGORIES];
+  const weightSum = cats.reduce((sum, c) => sum + categorySuggestWeight(c), 0);
+  const alloc = allocateCategoryCounts(cats, 3);
+  // 총량은 가중치 합에 비례한다 — 가중치 1.0 카테고리가 perCategory개를 받는 기준을 유지.
+  const total = cats.reduce((sum, c) => sum + alloc[c], 0);
+  assert.equal(total, Math.round(3 * weightSum));
   assert.equal(alloc["생활건강::몸 건강정보"], 3);
   assert.equal(alloc["생활건강::부모님 건강"], 3);
-  // 마음건강 심리(0.5)·꿈 심리(0.35)는 실측 조회수가 낮아 몫을 깎는다.
+  // 마음건강 심리(0.3)·꿈 심리(0.35)는 실측 조회수가 낮아 몫을 깎는다.
+  // 0.30 대 0.35는 한 회차의 정수 몫으로는 갈라지지 않는다 — 순서는 아래 누적 수렴 검증이 본다.
   assert.ok(alloc["생활건강::마음건강 심리"] < 3);
-  assert.ok(alloc["생활건강::꿈 심리"] < alloc["생활건강::마음건강 심리"]);
-  // 가중치가 있어도 최소 1개는 보장한다(카테고리가 완전히 굶지 않게).
-  for (const cat of SUGGEST_CATEGORIES) assert.ok(alloc[cat] >= 1, `${cat} 몫이 0`);
+  assert.ok(alloc["생활건강::마음건강 심리"] <= alloc["생활건강::꿈 심리"]);
   // perCategory=0이면 전부 0.
   assert.deepEqual(allocateCategoryCounts(["생활건강::꿈 심리"], 0), { "생활건강::꿈 심리": 0 });
 
+  // 회귀 방어 ① 반올림 누수 — 종전 Math.round(base*weight)는 base=3에서 0.5를 2로 부풀렸다.
+  // 회차를 누적하면 실제 비중이 가중치 비율에 수렴해야 한다.
+  const recent: Record<string, number> = Object.fromEntries(cats.map((c) => [c, 0]));
+  for (let round = 0; round < 12; round++) {
+    const step = allocateCategoryCounts(cats, 3, recent);
+    for (const c of cats) recent[c] += step[c];
+  }
+  const totalMade = cats.reduce((sum, c) => sum + recent[c], 0);
+  for (const c of cats) {
+    const actualShare = recent[c] / totalMade;
+    const targetShare = categorySuggestWeight(c) / weightSum;
+    assert.ok(
+      Math.abs(actualShare - targetShare) < 0.02,
+      `${c} 실제 비중 ${actualShare.toFixed(3)} vs 목표 ${targetShare.toFixed(3)}`
+    );
+  }
+
+  // 회귀 방어 ② 최소 1 하한 — 종전엔 perCategory=1 회차에서 전 카테고리가 1개씩 받아
+  // 가중치가 완전히 무효화됐다. 이제 저가중치 카테고리는 그 회차를 건너뛴다.
+  const thin = allocateCategoryCounts(cats, 1, recent);
+  assert.ok(
+    thin["생활건강::마음건강 심리"] < thin["생활건강::몸 건강정보"],
+    "perCategory=1 회차에서도 가중치가 살아 있어야 한다"
+  );
+
+  // 회귀 방어 ③ 과대 표현 상계 — 이미 목표 점유율을 넘긴 카테고리는 다음 회차 몫이 0이 된다.
+  const skewed: Record<string, number> = Object.fromEntries(cats.map((c) => [c, 0]));
+  skewed["생활건강::마음건강 심리"] = 20;
+  assert.equal(allocateCategoryCounts(cats, 3, skewed)["생활건강::마음건강 심리"], 0);
+
+  // 단일 카테고리 수동 요청은 과거 실적에 눌리지 않는다(사용자가 명시적으로 그 몫을 원한 것).
+  const single = allocateCategoryCounts(["생활건강::마음건강 심리"], 3, skewed);
+  assert.ok(single["생활건강::마음건강 심리"] > 0);
+
   assert.equal(categoryWeeklyCap("생활건강::꿈 심리"), 1);
+  assert.equal(categoryWeeklyCap("생활건강::마음건강 심리"), 2);
   assert.equal(categoryWeeklyCap("생활건강::몸 건강정보"), null);
 }
 
@@ -3216,7 +3256,9 @@ async function testTopicSuggestionShadowContract() {
   assert.match(source, /entityStoreErrors: shadowEntityErrors/);
   assert.match(source, /picked = baselinePicked/);
   // 성과 기반 차등 배분: 카테고리별 몫(allocation)을 만들고, 생성량은 그 중 최대치 기준.
-  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory\)/);
+  // balanceCounts(최근 14일 실적)를 함께 넘겨야 회차별 반올림 오차가 다음 회차에서 상계된다.
+  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts\)/);
+  assert.match(source, /balanceCounts = recentTopicCountsByCategory\(14\)/);
   assert.match(source, /calculateGenerationTarget\(maxAllocation\)/);
   assert.match(source, /selectTopicPortfolio\(preliminary, allocation\)/);
   assert.match(source, /categoryWeeklyCap\(cat\)/);
