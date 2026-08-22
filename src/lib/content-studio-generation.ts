@@ -60,7 +60,8 @@ title 16개: ${TITLE_ARCHETYPES.join(", ")}
 intro 13개: ${INTRO_ARCHETYPES.join(", ")}
 
 [생성 계약]
-- title 후보는 8~12개, intro 후보는 3~5개를 만드세요.
+- title 후보는 8~12개, intro 후보는 6~8개를 만드세요.
+- hook에는 대상 키워드(primary query)의 낱말이 절반 이상 그대로 들어가야 합니다. 조사는 붙여도 됩니다.
 - 배정 archetype 후보를 반드시 포함하되 후보마다 표현과 공식을 분산하세요.
 - intro의 hook은 한 줄입니다.
 - lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다. 문장마다 실제 줄바꿈(\n)을 넣어 4~6줄이 되게 하고, 한 문단으로 이어 붙이지 마세요.
@@ -78,7 +79,7 @@ intro 13개: ${INTRO_ARCHETYPES.join(", ")}
 둘째 문장.
 셋째 문장.
 넷째 문장.</lead></intro>
-... intro 총 3~5개(lead는 문장마다 줄바꿈)
+... intro 총 6~8개(lead는 문장마다 줄바꿈)
 </candidates>`;
 }
 

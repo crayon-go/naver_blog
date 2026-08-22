@@ -80,6 +80,10 @@ export interface ContentStudioSelection {
   fallbackReason: string | null;
   titles: StudioTitleCandidate[];
   intros: StudioIntroCandidate[];
+  // fallback으로 넘어간 경우에만 채워지는 LLM 후보의 채점 결과. titles/intros는 fallback 후보로 덮어써지기
+  // 때문에, 이게 없으면 "왜 fallback이 났나"를 재현 없이는 알 수 없다(2026-08-22 진단 공백을 메움).
+  preFallbackTitles?: StudioTitleCandidate[];
+  preFallbackIntros?: StudioIntroCandidate[];
   selectedTitleId: string;
   selectedTitle: string;
   selectedTitleArchetype: string;
@@ -198,8 +202,17 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
     if (!attrs.id || !attrs.archetype) throw new Error(`${tag}에는 id와 archetype이 필요합니다.`);
     if (ids.has(attrs.id)) throw new Error(`중복 candidate id: ${attrs.id}`);
     ids.add(attrs.id);
+    // 모델이 열거에 없는 archetype 이름을 발명하는 일이 있다(실측: 주의환고형·원인분석형·기대와현실형).
+    // 종전엔 throw해서 **배치 전체**를 버렸고 그게 fallback 29건 중 4건이었다 — 후보 하나의 라벨 오류로
+    // 나머지 멀쩡한 후보까지 잃을 이유가 없으므로 해당 후보만 건너뛴다(2026-08-22).
+    const knownArchetype = tag === "title"
+      ? TITLE_ARCHETYPES.includes(attrs.archetype as typeof TITLE_ARCHETYPES[number])
+      : INTRO_ARCHETYPES.includes(attrs.archetype as typeof INTRO_ARCHETYPES[number]);
+    if (!knownArchetype) {
+      cursor += whole.length;
+      continue;
+    }
     if (tag === "title") {
-      if (!TITLE_ARCHETYPES.includes(attrs.archetype as typeof TITLE_ARCHETYPES[number])) throw new Error(`지원하지 않는 title archetype: ${attrs.archetype}`);
       const text = decodeXml(body.trim());
       assertCandidateText(text, "title");
       const key = normalizedDuplicateKey(text);
@@ -207,7 +220,6 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
       titleTexts.add(key);
       titles.push({ id: attrs.id, text, archetype: attrs.archetype });
     } else {
-      if (!INTRO_ARCHETYPES.includes(attrs.archetype as typeof INTRO_ARCHETYPES[number])) throw new Error(`지원하지 않는 intro archetype: ${attrs.archetype}`);
       const { hook, lead } = parseIntroBody(body);
       const key = normalizedDuplicateKey(`${hook}\n${lead}`);
       if (introTexts.has(key)) throw new Error("정규화 후 중복된 intro입니다.");
@@ -216,8 +228,11 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
     }
     cursor += whole.length;
   }
-  if (titles.length < 8 || titles.length > 12) throw new Error("title candidate는 8~12개여야 합니다.");
-  if (intros.length < 3 || intros.length > 5) throw new Error("intro candidate는 3~5개여야 합니다.");
+  // 프롬프트는 title 8~12개·intro 6~8개를 요구하지만 하한은 넉넉하게 받는다. 모델이 한두 개 덜 내놓았을 때
+  // 배치를 버리고 fallback(고정 깡통 제목)으로 가는 것보다 있는 후보로 고르는 편이 항상 낫다 — 실측상 제목은
+  // 후보 11개 중 9개, 인트로는 4.6개 중 3.15개가 통과하므로 몇 개만 있어도 선택이 가능하다(2026-08-22).
+  if (titles.length < 4 || titles.length > 12) throw new Error("title candidate는 4~12개여야 합니다.");
+  if (intros.length < 2 || intros.length > 8) throw new Error("intro candidate는 2~8개여야 합니다.");
   return { titles, intros };
 }
 
@@ -482,7 +497,16 @@ export function scoreIntroCandidates(
     else { score -= 7; reasons.push("repeated scroll preview -7"); }
     if (similarity >= 0.72) { score -= 25; reasons.push("recent similarity -25"); }
     else if (similarity >= 0.5) { score -= 13; reasons.push("recent similarity -13"); }
-    if (!entityPresent || coverage === 0) rejectionReasons.push("hook must contain the entity or keyword tokens");
+    // 종전엔 엔티티와 키워드를 **둘 다** 요구했다(`!entityPresent || coverage === 0`). 그런데 containsEntity가
+    // 공백 기준 완전일치라 한국어 조사가 이걸 깬다 — entity "폐건전지 버리는법"에 후크 "폐건전지는 그냥 버려도
+    // 된다고 생각했는데"가 탈락했다("폐건전지는" !== "폐건전지"). 자연스럽게 쓸수록 떨어지고, 키워드를 통째로
+    // 박아 만드는 fallback 후크만 통과하는 역설이 생겼다. 실측 후보 496개 중 150개(30%)가 이 규칙 하나로 죽었고,
+    // 인트로가 전멸하면 selectContentStudio가 제목까지 fallback으로 갈아치우기 때문에 깡통 제목의 주범이었다.
+    // → 엔티티든 키워드 절반이든 하나만 있으면 통과로 완화(2026-08-22).
+    //   실측 재적용: 탈락 30% → 21%, 통과 후보가 1개 이하인 위험 초안 20건 → 9건.
+    if (!entityPresent && coverage < 0.5) {
+      rejectionReasons.push("hook must contain the entity or at least half of the keyword tokens");
+    }
     if (leadLines < 4 || leadLines > 7) rejectionReasons.push("lead must have 4~7 nonempty lines");
     if (introForbidden().test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("intro contains greeting, H2, fence, or image syntax");
     if (OVERCLAIM.test(`${candidate.hook}\n${candidate.lead}`)) rejectionReasons.push("overclaim");
@@ -546,16 +570,24 @@ export function buildFallbackStudioCandidates(context: ContentStudioContext): {
     const text = `${base}, ${suffix}`;
     return [...text].slice(0, 30).join("").replace(/[\s,]+$/g, "");
   };
-  const titleTexts = [
-    fitTitle("직접 확인한 선택 기준"),
-    fitTitle("경험에서 달랐던 점"),
-    fitTitle("시작 전에 확인할 기준"),
-    fitTitle("경험에서 놓치기 쉬운 부분"),
-    fitTitle("직접 겪은 과정과 결론"),
-    fitTitle("기대와 실제 차이"),
-    fitTitle("내 상황에 맞춘 판단 과정"),
-    fitTitle("선택 전 궁금했던 점과 답"),
+  const titleSuffixes = [
+    "직접 확인한 선택 기준",
+    "경험에서 달랐던 점",
+    "시작 전에 확인할 기준",
+    "경험에서 놓치기 쉬운 부분",
+    "직접 겪은 과정과 결론",
+    "기대와 실제 차이",
+    "내 상황에 맞춘 판단 과정",
+    "선택 전 궁금했던 점과 답",
   ];
+  // 접미사 8종을 primaryQuery 해시만큼 회전시켜 붙인다. 회전이 없으면 동점 시 tie-break가
+  // `a.id.localeCompare(b.id)`라 항상 fallback-title-1이 뽑혀서, 실측상 "직접 확인한 선택 기준" 17회 ·
+  // "기대와 실제 차이" 10회로 2종에 쏠렸다(7/15 이후 138건 중). 해시라 같은 주제는 항상 같은 결과다.
+  const rotation = [...normalizedDuplicateKey(context.primaryQuery)]
+    .reduce((acc, char) => (acc * 31 + char.codePointAt(0)!) % titleSuffixes.length, 7);
+  const titleTexts = titleSuffixes.map((_, index) =>
+    fitTitle(titleSuffixes[(index + rotation) % titleSuffixes.length])
+  );
   const profile = context.experienceProfile;
   const detailOne = profile?.detailAxes?.[0] ?? "시작 조건";
   const detailTwo = profile?.detailAxes?.[1] ?? "사용 과정";
@@ -594,9 +626,14 @@ export function createContentStudioSelection(
   let titles = scoreTitleCandidates(source.titles, context);
   let intros = scoreIntroCandidates(source.intros, context);
   let selected = selectContentStudio(titles, intros, context);
+  let preFallbackTitles: StudioTitleCandidate[] | undefined;
+  let preFallbackIntros: StudioIntroCandidate[] | undefined;
   if (!selected && !fallback) {
     fallback = true;
     reason = "candidate score threshold not met";
+    // LLM 후보의 채점 결과를 남긴다 — 아래에서 titles/intros가 fallback 후보로 덮어써지기 때문이다.
+    preFallbackTitles = titles;
+    preFallbackIntros = intros;
     source = buildFallbackStudioCandidates(context);
     titles = scoreTitleCandidates(source.titles, context);
     intros = scoreIntroCandidates(source.intros, context);
@@ -613,6 +650,7 @@ export function createContentStudioSelection(
   return {
     schemaVersion: 1, model, fallback, fallbackReason: fallback ? (reason ?? "candidate generation unavailable") : null,
     titles, intros,
+    ...(preFallbackTitles ? { preFallbackTitles, preFallbackIntros } : {}),
     selectedTitleId: selected.title.id, selectedTitle: selected.title.text, selectedTitleArchetype: selected.title.archetype,
     selectedIntroId: selected.intro.id, selectedIntro: selected.intro.assembled, selectedIntroArchetype: selected.intro.archetype,
   };

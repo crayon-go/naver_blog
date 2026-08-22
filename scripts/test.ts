@@ -3503,12 +3503,24 @@ function testContentStudioParser() {
   assert.equal(maximum.titles.length, 12);
   assert.equal(maximum.intros.length, 5);
 
-  assert.throws(() => parseContentStudioXml(contentStudioXml(7, 3)), /8~12/);
-  assert.throws(() => parseContentStudioXml(contentStudioXml(8, 6)), /3~5/);
-  assert.throws(() => parseContentStudioXml(contentStudioXml(8, 2)), /3~5/);
+  // 하한은 넉넉하게 받는다 — 후보가 몇 개 모자란다고 배치를 버리면 고정 깡통 제목(fallback)으로 새기 때문이다.
+  assert.equal(parseContentStudioXml(contentStudioXml(7, 3)).titles.length, 7);
+  assert.equal(parseContentStudioXml(contentStudioXml(8, 8)).intros.length, 8);
+  assert.throws(() => parseContentStudioXml(contentStudioXml(3, 3)), /4~12/);
+  assert.throws(() => parseContentStudioXml(contentStudioXml(8, 9)), /2~8/);
+  assert.throws(() => parseContentStudioXml(contentStudioXml(8, 1)), /2~8/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), 'id="t2"', 'id="t1"')), /중복 candidate id/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "후보 2", "후보 1")), /중복된 title/);
-  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), 'archetype="경험고백형"', 'archetype="없는유형"')), /지원하지 않는 title archetype/);
+  // 모델이 열거에 없는 archetype을 발명하면 그 후보만 건너뛴다(종전엔 배치 전체를 버렸다).
+  const invented = parseContentStudioXml(
+    replaceOnce(contentStudioXml(9, 4), 'archetype="경험고백형"', 'archetype="없는유형"')
+  );
+  assert.equal(invented.titles.length, 8);
+  assert.ok(invented.titles.every((candidate) => candidate.archetype !== "없는유형"));
+  const inventedIntro = parseContentStudioXml(
+    replaceOnce(contentStudioXml(8, 4), 'archetype="구체적장면"', 'archetype="없는유형"')
+  );
+  assert.equal(inventedIntro.intros.length, 3);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "<title ", "<unknown ")), /잘못된 tag|허용되지 않는 tag/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "\n<title", "외부문자\n<title")), /외부 text/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "\n<title", "\n<!-- no -->\n<title")), /주석/);
@@ -3584,6 +3596,25 @@ function testContentStudioScoring() {
   assert.ok(intros.find((item) => item.id === "assigned")!.score > intros.find((item) => item.id === "other")!.score);
   assert.ok(intros.find((item) => item.id === "assigned")!.reasons.some((reason) => reason.includes("experience detail")));
   assert.ok(intros.find((item) => item.id === "recent")!.reasons.some((reason) => reason.includes("recent similarity")));
+
+  // 조사가 붙은 자연스러운 후크는 통과해야 한다 — "폐건전지는" !== "폐건전지"라는 공백 완전일치 때문에
+  // 종전엔 탈락했고, 인트로가 전멸하면 제목까지 fallback(고정 깡통 제목)으로 갈아치워졌다.
+  const particleContext = contentStudioContext({
+    primaryQuery: "폐건전지 버리는법",
+    entity: "폐건전지 버리는법",
+    angle: "직접 버려본 방법과 헷갈렸던 점",
+    experienceDetailAxes: ["분리수거함 위치", "봉투 종류"],
+  });
+  const particleLead = "저는 처음엔 그냥 종량제 봉투에 넣었어요.\n직접 주민센터 수거함을 찾아가 봤습니다.\n봉투 종류를 잘못 골라 되돌아온 적도 있어요.\n헷갈렸던 기준을 정리해 남겨봅니다.";
+  const particleIntros = scoreIntroCandidates([
+    { id: "particle", hook: "폐건전지는 그냥 버려도 된다고 생각했는데, 실제로는 달랐어요.", lead: particleLead, archetype: "구체적장면" },
+    { id: "keywordless", hook: "재활용 표시를 한참 들여다보다가 결국 손을 놨어요.", lead: particleLead, archetype: "구체적장면" },
+  ], particleContext);
+  const particle = particleIntros.find((item) => item.id === "particle")!;
+  assert.equal(particle.rejected, false);
+  assert.ok(!particle.reasons.some((reason) => reason.includes("hook must contain")));
+  // 키워드를 아예 안 쓴 후크는 그대로 탈락이다(규칙을 없앤 게 아니라 완화했을 뿐).
+  assert.equal(particleIntros.find((item) => item.id === "keywordless")!.rejected, true);
 }
 
 function testContentStudioSelection() {
@@ -3607,6 +3638,17 @@ function testContentStudioFallback() {
   assert.equal(first.titles.length, 8);
   assert.equal(first.intros.length, 3);
   assert.ok(first.titles.every((item) => !/\d/.test(item.text)));
+
+  // 접미사는 주제마다 회전한다 — 동점 tie-break가 id 순이라 회전이 없으면 항상 fallback-title-1의
+  // 접미사("직접 확인한 선택 기준")만 뽑혀서 실측상 2종에 쏠렸다.
+  const leadTitle = (query: string) =>
+    buildFallbackStudioCandidates(contentStudioContext({ primaryQuery: query })).titles[0].text;
+  const rotated = new Set(
+    ["루테인 후기", "폐건전지 버리는법", "응급실 가야하는 증상", "무릎 통증 원인", "전기요금 절약"].map(leadTitle)
+  );
+  assert.ok(rotated.size >= 3);
+  // 같은 주제는 항상 같은 결과(해시 기반이라 무작위가 아니다).
+  assert.equal(leadTitle("폐건전지 버리는법"), leadTitle("폐건전지 버리는법"));
 
   const choices = createContentStudioSelection(null, context, "fallback", "invalid XML");
   assert.equal(choices.schemaVersion, 1);
@@ -3711,7 +3753,9 @@ function testContentStudioGenerationPrompt() {
   assert.match(prompt, /introStart=최근 도입 1/);
   assert.doesNotMatch(prompt, /최근 제목 13/);
   assert.match(prompt, /8~12개/);
-  assert.match(prompt, /3~5개/);
+  assert.match(prompt, /6~8개/);
+  // 후크에서 키워드를 요구하는 규칙은 프롬프트에도 알려줘야 한다 — 채점기만 알고 있으면 모델이 맞출 수 없다.
+  assert.match(prompt, /hook에는 대상 키워드.*절반 이상/);
   assert.match(prompt, /<candidates version="1">/);
   assert.match(prompt, /<hook>한 줄 hook<\/hook><lead>첫 문장\./);
   assert.match(prompt, /lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다/);
