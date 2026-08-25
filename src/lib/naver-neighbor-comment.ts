@@ -4,6 +4,13 @@ import { db } from "./db";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
 import { recordCommentAttempt } from "./neighbor-comment-attempt-history";
+import {
+  hasCommentedOnPost,
+  lastNeighborVisitMap,
+  loadBuddyRoster,
+  orderByRotation,
+  saveBuddyRoster,
+} from "./neighbor-comment-rotation";
 import { isSafeCommentText, safeCommentTemplates } from "./neighbor-template-quality";
 import {
   COMMENT_JITTER_MS,
@@ -16,8 +23,21 @@ import fs from "node:fs";
 
 export type BuddySortType = "added" | "updated";
 
+/**
+ * 댓글 대상 선정 방식.
+ * - rotation: 이웃 명부 전체를 모아 "가장 오래 안 간 순"으로 순회 (기본).
+ * - list: 네이버 이웃목록 정렬(sortType) 상단부터. 종전 동작.
+ */
+export type CommentTargetOrder = "rotation" | "list";
+
+/** 순회 모드에서 모을 이웃 명부 상한. 2,346명 수집에 약 2.5분(2026-08-25 실측). */
+const ROSTER_MAX = 5000;
+
 export interface NeighborCommentInput {
   sortType: BuddySortType;
+  /** 미지정이면 rotation(전체 순회). */
+  targetOrder?: CommentTargetOrder;
+  /** 목표 댓글 수. '새 글 없음'으로 넘어간 이웃은 이 숫자를 깎지 않는다. */
   visitCount: number;
   visitAll: boolean;
   commentTemplates: string[];
@@ -44,6 +64,10 @@ export interface NeighborCommentSummary {
   noNewPost: number;
   skipped: number;
   failed: number;
+  /** 순회 큐 크기(= 이번 실행에서 고려한 이웃 수). */
+  candidates?: number;
+  /** 네이버 이웃목록이 표시한 총원. 명부 수집 누락 여부를 사후에 판별하려고 남긴다. */
+  rosterTotal?: number | null;
 }
 
 export async function runNeighborComments(input: NeighborCommentInput): Promise<NeighborCommentSummary> {
@@ -68,19 +92,30 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
 
   try {
     const page = await context.newPage();
+    const targetOrder: CommentTargetOrder = input.targetOrder ?? "rotation";
     input.onEvent?.({ type: "step", message: "모바일 이웃 목록 접속" });
-    const buddies = await collectBuddyBlogIds(page, input.sortType, input.visitAll ? 500 : input.visitCount, input.onEvent, input.signal);
-    input.onEvent?.({ type: "step", message: `이웃 후보 ${buddies.length}명 수집` });
+    const { buddies, rosterTotal } = await collectCandidates(page, input, targetOrder);
+    summary.candidates = buddies.length;
+    summary.rosterTotal = rosterTotal;
 
-    const limit = input.visitAll ? buddies.length : Math.min(input.visitCount, buddies.length);
-    // 전체 방문은 설정된 '방문 수'를 무시한다(2026-07-31: 방문 수 20인데 500명 방문).
-    // 개수 상한은 사용자 결정이라 두지 않되, 실제 규모를 로그로 분명히 알린다.
+    // 목표는 '방문 수'가 아니라 '댓글 수'다(2026-08-25 변경).
+    // 종전에는 새 글이 없어 건너뛴 이웃도 방문 한도를 깎아, 하루 50명 설정이
+    // 실제 댓글 30개로 줄고 나머지는 같은 상단 집단을 다시 확인하는 데 쓰였다.
+    const commentTarget =
+      targetOrder === "list" && input.visitAll ? buddies.length : Math.min(input.visitCount, buddies.length);
+    // 새 글 없는 이웃을 넘어가며 계속 찾되, 무한정 훑지는 않는다(목표의 3배까지).
+    const maxVisits = Math.min(buddies.length, commentTarget * 3);
     // 이웃 1명당 소요 = 글 진입·댓글 작성 약 12초 + 설정 간격 + 지터 평균.
     const secondsPerBuddy = 12 + intervalSeconds + COMMENT_JITTER_MS / 2000;
-    if (input.visitAll) {
+    if (targetOrder === "list" && input.visitAll) {
       input.onEvent?.({
         type: "step",
-        message: `전체 방문 모드 — 설정된 방문 수(${input.visitCount}명)를 무시하고 수집된 이웃 ${limit}명 전체를 방문합니다. 예상 소요 약 ${Math.round((limit * secondsPerBuddy) / 60)}분.`,
+        message: `전체 방문 모드 — 설정된 방문 수(${input.visitCount}명)를 무시하고 수집된 이웃 ${buddies.length}명 전체를 방문합니다. 예상 소요 약 ${Math.round((buddies.length * secondsPerBuddy) / 60)}분.`,
+      });
+    } else {
+      input.onEvent?.({
+        type: "step",
+        message: `목표 댓글 ${commentTarget}개 — 새 글이 없는 이웃은 건너뛰고 다음 이웃으로 넘어갑니다(최대 ${maxVisits}명 확인). 예상 소요 약 ${Math.round((commentTarget * secondsPerBuddy) / 60)}분.`,
       });
     }
     input.onEvent?.({
@@ -88,20 +123,25 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
       message: `이웃 사이 간격 ${intervalRangeLabel(intervalSeconds, COMMENT_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
     });
     let consecutiveFailures = 0;
-    for (let i = 0; i < limit; i++) {
+    let stoppedEarly = false;
+    for (let i = 0; i < buddies.length; i++) {
+      if (summary.commented >= commentTarget || summary.visited >= maxVisits) break;
       throwIfAborted(input.signal);
       const buddy = buddies[i];
       summary.visited++;
       input.onEvent?.({ type: "candidate", index: i + 1, blogId: buddy.blogId, url: buddy.url });
 
+      let posted = false;
       try {
         const result = await withTimeout(
           processBuddyLatestPost(context, buddy.blogId, buddy.url, input.commentTemplates, Boolean(input.aiComment), input.onEvent),
           90_000,
           "댓글 처리 시간 초과"
         );
-        if (result.status === "commented") summary.commented++;
-        else if (result.status === "no-new-post") summary.noNewPost++;
+        if (result.status === "commented") {
+          summary.commented++;
+          posted = true;
+        } else if (result.status === "no-new-post") summary.noNewPost++;
         else if (result.status === "skipped") summary.skipped++;
         else summary.failed++;
         input.onEvent?.({ type: "result", ...result, blogId: buddy.blogId });
@@ -109,6 +149,11 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         else consecutiveFailures = 0;
       } catch (err) {
         summary.failed++;
+        // 시간 초과는 processBuddyLatestPost 내부 기록을 타지 못한다. 여기서 남기지 않으면
+        // 그 이웃은 '미방문'으로 남아 순회 큐 맨 앞에 영구히 머문다.
+        if (err instanceof CommentTimeoutError) {
+          recordCommentAttempt({ source: "neighbor", blogId: buddy.blogId, status: "failed", message: err.message });
+        }
         input.onEvent?.({
           type: "result",
           status: "failed",
@@ -122,30 +167,109 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
             type: "step",
             message: `네이버가 댓글 등록을 거부했습니다(계정 한도·차단 추정) — 더 시도하면 제재 위험이 커져 즉시 중단합니다. 사유: ${err.message}`,
           });
+          stoppedEarly = true;
           break;
         }
         consecutiveFailures++;
       }
       if (consecutiveFailures >= 8) {
         input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
+        stoppedEarly = true;
         break;
       }
       // 댓글은 스팸 판정 위험이 커서 이웃 사이 간격을 UI 설정값 + 랜덤 지터로 둔다.
-      if (i < limit - 1) {
+      // 댓글을 실제로 남기지 않고 지나간 이웃(새 글 없음 등)은 글 읽기만 한 것이므로
+      // 짧게 쉰다. 그러지 않으면 순회 모드에서 헛도는 대기가 실행 시간을 몇 배로 늘린다.
+      if (summary.commented < commentTarget && summary.visited < maxVisits && i < buddies.length - 1) {
         await waitInterval({
-          seconds: intervalSeconds,
-          jitterMs: COMMENT_JITTER_MS,
+          seconds: posted ? intervalSeconds : Math.min(intervalSeconds, 2),
+          jitterMs: posted ? COMMENT_JITTER_MS : 3_000,
           signal: input.signal,
           abortMessage: "댓글 자동화 작업이 취소되었습니다.",
         });
       }
     }
 
+    if (!stoppedEarly && summary.commented < commentTarget) {
+      input.onEvent?.({
+        type: "step",
+        message:
+          summary.visited >= maxVisits
+            ? `확인 상한(${maxVisits}명)에 도달해 종료합니다 — 목표 ${commentTarget}개 중 ${summary.commented}개. 새 글 없는 이웃이 많다는 뜻입니다.`
+            : `순회 큐를 모두 확인했습니다 — 목표 ${commentTarget}개 중 ${summary.commented}개.`,
+      });
+    }
     input.onEvent?.({ type: "summary", summary });
     return summary;
   } finally {
     await browser.close().catch(() => {});
   }
+}
+
+interface CandidateSet {
+  buddies: { blogId: string; url: string }[];
+  rosterTotal: number | null;
+}
+
+// 이번 실행에서 훑을 이웃 큐를 만든다.
+//
+// rotation: 명부 전체를 모아 "가장 오래 안 간 순"으로 세운다. 이웃목록 정렬은
+//   이웃추가순(sortType=2)으로 고정한다 — 업데이트순은 스크롤 도중 다른 이웃이
+//   글을 올리면 순서가 바뀌어 수집 누락이 생긴다. 어차피 우리가 다시 정렬한다.
+// list: 종전 동작(목록 상단부터). 다만 새 글 없는 이웃을 넘어갈 여유가 필요해
+//   목표의 3배를 모아둔다.
+async function collectCandidates(
+  page: Page,
+  input: NeighborCommentInput,
+  targetOrder: CommentTargetOrder
+): Promise<CandidateSet> {
+  if (targetOrder !== "rotation") {
+    const poolSize = input.visitAll ? 500 : Math.min(500, Math.max(input.visitCount * 3, 1));
+    const buddies = await collectBuddyBlogIds(page, input.sortType, poolSize, input.onEvent, input.signal);
+    input.onEvent?.({ type: "step", message: `이웃 후보 ${buddies.length}명 수집(목록 ${input.sortType === "updated" ? "업데이트순" : "이웃추가순"})` });
+    return { buddies, rosterTotal: null };
+  }
+
+  const collected = await collectBuddyBlogIds(page, "added", ROSTER_MAX, input.onEvent, input.signal);
+  const rosterTotal = await readBuddyTotal(page);
+  const cache = loadBuddyRoster();
+  const expected = rosterTotal ?? cache?.blogIds.length ?? collected.length;
+  const complete = collected.length >= Math.floor(expected * 0.9);
+
+  let rosterIds = collected.map((b) => b.blogId);
+  if (complete) {
+    saveBuddyRoster(rosterIds, rosterTotal);
+  } else if (cache) {
+    // 스크롤이 중간에 끊긴 경우. 이번 수집만 믿으면 뒷부분 이웃이 통째로 순회에서
+    // 빠지므로 지난 명부와 합친다. 캐시는 갱신하지 않는다(불완전 수집을 굳히지 않기 위해).
+    const seen = new Set(rosterIds);
+    rosterIds = [...rosterIds, ...cache.blogIds.filter((id) => !seen.has(id))];
+    input.onEvent?.({
+      type: "step",
+      message: `명부 수집이 불완전합니다(${collected.length}/${expected}명) — 지난 명부와 합쳐 ${rosterIds.length}명으로 순회합니다.`,
+    });
+  }
+
+  const lastVisit = lastNeighborVisitMap();
+  const ordered = orderByRotation(rosterIds, lastVisit);
+  const neverVisited = ordered.filter((id) => !lastVisit.has(id)).length;
+  input.onEvent?.({
+    type: "step",
+    message:
+      `전체 순회 — 이웃 명부 ${ordered.length}명` +
+      (rosterTotal ? ` (네이버 표시 ${rosterTotal}명)` : "") +
+      `, 그중 미방문 ${neverVisited}명. 미방문 → 오래 안 간 순으로 돕니다.`,
+  });
+  return { buddies: ordered.map((blogId) => ({ blogId, url: "" })), rosterTotal };
+}
+
+// 이웃목록 화면이 표시하는 총원("2,346명"). 명부 수집이 중간에 끊겼는지 판별하는 기준.
+async function readBuddyTotal(page: Page): Promise<number | null> {
+  const text = await page.evaluate(() => document.body.innerText).catch(() => "");
+  const raw = text.match(/이웃검색\s*([\d,]+)\s*명/)?.[1] ?? text.match(/([\d,]+)\s*명\s*새그룹/)?.[1];
+  if (!raw) return null;
+  const parsed = Number(raw.replace(/,/g, ""));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 // 내 이웃 blogId 전체 수집 — 수락 동기화(신청 이력 대조)용 단독 진입점.
@@ -165,7 +289,7 @@ export async function collectMyBuddyIds(): Promise<string[]> {
         "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    const buddies = await collectBuddyBlogIds(page, "added", 2000);
+    const buddies = await collectBuddyBlogIds(page, "added", ROSTER_MAX);
     return buddies.map((b) => b.blogId);
   } finally {
     await browser.close().catch(() => {});
@@ -189,7 +313,11 @@ async function collectBuddyBlogIds(
 
   const seen = new Map<string, string>();
   let stable = 0;
-  for (let i = 0; i < 80 && seen.size < max && stable < 8; i++) {
+  // 스크롤 1회당 20명이 붙는다(2026-08-25 실측, scripts/probe-buddy-roster.ts).
+  // 상한을 80회로 고정해 두면 이웃 2,346명 중 1,600명에서 잘려 뒷부분이 통째로
+  // 순회에서 빠진다. 필요한 만큼 늘리되 400회(약 10분)로 폭주를 막는다.
+  const maxScrolls = Math.min(400, Math.max(20, Math.ceil(max / 15) + 10));
+  for (let i = 0; i < maxScrolls && seen.size < max && stable < 8; i++) {
     throwIfAborted(signal);
     const ids = await page.evaluate((myBlogId) => {
       const officialIds = new Set([
@@ -228,7 +356,10 @@ async function collectBuddyBlogIds(
     const added = seen.size - before;
     if (added === 0) stable++;
     else stable = 0;
-    onEvent?.({ type: "step", message: `이웃 목록 스크롤 ${i + 1}: ${added}명 추가, 누적 ${seen.size}명` });
+    // 명부 전체 수집은 스크롤이 100회를 넘는다 — 매 회 로그를 흘리면 진행 로그가 그것만 남는다.
+    if (added === 0 || i % 10 === 0) {
+      onEvent?.({ type: "step", message: `이웃 목록 스크롤 ${i + 1}: ${added}명 추가, 누적 ${seen.size}명` });
+    }
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
     await page.waitForTimeout(1500);
   }
@@ -248,11 +379,24 @@ async function processBuddyLatestPost(
   const page = await context.newPage();
   try {
     onEvent?.({ type: "step", message: `${blogId}: 모바일 블로그 접속 및 최신글 탐색` });
-    const post = await openLatestPost(page, blogId, buddyUrl);
-    if (!post) {
+    const latest = await findLatestPost(page, blogId, buddyUrl);
+    if (!latest) {
+      // 기록하지 않으면 이 이웃은 영원히 '미방문'으로 남아 순회 큐 맨 앞을 막는다.
+      recordCommentAttempt({ source: "neighbor", blogId, status: "skipped", message: "최신 글을 찾지 못함" });
       return { status: "skipped", message: "최신 글을 찾지 못함" };
     }
 
+    // 이미 댓글을 단 글이면 글을 열지도 않고 다음 이웃으로 넘어간다.
+    // (며칠 전 그 글에 달았는데 새 글이 없어 또 다는 사고 방지 — 2026-08-25)
+    if (latest.logNo && hasCommentedOnPost(blogId, latest.logNo)) {
+      onEvent?.({ type: "step", message: `${blogId}: 최신 글이 이미 댓글을 단 글 — 새 글 없음으로 건너뜀` });
+      recordCommentAttempt({ source: "neighbor", blogId, logNo: latest.logNo, postUrl: latest.url, status: "no-new-post", message: "새 글 없음" });
+      return { status: "no-new-post", message: "새 글 없음", postUrl: latest.url };
+    }
+
+    const post = await openPost(page, latest);
+
+    // logNo를 못 읽는 스킨은 발행일로 비교한다(블로그당 최신 1건만 남는 이력).
     const history = getCommentHistory(blogId);
     if (history && isSameCommentedPost(history, post)) {
       onEvent?.({ type: "step", message: `${blogId}: 이전 댓글 이력과 같은 글이라 건너뜀` });
@@ -311,7 +455,10 @@ async function processBuddyLatestPost(
   }
 }
 
-async function openLatestPost(page: Page, blogId: string, buddyUrl: string): Promise<{ url: string; logNo: string | null; publishedAt: string } | null> {
+// 목록에서 최신 글의 주소만 찾는다(글은 아직 열지 않는다).
+// 이미 댓글을 단 글이면 여기서 걸러 페이지 진입 자체를 생략한다.
+// export는 probe(scripts/probe-comment-rotation.ts)가 댓글을 쓰지 않고 판정만 검증하기 위한 것.
+export async function findLatestPost(page: Page, blogId: string, buddyUrl: string): Promise<{ url: string; logNo: string | null } | null> {
   const urls = [
     normalizeBuddyUrl(buddyUrl, blogId),
     `https://m.blog.naver.com/PostList.naver?blogId=${encodeURIComponent(blogId)}&tab=1&trackingCode=blog_buddylist`,
@@ -329,10 +476,14 @@ async function openLatestPost(page: Page, blogId: string, buddyUrl: string): Pro
   }
   if (!latest) return null;
   const postUrl = latest.startsWith("http") ? latest : `https://m.blog.naver.com${latest}`;
-  await page.goto(postUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  return { url: postUrl, logNo: extractLogNo(postUrl) };
+}
+
+async function openPost(page: Page, latest: { url: string; logNo: string | null }): Promise<{ url: string; logNo: string | null; publishedAt: string }> {
+  await page.goto(latest.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
   await page.waitForTimeout(2000);
   const publishedAt = await extractPublishedAt(page);
-  return { url: postUrl, logNo: extractLogNo(postUrl), publishedAt };
+  return { url: latest.url, logNo: latest.logNo, publishedAt };
 }
 
 function normalizeBuddyUrl(buddyUrl: string, blogId: string): string | null {
@@ -412,7 +563,9 @@ async function findLatestPostHref(page: Page, blogId: string): Promise<string | 
 
 function extractLogNo(url: string): string | null {
   return url.match(/[?&]logNo=(\d+)/)?.[1]
-    ?? url.match(/\/([0-9]{8,})(?:\?|$)/)?.[1]
+    // 목록 href는 뒤에 슬래시·해시·쿼리가 붙는 형태가 섞여 있다(m.blog.naver.com/<id>/<logNo>?referrerCode=1).
+    // logNo를 못 뽑으면 '이미 댓글 단 글' 판정이 무력화되므로 종결 문자를 넉넉히 허용한다.
+    ?? url.match(/\/([0-9]{8,})(?:[/?#]|$)/)?.[1]
     ?? null;
 }
 
@@ -462,6 +615,9 @@ export class CommentUnavailableError extends Error {}
 // 2026-07-31 사고: "이미 제한된 개수의 글을 등록하여..." 응답 후에도 루프가 계속 돌아
 // 4분간 15회를 더 시도했고, 그게 어뷰징 경고의 직접 원인이 됐다. 첫 감지에 즉시 중단한다.
 export class CommentBlockedError extends Error {}
+
+// 이웃 1명 처리가 제한 시간을 넘긴 경우 — 내부 이력 기록을 타지 못하므로 호출부가 대신 남긴다.
+export class CommentTimeoutError extends Error {}
 
 // 네이버 다이얼로그 문구 분류.
 // - 계정 한도/차단(중단): "이미 제한된 개수의 글을 등록하여 더이상 등록할 수 없습니다",
@@ -604,7 +760,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
     return await Promise.race([
       promise,
       new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), ms);
+        timer = setTimeout(() => reject(new CommentTimeoutError(message)), ms);
       }),
     ]);
   } finally {

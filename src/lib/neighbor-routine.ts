@@ -193,6 +193,9 @@ function runRoutineStep(step: RoutineStep): Promise<void> {
         case "neighbor-comment":
           return runNeighborComments({
             sortType: params.sortType === "added" ? "added" : "updated",
+            // 기본은 전체 순회 — 목록 상단만 반복하면 이웃 2천 명 중 절반이 평생 댓글을
+            // 못 받는다(2026-08-25 실측: 1,160/2,346명만 방문, 일부는 15회 중복).
+            targetOrder: params.targetOrder === "list" ? "list" : "rotation",
             visitCount: Number(params.visitCount ?? 10),
             visitAll: false,
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],

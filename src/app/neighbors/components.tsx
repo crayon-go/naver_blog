@@ -52,18 +52,25 @@ export function CheckboxField({
   accent,
   title,
   description,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   accent: string;
   title: string;
   description: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="flex items-start gap-2 rounded-md border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+    <label
+      className={`flex items-start gap-2 rounded-md border border-zinc-200 p-3 text-xs dark:border-zinc-800 ${
+        disabled ? "opacity-50" : ""
+      }`}
+    >
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
         className={`mt-0.5 h-3.5 w-3.5 ${accent}`}
       />

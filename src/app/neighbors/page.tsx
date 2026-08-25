@@ -141,11 +141,28 @@ interface NeighborStatus {
     skippedComments7d: number;
     recentSkips: { source: string; message: string; count: number }[];
   };
+  commentRotation?: {
+    roster: number;
+    rosterTotal: number | null;
+    rosterFetchedAt: string | null;
+    neverVisited: number;
+    visited30d: number;
+    oldestVisitAt: string | null;
+  };
 }
 
 interface RoutineStepConfig {
   kind: string;
   params: Record<string, unknown>;
+}
+
+// 화면의 '댓글 대상 전략' 한 값을 API 파라미터 두 개로 풀어준다.
+// rotation은 명부 전체를 순회하므로 목록 정렬(sortType)이 의미 없다.
+function commentStrategyParams(strategy: "rotation" | "updated" | "added") {
+  return {
+    targetOrder: strategy === "rotation" ? "rotation" : "list",
+    sortType: strategy === "added" ? "added" : "updated",
+  };
 }
 
 interface Routine {
@@ -198,7 +215,12 @@ export default function NeighborsPage() {
     "neighbors.commentTemplates",
     DEFAULT_COMMENT_TEMPLATES
   );
-  const [commentStrategy, setCommentStrategy] = usePersistedState<"updated" | "added">("neighbors.commentStrategy", "updated");
+  // 기본값을 '전체 순회'로 바꾸면서 키를 v2로 올렸다 — 종전 키에 남은 "updated"가
+  // 계속 이기면 이웃 절반이 평생 댓글을 못 받는 문제가 그대로 남는다(2026-08-25).
+  const [commentStrategy, setCommentStrategy] = usePersistedState<"rotation" | "updated" | "added">(
+    "neighbors.commentStrategy.v2",
+    "rotation"
+  );
   // 아래 두 키는 v3로 올려 저장값을 한 번 버린다. 2026-07-10~07-31 동안 localStorage에
   // commentVisitAll=true / commentAi=false가 박혀 있어, 기본값이 안전하게 바뀌어도
   // 브라우저에 남은 값이 계속 이겼다(7/31 어뷰징 경고의 배경).
@@ -475,7 +497,7 @@ export default function NeighborsPage() {
       steps.push({
         kind: "neighbor-comment",
         params: {
-          sortType: commentStrategy,
+          ...commentStrategyParams(commentStrategy),
           visitCount: commentVisitCount,
           commentTemplates,
           aiComment: commentAi,
@@ -793,7 +815,7 @@ export default function NeighborsPage() {
                       checked={routineComment}
                       onChange={setRoutineComment}
                       accent="accent-blue-600"
-                      title={`서로이웃 댓글 ${commentVisitCount}명`}
+                      title={`서로이웃 댓글 ${commentVisitCount}개`}
                       description="서로이웃 댓글 패널의 현재 설정으로 실행"
                     />
                   </div>
@@ -999,7 +1021,7 @@ export default function NeighborsPage() {
             >
               <div className="grid gap-5">
                 <div className="grid gap-4 md:grid-cols-2">
-                  <NumberField label="방문 수" value={commentVisitCount} min={1} onChange={setCommentVisitCount} suffix="명" />
+                  <NumberField label="목표 댓글 수" value={commentVisitCount} min={1} onChange={setCommentVisitCount} suffix="개" />
                   <NumberField label="이웃 사이 간격" value={commentInterval} min={0} onChange={setCommentInterval} suffix="초" />
                 </div>
 
@@ -1008,21 +1030,50 @@ export default function NeighborsPage() {
                   <select
                     aria-label="댓글 대상 전략"
                     value={commentStrategy}
-                    onChange={(e) => setCommentStrategy(e.target.value as "updated" | "added")}
+                    onChange={(e) => setCommentStrategy(e.target.value as "rotation" | "updated" | "added")}
                     className="mt-2 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-950"
                   >
-                    <option value="updated">업데이트순</option>
-                    <option value="added">이웃추가순</option>
+                    <option value="rotation">전체 순회 (미방문·오래된 이웃 먼저)</option>
+                    <option value="updated">업데이트순 (목록 상단부터)</option>
+                    <option value="added">이웃추가순 (목록 상단부터)</option>
                   </select>
+                  <p className="mt-2 text-xs text-zinc-500">
+                    {commentStrategy === "rotation"
+                      ? "이웃 명부 전체를 모아 가장 오래 안 간 이웃부터 돕니다. 명부 수집에 2~3분이 더 걸리고, 며칠에 걸쳐 전체가 한 바퀴 돕니다."
+                      : "네이버 이웃목록 상단부터 훑습니다. 매번 같은 상단 집단이 잡혀 뒤쪽 이웃은 순서가 오지 않습니다."}
+                  </p>
+                  {status?.commentRotation && status.commentRotation.roster > 0 && (
+                    <div className="mt-2 rounded-md border border-zinc-200 bg-white p-3 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">
+                      <div>
+                        순회 현황 — 이웃 {status.commentRotation.roster.toLocaleString()}명 중 미방문{" "}
+                        <span className="font-semibold text-amber-600 dark:text-amber-500">
+                          {status.commentRotation.neverVisited.toLocaleString()}명
+                        </span>
+                        , 최근 30일 방문 {status.commentRotation.visited30d.toLocaleString()}명
+                      </div>
+                      <div className="mt-1">
+                        하루 {commentVisitCount}개면 한 바퀴에 약{" "}
+                        {Math.ceil(status.commentRotation.roster / Math.max(1, commentVisitCount))}일
+                        {status.commentRotation.oldestVisitAt
+                          ? ` · 가장 오래된 방문 ${status.commentRotation.oldestVisitAt.slice(0, 10)}`
+                          : ""}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid gap-2 md:grid-cols-2">
                   <CheckboxField
-                    checked={commentVisitAll}
+                    checked={commentStrategy !== "rotation" && commentVisitAll}
                     onChange={setCommentVisitAll}
+                    disabled={commentStrategy === "rotation"}
                     accent="accent-blue-600"
                     title="전체 방문"
-                    description="위 '방문 수'를 무시하고 수집된 이웃 전체(최대 500명)를 방문합니다. 이웃이 많으면 수백 건이 한 번에 나가 어뷰징 판정 위험이 큽니다."
+                    description={
+                      commentStrategy === "rotation"
+                        ? "전체 순회에서는 쓰지 않습니다(명부 전체에 한 번에 댓글이 나가면 즉시 어뷰징 판정). 목록 상단 전략에서만 동작합니다."
+                        : "위 목표 수를 무시하고 수집된 이웃 전체(최대 500명)를 방문합니다. 이웃이 많으면 수백 건이 한 번에 나가 어뷰징 판정 위험이 큽니다."
+                    }
                   />
                   <CheckboxField
                     checked={commentHeaded}
@@ -1045,10 +1096,14 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">댓글 활동 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      {commentVisitAll ? "전체 방문(방문 수 무시)" : `${commentVisitCount}명 방문`} · {commentStrategy === "updated" ? "업데이트순" : "이웃추가순"} ·{" "}
+                      {commentStrategy !== "rotation" && commentVisitAll ? "전체 방문(목표 수 무시)" : `댓글 ${commentVisitCount}개 목표`} ·{" "}
+                      {commentStrategy === "rotation" ? "전체 순회" : commentStrategy === "updated" ? "업데이트순" : "이웃추가순"} ·{" "}
                       {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, COMMENT_JITTER_MS)} 랜덤 간격
                     </div>
-                    {commentVisitAll && (
+                    <div className="mt-1 text-xs text-zinc-500">
+                      이미 댓글을 단 글에는 다시 달지 않습니다 — 새 글이 없는 이웃은 글을 열지 않고 다음 이웃으로 넘어갑니다.
+                    </div>
+                    {commentStrategy !== "rotation" && commentVisitAll && (
                       <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
                         ⚠ 전체 방문은 이웃 수만큼 댓글이 나갑니다(2026-07-31: 429건 → 어뷰징 경고).
                       </div>
@@ -1063,9 +1118,9 @@ export default function NeighborsPage() {
                     running={comment.running}
                     onStart={() => {
                       comment.start({
-                        sortType: commentStrategy,
+                        ...commentStrategyParams(commentStrategy),
                         visitCount: commentVisitCount,
-                        visitAll: commentVisitAll,
+                        visitAll: commentStrategy !== "rotation" && commentVisitAll,
                         commentTemplates,
                         aiComment: commentAi,
                         intervalSeconds: commentInterval,
@@ -1085,7 +1140,7 @@ export default function NeighborsPage() {
                     <ProgressBoard
                       doneLabel="댓글"
                       done={commentProgress.commented}
-                      target={commentVisitAll ? Math.max(commentHandled, 1) : commentVisitCount}
+                      target={commentStrategy !== "rotation" && commentVisitAll ? Math.max(commentHandled, 1) : commentVisitCount}
                       barClass="bg-blue-500"
                       stats={[
                         { label: "방문", value: commentHandled },

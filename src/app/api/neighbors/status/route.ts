@@ -5,6 +5,7 @@ import { syncAcceptedNeighbors } from "@/lib/neighbor-accept-sync";
 import type { NeighborJobKind } from "@/lib/job-registry";
 import { logOperation } from "@/lib/operation-log";
 import { getNeighborActivitySummary } from "@/lib/neighbor-activity-summary";
+import { neighborRotationStatus } from "@/lib/neighbor-comment-rotation";
 import {
   currentNaverOperation,
   runWithNaverOperation,
@@ -41,6 +42,7 @@ export async function GET() {
     runningLabel: running && isNeighborKind(running.kind) ? kindLabel(running.kind as NeighborJobKind) : null,
     keywordStats,
     activitySummary: getNeighborActivitySummary(7),
+    commentRotation: neighborRotationStatus(),
   });
 }
 

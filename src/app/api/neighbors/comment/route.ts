@@ -17,19 +17,24 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
       return { error: "댓글 문구가 없습니다. 문구를 추가하거나 AI 댓글을 켜주세요." };
     }
     const sortType = body.sortType === "added" ? "added" as const : "updated" as const;
+    // 기본은 전체 순회. 예전 UI·루틴이 보낸 body에는 targetOrder가 없으므로
+    // 명시적으로 "list"라고 보낼 때만 종전 동작(목록 상단부터)을 쓴다.
+    const targetOrder = body.targetOrder === "list" ? "list" as const : "rotation" as const;
     // 간격은 UI 설정값을 그대로 쓴다(하한 없음). 0으로 두면 랜덤 지터만 남는다.
     const intervalSeconds = parseIntervalSeconds(body.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS);
     return {
       input: {
         sortType,
+        targetOrder,
         visitCount: Math.max(1, Number(body.visitCount ?? 20)),
-        visitAll: Boolean(body.visitAll),
+        // 전체 방문은 목록 모드 전용 — 순회 모드에서 켜지면 명부 전체(수천 건)가 나간다.
+        visitAll: targetOrder === "list" && Boolean(body.visitAll),
         commentTemplates,
         aiComment,
         intervalSeconds,
         headed: Boolean(body.headed),
       },
-      detail: { sortType, visitAll: Boolean(body.visitAll), aiComment, intervalSeconds },
+      detail: { targetOrder, sortType, visitAll: targetOrder === "list" && Boolean(body.visitAll), aiComment, intervalSeconds },
     };
   },
   (input, job, signal) => {
