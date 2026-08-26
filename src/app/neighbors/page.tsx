@@ -221,6 +221,9 @@ export default function NeighborsPage() {
     "neighbors.commentStrategy.v2",
     "rotation"
   );
+  // 순회 예산 중 신규 이웃(최근 이웃이 된 미방문) 몫. 신청 자동화가 하루 70~80건,
+  // 수락률 26% = 신규 21명/일이라 100%면 오래된 미방문이 영구 대기한다(2026-08-26).
+  const [commentFreshShare, setCommentFreshShare] = usePersistedState("neighbors.commentFreshShare", 30);
   // 아래 두 키는 v3로 올려 저장값을 한 번 버린다. 2026-07-10~07-31 동안 localStorage에
   // commentVisitAll=true / commentAi=false가 박혀 있어, 기본값이 안전하게 바뀌어도
   // 브라우저에 남은 값이 계속 이겼다(7/31 어뷰징 경고의 배경).
@@ -262,6 +265,12 @@ export default function NeighborsPage() {
       window.clearInterval(timer);
     };
   }, [refreshStatus]);
+
+  // 순회 예산 중 신규 이웃에게 갈 개수. 몫이 0%가 아니면 최소 1개는 배정한다.
+  const freshSlots = Math.min(
+    commentVisitCount,
+    commentFreshShare === 0 ? 0 : Math.max(1, Math.round((commentVisitCount * commentFreshShare) / 100))
+  );
 
   // ── 진행률 상태 ──
   const [requestProgress, setRequestProgress] = useState({ requested: 0, alreadyNeighbor: 0, alreadyPending: 0, skipped: 0, failed: 0 });
@@ -498,6 +507,7 @@ export default function NeighborsPage() {
         kind: "neighbor-comment",
         params: {
           ...commentStrategyParams(commentStrategy),
+          freshSharePercent: commentFreshShare,
           visitCount: commentVisitCount,
           commentTemplates,
           aiComment: commentAi,
@@ -1039,9 +1049,26 @@ export default function NeighborsPage() {
                   </select>
                   <p className="mt-2 text-xs text-zinc-500">
                     {commentStrategy === "rotation"
-                      ? "이웃 명부 전체를 모아 가장 오래 안 간 이웃부터 돕니다. 명부 수집에 2~3분이 더 걸리고, 며칠에 걸쳐 전체가 한 바퀴 돕니다."
+                      ? "이웃 명부 전체를 모아 신규 이웃과 오래 안 간 이웃에게 예산을 나눠 돕니다. 명부 수집에 2~3분이 더 걸리고, 며칠에 걸쳐 전체가 한 바퀴 돕니다."
                       : "네이버 이웃목록 상단부터 훑습니다. 매번 같은 상단 집단이 잡혀 뒤쪽 이웃은 순서가 오지 않습니다."}
                   </p>
+                  {commentStrategy === "rotation" && (
+                    <div className="mt-3">
+                      <NumberField
+                        label="신규 이웃 몫"
+                        value={commentFreshShare}
+                        min={0}
+                        max={100}
+                        onChange={setCommentFreshShare}
+                        suffix="%"
+                      />
+                      <p className="mt-2 text-xs text-zinc-500">
+                        목표 {commentVisitCount}개 중 <b>{freshSlots}개</b>는 최근 이웃이 된 미방문(답례 인사),{" "}
+                        <b>{commentVisitCount - freshSlots}개</b>는 오래된 미방문 → 오래 안 간 이웃 순으로 나갑니다. 0%로 두면
+                        전부 오래된 순입니다.
+                      </p>
+                    </div>
+                  )}
                   {status?.commentRotation && status.commentRotation.roster > 0 && (
                     <div className="mt-2 rounded-md border border-zinc-200 bg-white p-3 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">
                       <div>
@@ -1058,6 +1085,16 @@ export default function NeighborsPage() {
                           ? ` · 가장 오래된 방문 ${status.commentRotation.oldestVisitAt.slice(0, 10)}`
                           : ""}
                       </div>
+                      {commentStrategy === "rotation" && status.commentRotation.neverVisited > 0 && (
+                        <div className="mt-1">
+                          오래된 미방문 {status.commentRotation.neverVisited.toLocaleString()}명은 순회 몫{" "}
+                          {commentVisitCount - freshSlots}개/일로 약{" "}
+                          {commentVisitCount - freshSlots > 0
+                            ? `${Math.ceil(status.commentRotation.neverVisited / (commentVisitCount - freshSlots))}일`
+                            : "—"}{" "}
+                          걸립니다.
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1097,7 +1134,12 @@ export default function NeighborsPage() {
                     <div className="font-semibold">댓글 활동 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       {commentStrategy !== "rotation" && commentVisitAll ? "전체 방문(목표 수 무시)" : `댓글 ${commentVisitCount}개 목표`} ·{" "}
-                      {commentStrategy === "rotation" ? "전체 순회" : commentStrategy === "updated" ? "업데이트순" : "이웃추가순"} ·{" "}
+                      {commentStrategy === "rotation"
+                        ? `전체 순회(신규 ${freshSlots} / 오래된 순 ${commentVisitCount - freshSlots})`
+                        : commentStrategy === "updated"
+                          ? "업데이트순"
+                          : "이웃추가순"}{" "}
+                      ·{" "}
                       {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, COMMENT_JITTER_MS)} 랜덤 간격
                     </div>
                     <div className="mt-1 text-xs text-zinc-500">
@@ -1119,6 +1161,7 @@ export default function NeighborsPage() {
                     onStart={() => {
                       comment.start({
                         ...commentStrategyParams(commentStrategy),
+                        freshSharePercent: commentFreshShare,
                         visitCount: commentVisitCount,
                         visitAll: commentStrategy !== "rotation" && commentVisitAll,
                         commentTemplates,

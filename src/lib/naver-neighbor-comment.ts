@@ -5,9 +5,11 @@ import { NAVER_SESSION_PATH } from "./naver-session";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
 import { recordCommentAttempt } from "./neighbor-comment-attempt-history";
 import {
+  DEFAULT_FRESH_SHARE,
   hasCommentedOnPost,
   lastNeighborVisitMap,
   loadBuddyRoster,
+  normalizeFreshShare,
   orderByRotation,
   saveBuddyRoster,
 } from "./neighbor-comment-rotation";
@@ -39,6 +41,8 @@ export interface NeighborCommentInput {
   targetOrder?: CommentTargetOrder;
   /** 목표 댓글 수. '새 글 없음'으로 넘어간 이웃은 이 숫자를 깎지 않는다. */
   visitCount: number;
+  /** 순회 모드에서 신규 이웃(최근 이웃이 된 미방문)에게 줄 예산 비율(0~1). 미지정 시 0.3. */
+  freshShare?: number;
   visitAll: boolean;
   commentTemplates: string[];
   /** 이웃 사이 간격(초). 여기에 0~5초 랜덤 지터가 더 붙는다. 미지정 시 기본 4초. */
@@ -251,14 +255,16 @@ async function collectCandidates(
   }
 
   const lastVisit = lastNeighborVisitMap();
-  const ordered = orderByRotation(rosterIds, lastVisit);
+  const freshShare = normalizeFreshShare(input.freshShare ?? DEFAULT_FRESH_SHARE);
+  const ordered = orderByRotation(rosterIds, lastVisit, freshShare);
   const neverVisited = ordered.filter((id) => !lastVisit.has(id)).length;
   input.onEvent?.({
     type: "step",
     message:
       `전체 순회 — 이웃 명부 ${ordered.length}명` +
       (rosterTotal ? ` (네이버 표시 ${rosterTotal}명)` : "") +
-      `, 그중 미방문 ${neverVisited}명. 미방문 → 오래 안 간 순으로 돕니다.`,
+      `, 그중 미방문 ${neverVisited}명. 신규 이웃 몫 ${Math.round(freshShare * 100)}%, ` +
+      `나머지는 오래된 미방문 → 오래 안 간 순으로 돕니다.`,
   });
   return { buddies: ordered.map((blogId) => ({ blogId, url: "" })), rosterTotal };
 }

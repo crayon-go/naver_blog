@@ -7,10 +7,17 @@
 //   품앗이 관점에서 최악의 배분이다.
 //
 // 해결: 매 실행마다 이웃 명부 전체를 모아 "가장 오래 안 간 순서"로 세운다.
-//   ① 한 번도 안 간 이웃 (명부 순서 유지 = 최근에 이웃이 된 사람 먼저)
-//   ② 그 다음은 마지막 방문이 오래된 순
 //   하루 50개면 2,346명 ÷ 50 ≈ 47일에 한 바퀴가 돌고, 같은 사람이 두 바퀴 안에
 //   두 번 잡히는 일이 구조적으로 사라진다.
+//
+// 큐를 두 갈래로 나눠 섞는 이유 (2026-08-26):
+//   미방문을 그냥 명부 순서(이웃추가순 = 최신 먼저)로 두면 신규 이웃이 항상 큐
+//   맨 앞을 차지한다. 서로이웃 신청 자동화가 하루 70~80건, 수락률 26%라 신규
+//   이웃이 하루 약 21명 늘어난다 — 목표가 20~30개면 신규만으로 예산이 소진되고
+//   오래된 미방문 1,188명은 영구 대기한다(한 바퀴가 안 돈다).
+//   그래서 예산을 나눈다: 신규 몫(기본 30%)은 최근 이웃이 된 미방문에게,
+//   나머지(70%)는 오래된 미방문 → 방문이 오래된 순으로 간다. 신규 답례 인사의
+//   적시성과 백로그 청산을 동시에 잡는다.
 //
 // 방문 이력의 단일 진실 원천은 neighbor_comment_attempt_history다. 댓글 성공만이
 // 아니라 '새 글 없음'·'건너뜀'·'실패'도 방문으로 취급한다 — 그러지 않으면 댓글을
@@ -63,12 +70,27 @@ export function lastNeighborVisitMap(): Map<string, string> {
   return new Map(rows.map((r) => [r.blog_id, r.last_at]));
 }
 
+/** 신규 이웃(최근에 이웃이 된 미방문)에게 배정하는 기본 예산 비율. */
+export const DEFAULT_FRESH_SHARE = 0.3;
+
+export function normalizeFreshShare(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_FRESH_SHARE;
+  return Math.min(1, Math.max(0, n));
+}
+
 /**
- * 순회 순서로 재정렬. 미방문 이웃이 앞, 그 뒤는 마지막 방문이 오래된 순.
- * 미방문 이웃끼리는 입력 순서(이웃목록 정렬)를 유지한다 — 이웃추가순으로 모으면
- * 최근에 서로이웃이 된 사람이 먼저 잡혀 품앗이 반응이 가장 좋다.
+ * 순회 순서로 재정렬. 두 큐를 freshShare 비율로 번갈아 뽑는다.
+ *   신규 큐  : 미방문 중 최근에 이웃이 된 순 (입력이 이웃추가순=최신 먼저라는 전제)
+ *   백로그 큐: 미방문 중 오래 전에 이웃이 된 순 → 그 다음 마지막 방문이 오래된 순
+ * 두 큐는 같은 미방문 집합을 양끝에서 당기므로 중간에서 만나 자연히 소진된다.
+ * freshShare=0이면 전부 백로그 순서(=오래된 순), 1이면 종전처럼 신규 우선이 된다.
  */
-export function orderByRotation(blogIds: string[], lastVisit: Map<string, string>): string[] {
+export function orderByRotation(
+  blogIds: string[],
+  lastVisit: Map<string, string>,
+  freshShare: number = DEFAULT_FRESH_SHARE
+): string[] {
   const never: string[] = [];
   const visited: { blogId: string; at: string }[] = [];
   for (const blogId of blogIds) {
@@ -77,7 +99,43 @@ export function orderByRotation(blogIds: string[], lastVisit: Map<string, string
     else never.push(blogId);
   }
   visited.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  return [...never, ...visited.map((v) => v.blogId)];
+
+  const share = normalizeFreshShare(freshShare);
+  const fresh = never;
+  const backlog = [...never].reverse().concat(visited.map((v) => v.blogId));
+  const total = never.length + visited.length;
+
+  const out: string[] = [];
+  const used = new Set<string>();
+  let fi = 0;
+  let bi = 0;
+  let credit = 0;
+  const nextUnused = (list: string[], from: number) => {
+    let i = from;
+    while (i < list.length && used.has(list[i])) i++;
+    return i;
+  };
+
+  while (out.length < total) {
+    credit += share;
+    if (credit >= 1) {
+      fi = nextUnused(fresh, fi);
+      if (fi < fresh.length) {
+        out.push(fresh[fi]);
+        used.add(fresh[fi]);
+        fi++;
+        credit -= 1;
+        continue;
+      }
+      credit = 0; // 신규 큐 소진 — 빚을 쌓아둘 이유가 없다.
+    }
+    bi = nextUnused(backlog, bi);
+    if (bi >= backlog.length) break; // 백로그 소진 = 남은 미방문도 없음(양끝에서 만났다)
+    out.push(backlog[bi]);
+    used.add(backlog[bi]);
+    bi++;
+  }
+  return out;
 }
 
 /**

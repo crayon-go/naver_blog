@@ -18,6 +18,7 @@ import { runNeighborRequests } from "./naver-neighbor";
 import { runNeighborFeedLikes } from "./naver-neighbor-like";
 import { runSearchLikes } from "./naver-search-like";
 import { runNeighborComments } from "./naver-neighbor-comment";
+import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "./neighbor-comment-rotation";
 import { runSearchComments } from "./naver-search-comment";
 import {
   DEFAULT_COMMENT_INTERVAL_SECONDS,
@@ -196,6 +197,10 @@ function runRoutineStep(step: RoutineStep): Promise<void> {
             // 기본은 전체 순회 — 목록 상단만 반복하면 이웃 2천 명 중 절반이 평생 댓글을
             // 못 받는다(2026-08-25 실측: 1,160/2,346명만 방문, 일부는 15회 중복).
             targetOrder: params.targetOrder === "list" ? "list" : "rotation",
+            freshShare:
+              params.freshSharePercent == null
+                ? DEFAULT_FRESH_SHARE
+                : normalizeFreshShare(Number(params.freshSharePercent) / 100),
             visitCount: Number(params.visitCount ?? 10),
             visitAll: false,
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],

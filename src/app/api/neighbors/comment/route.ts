@@ -1,5 +1,6 @@
 import { runNeighborComments, type NeighborCommentInput } from "@/lib/naver-neighbor-comment";
 import { DEFAULT_COMMENT_INTERVAL_SECONDS, parseIntervalSeconds } from "@/lib/automation-interval";
+import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "@/lib/neighbor-comment-rotation";
 import { emitProgress, neighborRouteHandlers } from "../_lib/route-factory";
 
 export const runtime = "nodejs";
@@ -22,10 +23,16 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
     const targetOrder = body.targetOrder === "list" ? "list" as const : "rotation" as const;
     // 간격은 UI 설정값을 그대로 쓴다(하한 없음). 0으로 두면 랜덤 지터만 남는다.
     const intervalSeconds = parseIntervalSeconds(body.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS);
+    // UI는 퍼센트(0~100)로 보낸다. 미지정이면 기본값(30%).
+    const freshShare =
+      body.freshSharePercent === undefined
+        ? DEFAULT_FRESH_SHARE
+        : normalizeFreshShare(Number(body.freshSharePercent) / 100);
     return {
       input: {
         sortType,
         targetOrder,
+        freshShare,
         visitCount: Math.max(1, Number(body.visitCount ?? 20)),
         // 전체 방문은 목록 모드 전용 — 순회 모드에서 켜지면 명부 전체(수천 건)가 나간다.
         visitAll: targetOrder === "list" && Boolean(body.visitAll),
@@ -34,7 +41,14 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
         intervalSeconds,
         headed: Boolean(body.headed),
       },
-      detail: { targetOrder, sortType, visitAll: targetOrder === "list" && Boolean(body.visitAll), aiComment, intervalSeconds },
+      detail: {
+        targetOrder,
+        sortType,
+        freshShare: targetOrder === "rotation" ? freshShare : undefined,
+        visitAll: targetOrder === "list" && Boolean(body.visitAll),
+        aiComment,
+        intervalSeconds,
+      },
     };
   },
   (input, job, signal) => {
