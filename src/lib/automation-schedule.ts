@@ -39,8 +39,13 @@ export const SCHEDULE_KINDS: NeighborJobKind[] = [
   "neighbor-request",
 ];
 
-// 실행 직전 키워드를 자동 선정하는 kind — 검색 기반 2종.
-export const AUTO_KEYWORD_KINDS: NeighborJobKind[] = ["neighbor-search-like", "neighbor-search-comment"];
+// 실행 직전 키워드를 자동 선정하는 kind — 검색 기반 2종 + 서로이웃 신청.
+// 신청도 매일 같은 키워드로 돌면 같은 블로그 집단만 반복 탐색하므로 실행마다 새로 뽑는다.
+export const AUTO_KEYWORD_KINDS: NeighborJobKind[] = [
+  "neighbor-search-like",
+  "neighbor-search-comment",
+  "neighbor-request",
+];
 
 export interface AutomationSchedule {
   kind: NeighborJobKind;

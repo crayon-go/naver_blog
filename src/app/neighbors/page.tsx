@@ -790,8 +790,9 @@ export default function NeighborsPage() {
                 />
 
                 {autoRunBox("neighbor-request", "accent-emerald-600", {
+                  keyword: true,
                   extraNote:
-                    "자동실행은 신청 수를 매번 ±5명 랜덤으로 잡습니다(예: 80명 → 75~85명). 그룹이 꽉 차면 다음 순번 그룹(그룹8 → 그룹9 → …)을 자동으로 만들어 넣습니다.",
+                    "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정합니다(상단 선택 키워드와 무관). 신청 수는 매번 ±5명 랜덤(예: 80명 → 75~85명), 그룹이 꽉 차면 다음 순번 그룹(그룹8 → 그룹9 → …)을 자동으로 만들어 넣습니다.",
                 })}
 
                 <TemplateListEditor
