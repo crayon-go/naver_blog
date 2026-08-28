@@ -135,6 +135,8 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     let consecutiveFailures = 0;
     let index = 0;
     let capacityChecked = false;
+    // 그룹 포화 자동 이월 — 선택 그룹이 꽉 차면 '그룹N' 다음 순번을 쓰거나 새로 만든다.
+    let effectiveGroup = input.groupName;
     while (summary.requested < target) {
       throwIfAborted(input.signal);
       if (summary.visited >= maxVisits) {
@@ -152,23 +154,33 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       // (이 확인이 없어서 169명을 헛방문하고 전원 "건너뜀"으로 기록한 사고가 있었다, 2026-08-09)
       // 판정은 우리가 세지 않고 네이버가 내려주는 maxCount를 그대로 쓴다 — 사용자가 관리페이지에서
       // 그룹을 조정하면 즉시 반영돼야 하므로, 우리 DB 카운트로 막는 규칙은 두지 않는다.
+      // 포화면 중단하는 대신 '그룹N' 다음 순번으로 자동 이월하고, 순번이 없으면 새로 만든다
+      // (그룹7 포화 → 그룹8 → 그룹9 …). 자동실행 중 그룹 포화로 하루를 통째로 날리지 않기 위함.
       if (!capacityChecked) {
         capacityChecked = true;
         const capacity = await fetchGroupCapacity(page, blogId);
         if (capacity.length > 0) {
           const free = capacity.filter((g) => !g.full).map((g) => g.name);
-          const chosen = capacity.find((g) => g.name === input.groupName);
           input.onEvent?.({
             type: "step",
             message: `네이버 그룹 상태 — 신청 가능: ${free.length > 0 ? free.join(", ") : "없음"}`,
           });
-          if (chosen?.full) {
-            throw new Error(
-              `'${input.groupName}'은 네이버 기준 포화 상태(maxCount)여서 신청이 전부 실패합니다. ` +
-                (free.length > 0
-                  ? `신청 가능한 그룹으로 바꿔 다시 실행해주세요: ${free.join(", ")}`
-                  : "모든 그룹이 포화입니다. 네이버 관리페이지에서 그룹을 정리하거나 추가해주세요.")
-            );
+          const overflow = resolveGroupOverflow(capacity, input.groupName);
+          if (overflow) {
+            if (overflow.create) {
+              input.onEvent?.({
+                type: "step",
+                message: `'${input.groupName}' 포화 — 새 그룹 '${overflow.groupName}'을 만듭니다.`,
+              });
+              await createBuddyGroup(context, overflow.groupName);
+            }
+            effectiveGroup = overflow.groupName;
+            input.onEvent?.({
+              type: "step",
+              message: overflow.create
+                ? `새 그룹 '${overflow.groupName}' 생성 완료 — 이 그룹으로 신청합니다.`
+                : `'${input.groupName}' 포화 — 여유 그룹 '${overflow.groupName}'로 바꿔 신청합니다.`,
+            });
           }
         }
       }
@@ -199,7 +211,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       try {
         const messageText = messages[Math.floor(Math.random() * messages.length)];
         const handled = await withTimeout(
-          processMobileBuddyAdd(context, blogId, input.groupName, messageText),
+          processMobileBuddyAdd(context, blogId, effectiveGroup, messageText),
           45_000,
           "서로이웃 신청 처리 시간 초과"
         );
@@ -324,6 +336,34 @@ async function fetchGroupCapacity(page: Page, sampleBlogId: string): Promise<Nei
   } catch {
     return [];
   }
+}
+
+const GROUP_NUM_RE = /^그룹(\d+)$/;
+
+// 선택 그룹이 포화일 때 다음 그룹을 정한다 — '그룹N' 순번 기준.
+// ① 선택 그룹보다 번호가 큰 여유 '그룹N'이 이미 있으면 그중 가장 작은 번호로 이월.
+//    (어제 자동 생성한 그룹8이 아직 여유면 오늘도 그룹8을 쓴다 — 매일 새 그룹을 만들지 않는다.)
+// ② 없으면 최대 번호+1 이름으로 새 그룹 생성 지시 (그룹7 포화 → 그룹8 → 그룹9 → 그룹10 …).
+// 포화가 아니면 null — 이월 불필요.
+export function resolveGroupOverflow(
+  capacity: NeighborGroupCapacity[],
+  requestedGroup: string
+): { groupName: string; create: boolean } | null {
+  const chosen = capacity.find((g) => g.name === requestedGroup);
+  if (!chosen?.full) return null;
+
+  const requestedNum = Number(GROUP_NUM_RE.exec(requestedGroup)?.[1] ?? 0);
+  const numbered = capacity
+    .map((g) => ({ group: g, num: Number(GROUP_NUM_RE.exec(g.name)?.[1] ?? Number.NaN) }))
+    .filter((item) => Number.isFinite(item.num));
+
+  const nextFree = numbered
+    .filter((item) => !item.group.full && item.num > requestedNum)
+    .sort((a, b) => a.num - b.num)[0];
+  if (nextFree) return { groupName: nextFree.group.name, create: false };
+
+  const maxNum = Math.max(requestedNum, ...numbered.map((item) => item.num), 0);
+  return { groupName: `그룹${maxNum + 1}`, create: true };
 }
 
 export function classifyBuddyAddText(text: string): { status: NeighborResultStatus; message: string } | null {
@@ -540,6 +580,8 @@ async function selectMutualNeighbor(page: Page) {
 // 그룹 선택 UI는 select#buddyGroupSelect (AngularJS ng-model) — probe(2026-06-12) 실측.
 // option 요소를 JS click()하는 방식은 select 값을 바꾸지 못해 디폴트 '새그룹'으로 남는다.
 // 반드시 selectOption(input+change 이벤트 발생)으로 선택하고, 결과를 검증해 실패 시 throw한다.
+// ⚠️ '새그룹' option은 그룹 생성 UI가 아니라 그냥 그 이름의 기존 그룹이다(2026-08-28 probe).
+//    새 그룹이 필요하면 createBuddyGroup(관리 페이지)로 먼저 만들어야 한다.
 async function selectGroup(page: Page, groupName: string) {
   const select = page.locator("select#buddyGroupSelect").first();
   const fallback = page.locator("select").first();
@@ -567,6 +609,71 @@ async function selectGroup(page: Page, groupName: string) {
     (el) => Array.from((el as HTMLSelectElement).options).map((o) => o.textContent?.trim()).join(", ")
   ).catch(() => "확인 불가");
   throw new Error(`그룹 '${groupName}' 선택 실패 (선택지: ${available}) ${lastError}`);
+}
+
+// 이웃 그룹을 관리자 페이지에서 새로 만든다 — 신청 폼(BuddyAddForm)에는 그룹 생성 UI가 없다
+// (2026-08-28 probe: 폼의 '새그룹' option은 기존 그룹 이름일 뿐, 이름 입력칸이 나타나지 않는다).
+// admin BuddyGroupManage 실측: button.btn_addgroup 클릭 → input[name='name'] 행 표시 → 이름 입력 후 저장.
+async function createBuddyGroup(context: BrowserContext, groupName: string): Promise<void> {
+  const page = await context.newPage();
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    // 생성 확인류 confirm은 진행, 그 외 alert도 닫는다.
+    void dialog.accept().catch(() => {});
+  });
+  try {
+    await page.goto(
+      `https://admin.blog.naver.com/BuddyGroupManage.naver?blogId=${encodeURIComponent(requireBlogId())}`,
+      { waitUntil: "domcontentloaded", timeout: 30_000 }
+    );
+    await page.waitForTimeout(1500);
+    if (/nid\.naver\.com\/nidlogin/.test(page.url())) {
+      throw new NeighborFatalError("네이버 세션이 만료됐습니다. 다시 로그인해주세요.");
+    }
+
+    await page.locator("button.btn_addgroup").first().click({ timeout: 10_000 });
+    await page.waitForTimeout(800);
+
+    const nameInput = page.locator("input[type='text'][name='name']").first();
+    await nameInput.waitFor({ state: "visible", timeout: 5_000 });
+    await nameInput.fill(groupName);
+
+    // 추가 행의 저장은 Enter로 우선 시도하고, 안 먹으면 입력 행(tr) 안의 확인류 버튼을 누른다.
+    await nameInput.press("Enter").catch(() => {});
+    await page.waitForTimeout(1500);
+    let created = await groupListedInBody(page, groupName);
+    if (!created) {
+      await page.evaluate((name) => {
+        const input = document.querySelector<HTMLInputElement>("input[type='text'][name='name']");
+        const row = input?.closest("tr") ?? input?.parentElement;
+        const button = row
+          ? Array.from(row.querySelectorAll<HTMLElement>("button, a, span")).find((el) =>
+              /확인|저장|등록/.test((el.textContent ?? "").trim())
+            )
+          : undefined;
+        if (input && input.value !== name) input.value = name;
+        button?.click();
+      }, groupName).catch(() => {});
+      await page.waitForTimeout(1500);
+      created = await groupListedInBody(page, groupName);
+    }
+    if (!created) {
+      throw new Error(
+        `새 그룹 '${groupName}' 생성 확인 실패${dialogs.length > 0 ? ` (네이버 알림: ${dialogs.join(" / ")})` : ""}`
+      );
+    }
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+// 그룹 목록 화면에 그룹명이 행으로 존재하는지 — 생성 검증. 새로고침해 입력칸 잔상을 배제한다.
+async function groupListedInBody(page: Page, groupName: string): Promise<boolean> {
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => {});
+  await page.waitForTimeout(1000);
+  const body = await page.evaluate(() => document.body.innerText).catch(() => "");
+  return body.split("\n").some((line) => line.trim().startsWith(groupName));
 }
 
 async function fillRequestMessage(page: Page, message: string) {

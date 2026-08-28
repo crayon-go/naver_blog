@@ -9,7 +9,6 @@ interface AutopilotConfig {
   hour: number;
   minCandidates: number;
   skipReview: boolean;
-  neighborBoost: number;
   preview?: AutopilotPreview;
 }
 
@@ -38,9 +37,10 @@ interface AutopilotPlanStep {
   warnings: string[];
 }
 
-// 자동 운전 설정 컨트롤 — 헤더 드롭다운.
-// 매일 설정 시각에 [후보 부족 시 추천 → 초안·썸네일 생성 → (검수 스킵) → 예약발행 → 이웃 하트]를
+// 자동 운전 설정 컨트롤 — 헤더 드롭다운. 글 업로드 파이프라인 전용.
+// 매일 설정 시각에 [후보 부족 시 추천 → 초안·썸네일 생성 → (검수 스킵) → 예약발행]을
 // 사람 개입 없이 수행한다. 서버 ticker(instrumentation.ts → autopilot.ts)가 실제 실행을 담당.
+// 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 따로 설정한다.
 export function AutopilotControl() {
   const [open, setOpen] = useState(false);
   const [cfg, setCfg] = useState<AutopilotConfig | null>(null);
@@ -165,18 +165,9 @@ export function AutopilotControl() {
               </label>
               <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">부족하면 자동 추천으로 채웁니다.</p>
 
-              <label className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-zinc-600 dark:text-zinc-300">발행 후 이웃 하트 수</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={cfg.neighborBoost}
-                  disabled={saving}
-                  onChange={(e) => patch({ neighborBoost: Math.max(0, Number(e.target.value)) })}
-                  className="w-16 rounded-md border border-zinc-300 bg-white px-2 py-1 text-right dark:border-zinc-700 dark:bg-zinc-950"
-                />
-              </label>
-              <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">발행 후 이웃 새 글에 하트를 남깁니다. 0이면 실행하지 않습니다.</p>
+              <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
+                이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 설정합니다.
+              </p>
 
               <label className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs dark:border-red-900 dark:bg-red-950/40">
                 <input

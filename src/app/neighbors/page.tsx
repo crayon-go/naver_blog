@@ -1,10 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
-  CalendarClock,
   Heart,
   MessageSquareText,
   RefreshCw,
@@ -13,6 +12,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import {
+  AutoRunSettings,
   CheckboxField,
   Label,
   LogViewer,
@@ -151,11 +151,6 @@ interface NeighborStatus {
   };
 }
 
-interface RoutineStepConfig {
-  kind: string;
-  params: Record<string, unknown>;
-}
-
 // 화면의 '댓글 대상 전략' 한 값을 API 파라미터 두 개로 풀어준다.
 // rotation은 명부 전체를 순회하므로 목록 정렬(sortType)이 의미 없다.
 function commentStrategyParams(strategy: "rotation" | "updated" | "added") {
@@ -165,23 +160,39 @@ function commentStrategyParams(strategy: "rotation" | "updated" | "added") {
   };
 }
 
-interface Routine {
-  id: number;
-  run_at_hour: number;
-  run_at_minute: number;
-  steps: RoutineStepConfig[];
+// 자동실행 스케줄 — 자동화 5종 각자 "매일 HH:MM" (서버 automation-schedule.ts와 계약).
+type ScheduleKind =
+  | "neighbor-feed-like"
+  | "neighbor-search-like"
+  | "neighbor-comment"
+  | "neighbor-search-comment"
+  | "neighbor-request";
+
+const SCHEDULE_KINDS: ScheduleKind[] = [
+  "neighbor-feed-like",
+  "neighbor-search-like",
+  "neighbor-comment",
+  "neighbor-search-comment",
+  "neighbor-request",
+];
+
+interface ScheduleInfo {
+  kind: ScheduleKind;
   enabled: boolean;
-  last_run_date: string | null;
+  hour: number;
+  minute: number;
+  lastRunDate: string | null;
+  lastKeyword: string | null;
+  lastKeywordAt: string | null;
 }
 
-type NeighborTab = "overview" | "request" | "like" | "comment" | "routine" | "roadmap";
+type NeighborTab = "overview" | "request" | "like" | "comment" | "roadmap";
 
 const NEIGHBOR_TABS: { key: NeighborTab; label: string; description: string }[] = [
   { key: "overview", label: "개요", description: "키워드와 오늘 상태" },
   { key: "request", label: "신청", description: "서로이웃 신청" },
   { key: "like", label: "하트", description: "이웃/검색 하트" },
   { key: "comment", label: "댓글", description: "이웃/검색 댓글" },
-  { key: "routine", label: "루틴", description: "매일 자동 실행" },
   { key: "roadmap", label: "로드맵", description: "준비 중 기능" },
 ];
 
@@ -463,86 +474,131 @@ export default function NeighborsPage() {
     if (selectedGroup === group) setSelectedGroup(groups.find((item) => item !== group) ?? "");
   }
 
-  // ── 일일 루틴 ──
-  const [routines, setRoutines] = useState<Routine[]>([]);
-  const [routineHour, setRoutineHour] = usePersistedState("neighbors.routineHour", 9);
-  const [routineMinute, setRoutineMinute] = usePersistedState("neighbors.routineMinute", 0);
-  const [routineFeedLike, setRoutineFeedLike] = usePersistedState("neighbors.routineFeedLike", true);
-  const [routineRequest, setRoutineRequest] = usePersistedState("neighbors.routineRequest", true);
-  const [routineComment, setRoutineComment] = usePersistedState("neighbors.routineComment", false);
-  const [routineNotice, setRoutineNotice] = useState<string | null>(null);
+  // ── 자동실행 스케줄 (자동화 5종 각자 매일 HH:MM) ──
+  const [schedules, setSchedules] = useState<Record<string, ScheduleInfo> | null>(null);
+  const [scheduleSaveState, setScheduleSaveState] = useState<Record<string, "saving" | "saved" | "error" | null>>({});
 
-  const loadRoutines = useCallback(async () => {
+  // 서버 소유 필드(lastRunDate·자동 선정 키워드)만 갱신하고 사용자의 편집 중 값은 보존한다.
+  const loadSchedules = useCallback(async () => {
     try {
-      const res = await fetch("/api/neighbors/routines", { cache: "no-store" });
-      if (res.ok) setRoutines(((await res.json()) as { routines: Routine[] }).routines);
+      const res = await fetch("/api/neighbors/schedules", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { schedules: ScheduleInfo[] };
+      setSchedules((prev) => {
+        const next: Record<string, ScheduleInfo> = { ...(prev ?? {}) };
+        for (const s of data.schedules) {
+          const cur = next[s.kind];
+          next[s.kind] = cur
+            ? { ...cur, lastRunDate: s.lastRunDate, lastKeyword: s.lastKeyword, lastKeywordAt: s.lastKeywordAt }
+            : s;
+        }
+        return next;
+      });
     } catch {
-      // 무시
+      // 조회 실패는 치명적이지 않음
     }
   }, []);
   useEffect(() => {
-    const timer = window.setTimeout(loadRoutines, 0);
+    const initial = window.setTimeout(loadSchedules, 0);
+    const timer = window.setInterval(loadSchedules, 30_000);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
+  }, [loadSchedules]);
+
+  function patchSchedule(kind: ScheduleKind, patch: Partial<ScheduleInfo>) {
+    setSchedules((prev) => (prev?.[kind] ? { ...prev, [kind]: { ...prev[kind], ...patch } } : prev));
+  }
+
+  // 자동실행 params = 각 패널의 현재 UI 설정 스냅샷. 설정이 바뀌면 아래 동기화 effect가 서버로 밀어넣는다.
+  // 검색 2종의 keyword는 실행 직전 서버가 자동 선정하며, 여기 값은 선정 실패 시 fallback.
+  const scheduleParams: Record<ScheduleKind, Record<string, unknown>> = {
+    "neighbor-feed-like": { targetCount: likeTargetCount, intervalSeconds: likeInterval },
+    "neighbor-search-like": {
+      keyword: selectedKeyword,
+      targetCount: searchLikeTargetCount,
+      intervalSeconds: searchLikeInterval,
+    },
+    "neighbor-comment": {
+      ...commentStrategyParams(commentStrategy),
+      freshSharePercent: commentFreshShare,
+      visitCount: commentVisitCount,
+      commentTemplates,
+      aiComment: commentAi,
+      intervalSeconds: commentInterval,
+    },
+    "neighbor-search-comment": {
+      keyword: selectedKeyword,
+      visitCount: searchCommentVisitCount,
+      commentTemplates,
+      aiComment: searchCommentAi,
+      intervalSeconds: searchCommentInterval,
+    },
+    "neighbor-request": {
+      keyword: selectedKeyword,
+      limit: requestCount,
+      intervalSeconds: requestInterval,
+      groupName: selectedGroup,
+      messages: requestMessages,
+    },
+  };
+
+  // 스케줄(플래그·시각) 또는 패널 설정(params)이 바뀌면 디바운스 후 서버에 저장.
+  // 첫 로드 시점의 스냅샷은 저장하지 않는다 — 변경이 있어야 PUT.
+  const scheduleSyncRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    if (!schedules) return;
+    const timer = window.setTimeout(() => {
+      for (const kind of SCHEDULE_KINDS) {
+        const s = schedules[kind];
+        if (!s) continue;
+        const payload = JSON.stringify({
+          kind,
+          enabled: s.enabled,
+          hour: s.hour,
+          minute: s.minute,
+          params: scheduleParams[kind],
+        });
+        if (scheduleSyncRef.current[kind] === undefined) {
+          scheduleSyncRef.current[kind] = payload;
+          continue;
+        }
+        if (scheduleSyncRef.current[kind] === payload) continue;
+        scheduleSyncRef.current[kind] = payload;
+        setScheduleSaveState((prev) => ({ ...prev, [kind]: "saving" }));
+        fetch("/api/neighbors/schedules", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: payload,
+        })
+          .then((res) => setScheduleSaveState((prev) => ({ ...prev, [kind]: res.ok ? "saved" : "error" })))
+          .catch(() => setScheduleSaveState((prev) => ({ ...prev, [kind]: "error" })));
+      }
+    }, 800);
     return () => window.clearTimeout(timer);
-  }, [loadRoutines]);
+  });
 
-  async function saveRoutine() {
-    setRoutineNotice(null);
-    // 단계 구성은 현재 패널 설정값을 그대로 사용한다.
-    const steps: RoutineStepConfig[] = [];
-    if (routineFeedLike)
-      steps.push({ kind: "neighbor-feed-like", params: { targetCount: likeTargetCount, intervalSeconds: likeInterval } });
-    if (routineRequest)
-      steps.push({
-        kind: "neighbor-request",
-        params: {
-          keyword: selectedKeyword,
-          limit: requestCount,
-          intervalSeconds: requestInterval,
-          groupName: selectedGroup,
-          messages: requestMessages,
-        },
-      });
-    if (routineComment)
-      steps.push({
-        kind: "neighbor-comment",
-        params: {
-          ...commentStrategyParams(commentStrategy),
-          freshSharePercent: commentFreshShare,
-          visitCount: commentVisitCount,
-          commentTemplates,
-          aiComment: commentAi,
-          intervalSeconds: commentInterval,
-        },
-      });
-    if (steps.length === 0) {
-      setRoutineNotice("루틴에 포함할 단계를 한 개 이상 선택해주세요.");
-      return;
-    }
-    const existing = routines[0];
-    const res = await fetch("/api/neighbors/routines", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: existing?.id,
-        run_at_hour: routineHour,
-        run_at_minute: routineMinute,
-        steps,
-        enabled: true,
-      }),
-    });
-    if (res.ok) {
-      setRoutines(((await res.json()) as { routines: Routine[] }).routines);
-      setRoutineNotice("저장됐습니다. 매일 설정 시각에 자동 실행됩니다.");
-    } else {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      setRoutineNotice(data.error ?? "저장 실패");
-    }
+  // 각 패널에 들어가는 자동실행 설정 박스.
+  function autoRunBox(kind: ScheduleKind, accent: string, opts?: { keyword?: boolean; extraNote?: string }) {
+    const s = schedules?.[kind];
+    if (!s) return null;
+    return (
+      <AutoRunSettings
+        enabled={s.enabled}
+        hour={s.hour}
+        minute={s.minute}
+        onChange={(patch) => patchSchedule(kind, patch)}
+        accent={accent}
+        lastRunDate={s.lastRunDate}
+        autoKeyword={opts?.keyword ? { keyword: s.lastKeyword, at: s.lastKeywordAt } : null}
+        extraNote={opts?.extraNote}
+        saveState={scheduleSaveState[kind]}
+      />
+    );
   }
 
-  async function removeRoutine(id: number) {
-    const res = await fetch(`/api/neighbors/routines?id=${id}`, { method: "DELETE" });
-    if (res.ok) setRoutines(((await res.json()) as { routines: Routine[] }).routines);
-  }
+  const enabledScheduleCount = Object.values(schedules ?? {}).filter((s) => s.enabled).length;
 
   const requestHandled =
     requestProgress.requested + requestProgress.alreadyNeighbor + requestProgress.alreadyPending + requestProgress.skipped + requestProgress.failed;
@@ -562,7 +618,7 @@ export default function NeighborsPage() {
               <ArrowLeft className="h-3.5 w-3.5" /> 발행 스튜디오로 돌아가기
             </Link>
             <h1 className="text-xl font-bold tracking-tight">이웃 자동화</h1>
-            <p className="text-sm text-zinc-500">신청, 하트, 댓글, 루틴을 나눠 관리합니다.</p>
+            <p className="text-sm text-zinc-500">신청, 하트, 댓글을 나눠 관리하고, 각 패널에서 매일 자동실행을 설정합니다.</p>
           </div>
           {status && (
             <div className="flex items-center gap-3 text-xs">
@@ -664,7 +720,7 @@ export default function NeighborsPage() {
               status={status}
               running={blockedReason}
               selectedKeyword={selectedKeyword}
-              routines={routines.length}
+              autoRunEnabled={enabledScheduleCount}
               logs={request.logs.length + feedLike.logs.length + searchLike.logs.length + comment.logs.length + searchComment.logs.length}
             />
           )}
@@ -733,6 +789,11 @@ export default function NeighborsPage() {
                   description="켜면 신청 과정을 직접 볼 수 있고, 끄면 백그라운드에서 진행됩니다."
                 />
 
+                {autoRunBox("neighbor-request", "accent-emerald-600", {
+                  extraNote:
+                    "자동실행은 신청 수를 매번 ±5명 랜덤으로 잡습니다(예: 80명 → 75~85명). 그룹이 꽉 차면 다음 순번 그룹(그룹8 → 그룹9 → …)을 자동으로 만들어 넣습니다.",
+                })}
+
                 <TemplateListEditor
                   templates={requestMessages}
                   onAdd={(value) => setRequestMessages((prev) => (prev.includes(value) ? prev : [...prev, value]))}
@@ -794,68 +855,6 @@ export default function NeighborsPage() {
           </div>
           )}
 
-          {activeTab === "routine" && (
-            <div className="grid gap-6 lg:grid-cols-2 [&>section]:min-w-0">
-              <Panel
-                icon={<CalendarClock className="h-5 w-5" />}
-                title="일일 루틴 자동 실행"
-                description="선택한 자동화를 매일 실행합니다."
-              >
-                <div className="grid gap-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <NumberField label="실행 시각 (시)" value={routineHour} min={0} max={23} onChange={setRoutineHour} suffix="시" />
-                    <NumberField label="실행 시각 (분)" value={routineMinute} min={0} max={59} onChange={setRoutineMinute} suffix="분" />
-                  </div>
-                  <div className="grid gap-2">
-                    <CheckboxField
-                      checked={routineFeedLike}
-                      onChange={setRoutineFeedLike}
-                      accent="accent-pink-600"
-                      title={`이웃새글 하트 ${likeTargetCount}개`}
-                      description="이웃새글 하트 패널의 현재 설정으로 실행"
-                    />
-                    <CheckboxField
-                      checked={routineRequest}
-                      onChange={setRoutineRequest}
-                      accent="accent-emerald-600"
-                      title={`서로이웃 신청 ${requestCount}명 (키워드: ${selectedKeyword})`}
-                      description="서로이웃 신청 패널의 현재 설정으로 실행"
-                    />
-                    <CheckboxField
-                      checked={routineComment}
-                      onChange={setRoutineComment}
-                      accent="accent-blue-600"
-                      title={`서로이웃 댓글 ${commentVisitCount}개`}
-                      description="서로이웃 댓글 패널의 현재 설정으로 실행"
-                    />
-                  </div>
-                  <button
-                    onClick={saveRoutine}
-                    className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
-                  >
-                    매일 {routineHour}시 {routineMinute > 0 ? `${routineMinute}분` : ""} 루틴 저장
-                  </button>
-                  {routineNotice && <p className="text-[11px] text-zinc-500" role="status" aria-live="polite">{routineNotice}</p>}
-                  {routines.length > 0 && (
-                    <div className="rounded-md border border-zinc-200 p-2 text-xs dark:border-zinc-800">
-                      {routines.map((r) => (
-                        <div key={r.id} className="flex items-center justify-between gap-2 py-1">
-                          <span>
-                            매일 {r.run_at_hour}시 {r.run_at_minute > 0 ? `${r.run_at_minute}분` : ""} · {r.steps.length}단계
-                            {r.last_run_date && ` · 마지막 실행 ${r.last_run_date}`}
-                          </span>
-                          <button onClick={() => removeRoutine(r.id)} className="rounded px-2 py-0.5 text-[11px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950">
-                            삭제
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </Panel>
-            </div>
-          )}
-
           {activeTab === "roadmap" && (
             <div className="grid gap-6 lg:grid-cols-2 [&>section]:min-w-0">
               <Panel
@@ -898,6 +897,7 @@ export default function NeighborsPage() {
                   title="브라우저 화면 표시"
                   description="이웃새글 하트 진행 과정을 직접 확인합니다."
                 />
+                {autoRunBox("neighbor-feed-like", "accent-pink-600")}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
                     <div className="font-semibold">하트 활동 계획</div>
@@ -958,6 +958,10 @@ export default function NeighborsPage() {
                   title="브라우저 화면 표시"
                   description="검색 하트 진행 과정을 직접 확인합니다."
                 />
+                {autoRunBox("neighbor-search-like", "accent-pink-600", {
+                  keyword: true,
+                  extraNote: "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정한 뒤 그 키워드로 검색합니다.",
+                })}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
                     <div className="font-semibold">검색 하트 활동 계획</div>
@@ -1129,6 +1133,8 @@ export default function NeighborsPage() {
                   description="글 내용을 읽고 그 글에 맞는 자연스러운 댓글을 생성합니다. 생성 실패 시 공용 문구 리스트를 사용합니다."
                 />
 
+                {autoRunBox("neighbor-comment", "accent-blue-600")}
+
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
                     <div className="font-semibold">댓글 활동 계획</div>
@@ -1228,6 +1234,11 @@ export default function NeighborsPage() {
                   description="글 내용을 읽고 그 글에 맞는 자연스러운 댓글을 생성합니다. 생성 실패 시 공용 문구 리스트를 사용합니다."
                 />
 
+                {autoRunBox("neighbor-search-comment", "accent-blue-600", {
+                  keyword: true,
+                  extraNote: "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정한 뒤 그 키워드로 검색합니다.",
+                })}
+
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
                     <div className="font-semibold">검색 댓글 활동 계획</div>
@@ -1306,7 +1317,7 @@ function NeighborTabNav({ active, onChange }: { active: NeighborTab; onChange: (
 
   return (
     <div className="rounded-2xl border border-zinc-200 bg-white p-2 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6" role="tablist" aria-label="이웃 자동화 기능">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5" role="tablist" aria-label="이웃 자동화 기능">
         {NEIGHBOR_TABS.map((tab) => {
           const selected = active === tab.key;
           return (
@@ -1345,13 +1356,13 @@ function NeighborOverview({
   status,
   running,
   selectedKeyword,
-  routines,
+  autoRunEnabled,
   logs,
 }: {
   status: NeighborStatus | null;
   running: string | null;
   selectedKeyword: string;
-  routines: number;
+  autoRunEnabled: number;
   logs: number;
 }) {
   const stats = [
@@ -1360,7 +1371,7 @@ function NeighborOverview({
     { label: "실행 상태", value: status?.runningLabel ?? "대기", desc: running || "현재 실행 중인 이웃 자동화 없음" },
     { label: "7일 하트", value: `${status?.activitySummary?.likes7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.feedLikes7d ?? 0} · 검색 ${status?.activitySummary?.searchLikes7d ?? 0}` },
     { label: "7일 댓글", value: `${status?.activitySummary?.comments7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.neighborComments7d ?? 0} · 검색 ${status?.activitySummary?.searchComments7d ?? 0}` },
-    { label: "저장 루틴", value: `${routines}개`, desc: `최근 화면 로그 ${logs}개` },
+    { label: "자동실행 ON", value: `${autoRunEnabled}/5`, desc: `최근 화면 로그 ${logs}개` },
   ];
   return (
     <div className="space-y-3">

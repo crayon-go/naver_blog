@@ -1,13 +1,15 @@
-// 자동 운전(autopilot) 엔진 — 사람 개입 없이 하루 1회 발행 파이프라인을 끝까지 굴린다.
+// 자동 운전(autopilot) 엔진 — 사람 개입 없이 하루 1회 "글 업로드" 파이프라인을 끝까지 굴린다.
 //
 // 하루 한 번 도는 일:
 //   ① 후보 부족 → 자동 추천(suggest)으로 queued 토픽 보충
 //   ② queued 토픽 → 초안 + 썸네일 생성
 //   ③ (검수 스킵 옵션이면) review → review_done 자동 승격
 //   ④ planAndPersistSchedules → runScheduledRegistrations 로 네이버 예약발행
-//   ⑤ neighbor_boost > 0 이면 이웃새글 하트로 초기 트래픽 부스트
 //
-// 실행 모델은 neighbor-routine.ts를 그대로 모사한다:
+// 이웃 하트·댓글·신청 자동화는 여기서 다루지 않는다 — 자동화별 스케줄
+// (automation-schedule.ts, 이웃 자동화 페이지의 각 패널)로 분리됐다(2026-08-28).
+//
+// 실행 모델:
 //   - instrumentation.ts register()가 startAutopilotTicker()로 1분 간격 tick 시작(프로세스당 1개).
 //   - tick마다 enabled면, 설정 시각이 지났고 오늘 아직 안 돌았으면 runAutopilotOnce 1회 실행.
 //   - last_run_date를 시작 시점에 기록 → 실패해도 같은 날 무한 재시도하지 않는다.
@@ -17,10 +19,9 @@
 
 import { db, setSetting } from "./db";
 import { logOperation } from "./operation-log";
-import { runNeighborFeedLikes } from "./naver-neighbor-like";
-import { runningNeighborJob, startNeighborJob } from "./neighbor-job";
+import { runningNeighborJob } from "./neighbor-job";
 import { startPublishJob, runningPublishJob } from "./publish-job";
-import { emitProgress, waitForJobFinal } from "./job-registry";
+import { waitForJobFinal } from "./job-registry";
 import { SUGGEST_CATEGORIES, categorySuggestWeight } from "./anthropic";
 import { getMetricsSummary } from "./post-metrics";
 import { reviewCompletionIssues } from "./topic-state";
@@ -36,7 +37,6 @@ export interface AutopilotConfig {
   hour: number; // 실행 시각(시, 로컬). 분은 0 고정 — 하루 1회면 충분.
   minCandidates: number; // 발행 후보가 이만큼 미만이면 추천으로 보충
   skipReview: boolean; // true면 review → review_done 자동 승격(검수 스킵)
-  neighborBoost: number; // 발행 후 이웃새글 하트 개수(0이면 스킵)
 }
 
 export interface AutopilotPreview {
@@ -56,7 +56,7 @@ export interface AutopilotPreview {
 }
 
 export interface AutopilotPlanStep {
-  type: "suggest" | "draft-images" | "promote-review" | "publish" | "neighbor-boost" | "metrics";
+  type: "suggest" | "draft-images" | "promote-review" | "publish" | "metrics";
   label: string;
   count: number;
   enabled: boolean;
@@ -70,7 +70,6 @@ const KEYS = {
   hour: "autopilot_hour",
   minCandidates: "autopilot_min_candidates",
   skipReview: "autopilot_skip_review",
-  neighborBoost: "autopilot_neighbor_boost",
   lastRunDate: "autopilot_last_run_date", // 하루 1회 가드(이력은 별도 테이블 없이 settings로)
 } as const;
 
@@ -79,7 +78,6 @@ const DEFAULTS: AutopilotConfig = {
   hour: 6, // 새벽에 한 번 돌려 그날 발행 큐를 채운다.
   minCandidates: 3, // daily_publish_count 기본과 맞춤.
   skipReview: false, // 기본은 사람 검수를 거치도록.
-  neighborBoost: 20, // neighbor-routine 하트 기본치와 동일.
 };
 
 function getRaw(key: string): string | undefined {
@@ -95,7 +93,6 @@ export function getAutopilotConfig(): AutopilotConfig {
     hour: clampHour(Number(getRaw(KEYS.hour) ?? DEFAULTS.hour)),
     minCandidates: Math.max(0, Number(getRaw(KEYS.minCandidates) ?? DEFAULTS.minCandidates)),
     skipReview: getRaw(KEYS.skipReview) === "true" ? true : DEFAULTS.skipReview,
-    neighborBoost: Math.max(0, Number(getRaw(KEYS.neighborBoost) ?? DEFAULTS.neighborBoost)),
   };
 }
 
@@ -132,6 +129,7 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
 
   if (isAutopilotRunning()) warnings.push("자동 실행이 이미 진행 중입니다.");
   if (runningPublishJob()) warnings.push("예약 등록 작업이 실행 중입니다.");
+  // 이웃 자동화와 예약발행은 같은 네이버 세션 락을 쓴다 — 겹치면 발행이 양보·대기한다.
   if (runningNeighborJob()) warnings.push("이웃 자동화가 실행 중입니다.");
   if (cfg.skipReview && lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다.`);
   if (publishedWithUrl > 0 && metricsCoverage < 30) warnings.push(`성과 수집 커버리지가 낮습니다(${metricsCoverage}%).`);
@@ -177,14 +175,6 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
     enabled: publishCount > 0,
     detail: "검토 완료 글을 네이버 예약 발행으로 등록",
     warnings: runningPublishJob() ? ["현재 예약 등록 작업이 실행 중입니다."] : [],
-  });
-  plan.push({
-    type: "neighbor-boost",
-    label: "이웃 새 글 하트",
-    count: cfg.neighborBoost,
-    enabled: cfg.neighborBoost > 0 && publishCount > 0,
-    detail: cfg.neighborBoost > 0 ? "새 예약 등록 성공 시에만 실행" : "0으로 설정되어 실행하지 않습니다.",
-    warnings: runningNeighborJob() ? ["현재 이웃 자동화가 실행 중입니다."] : [],
   });
   const nextSteps = plan.filter((step) => step.enabled).map((step) => `${step.label}${step.count > 0 ? ` ${step.count}건` : ""}`);
   if (nextSteps.length === 0) nextSteps.push("현재 즉시 처리할 작업이 적습니다. 후보 보충 조건만 확인합니다.");
@@ -234,8 +224,6 @@ export function setAutopilotConfig(partial: Partial<AutopilotConfig>): Autopilot
     setSetting(KEYS.minCandidates, String(Math.max(0, Math.floor(partial.minCandidates))));
   if (partial.skipReview !== undefined)
     setSetting(KEYS.skipReview, partial.skipReview ? "true" : "false");
-  if (partial.neighborBoost !== undefined)
-    setSetting(KEYS.neighborBoost, String(Math.max(0, Math.floor(partial.neighborBoost))));
   return getAutopilotConfig();
 }
 
@@ -301,7 +289,7 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   logOperation({
     kind: "publish",
     status: "started",
-    message: `자동 운전 시작 (min후보=${cfg.minCandidates}, 검수스킵=${cfg.skipReview}, 하트=${cfg.neighborBoost})`,
+    message: `자동 운전 시작 (min후보=${cfg.minCandidates}, 검수스킵=${cfg.skipReview})`,
   });
   let hasFailures = false;
 
@@ -366,30 +354,12 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   // 수동 발행(헤더 '발행' 버튼)과 같은 publish-job 큐를 타게 해 동시 실행을 차단한다.
   // 직접 planAndPersistSchedules/runScheduledRegistrations를 호출하면 사용자 발행과
   // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
-  let publishedCount = 0;
   try {
     const summary = await runPublishViaJob();
-    publishedCount = summary.success;
     if (summary.failed > 0) hasFailures = true;
   } catch (err) {
     hasFailures = true;
     logFail("예약발행", err);
-  }
-
-  // ⑤ 발행 후 이웃 하트로 초기 트래픽 부스트 ---------------------------------
-  if (cfg.neighborBoost > 0 && publishedCount > 0) {
-    try {
-      await runNeighborBoost(cfg.neighborBoost);
-    } catch (err) {
-      hasFailures = true;
-      logFail("이웃 하트 부스트", err);
-    }
-  } else if (cfg.neighborBoost > 0) {
-    logOperation({
-      kind: "neighbor",
-      status: "warn",
-      message: "이웃 하트 부스트 스킵 — 이번 자동 실행에서 새로 예약 등록된 글이 없습니다.",
-    });
   }
 
   logOperation({
@@ -503,7 +473,7 @@ function promoteReviewToDone(): { promoted: number; held: number } {
 
 // 예약 분배 + 네이버 예약발행을 publish-job 큐로 실행 — 수동 발행과 동시 실행을 차단.
 // startPublishJob 내부가 planAndPersistSchedules + runScheduledRegistrations를 백그라운드로 돌리므로
-// final 이벤트로 완주를 기다린다(runNeighborBoost와 동일 패턴).
+// final 이벤트로 완주를 기다린다.
 interface PublishJobSummary {
   success: number;
   failed: number;
@@ -544,38 +514,6 @@ function runPublishViaJob(): Promise<PublishJobSummary> {
       const data = result.job.finalEvent.data;
       resolve(isPublishJobSummary(data) ? data : { success: 0, failed: 0, total: 0 });
     }
-  });
-}
-
-// 발행 후 이웃새글 하트 — neighbor-job 가드(동시 1개)를 그대로 타도록 startNeighborJob 사용.
-// neighbor-routine의 runRoutineStep과 동일하게 final 이벤트로 완주를 감지한다.
-function runNeighborBoost(targetCount: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // 다른 이웃 자동화가 돌고 있으면 봇 판정 위험 — 이번엔 양보(스킵).
-    if (runningNeighborJob()) {
-      logOperation({
-        kind: "neighbor",
-        status: "warn",
-        message: "이웃 하트 부스트 스킵 — 다른 이웃 자동화 실행 중",
-      });
-      resolve();
-      return;
-    }
-
-    const result = startNeighborJob("neighbor-feed-like", async (job, signal) => {
-      const onEvent = (event: { type: string }) => emitProgress(job, event.type, event);
-      return runNeighborFeedLikes({ targetCount, signal, onEvent });
-    });
-
-    if (result.conflict) {
-      reject(new Error(`다른 자동화(${result.conflict}) 실행 중`));
-      return;
-    }
-    if (!result.created) {
-      reject(new Error("이웃새글 하트가 이미 실행 중"));
-      return;
-    }
-    waitForJobFinal(result.job!).then(() => resolve()).catch(reject);
   });
 }
 

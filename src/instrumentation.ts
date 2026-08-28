@@ -9,13 +9,13 @@ export async function register() {
         `[stale-recovery] 기동 복구: topics ${recovered.recoveredTopics}건, schedules ${recovered.recoveredSchedules}건`
       );
     }
-    // 이웃 자동화 일일 루틴 (1분 간격, 프로세스당 1개)
-    const { startRoutineTicker } = await import("./lib/neighbor-routine");
-    startRoutineTicker();
+    // 이웃 자동화 자동실행 스케줄 — 자동화 5종 각자 매일 설정 시각 (1분 간격 체크)
+    const { startAutomationScheduleTicker } = await import("./lib/automation-schedule");
+    startAutomationScheduleTicker();
     // 발행 상태 동기화 (scheduled→published, 5분 간격)
     const { startStatusSyncTicker } = await import("./lib/status-sync");
     startStatusSyncTicker();
-    // 자동 운전 (autopilot) — 매일 설정 시각에 추천→생성→발행→이웃부스트 (1분 간격 체크)
+    // 자동 운전 (autopilot) — 매일 설정 시각에 추천→생성→예약발행 (글 업로드 전용, 1분 간격 체크)
     const { startAutopilotTicker } = await import("./lib/autopilot");
     startAutopilotTicker();
     // 성과 자동 수집 — 매일 05:30 이후 Creator Advisor + 공감/댓글 + 조회수 백필

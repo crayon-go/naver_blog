@@ -46,8 +46,8 @@ export async function GET() {
   });
 }
 
-// POST — 수락 동기화 수동 트리거. 일일 루틴이 완주할 때마다 자동으로도 돈다
-// (neighbor-routine.ts → syncAcceptedNeighbors). Playwright 수십 초 소요.
+// POST — 수락 동기화 수동 트리거. 서로이웃 신청 자동실행이 완주할 때마다 자동으로도 돈다
+// (automation-schedule.ts → syncAcceptedNeighbors). Playwright 수십 초 소요.
 export async function POST() {
   const lease = tryAcquireNaverOperation("neighbor-accept-sync", "서로이웃 수락 동기화");
   if (!lease) {

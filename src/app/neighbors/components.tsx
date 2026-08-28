@@ -367,6 +367,100 @@ export function NumberField({
   );
 }
 
+// 자동화 패널 공용 "매일 자동실행" 설정 박스 — 플래그 + 시각(시/분).
+// 값은 서버(settings)에 저장되고, 패널 설정이 바뀌면 params 스냅샷도 함께 동기화된다.
+export function AutoRunSettings({
+  enabled,
+  hour,
+  minute,
+  onChange,
+  accent,
+  lastRunDate,
+  autoKeyword,
+  extraNote,
+  saveState,
+}: {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  onChange: (patch: { enabled?: boolean; hour?: number; minute?: number }) => void;
+  accent: string;
+  lastRunDate?: string | null;
+  // 검색 kind: 실행 직전 자동 선정된 키워드 표시 { keyword, at }
+  autoKeyword?: { keyword: string | null; at: string | null } | null;
+  extraNote?: string;
+  saveState?: "saving" | "saved" | "error" | null;
+}) {
+  return (
+    <div
+      className={`rounded-lg border p-3 ${
+        enabled
+          ? "border-violet-300 bg-violet-50/60 dark:border-violet-900 dark:bg-violet-950/30"
+          : "border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/60"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => onChange({ enabled: e.target.checked })}
+            className={`h-4 w-4 ${accent}`}
+          />
+          <span className="font-semibold">매일 자동실행</span>
+        </label>
+        <div className="flex items-center gap-1.5 text-xs">
+          <span className="text-zinc-500">시작 시각</span>
+          <select
+            aria-label="자동실행 시"
+            value={hour}
+            onChange={(e) => onChange({ hour: Number(e.target.value) })}
+            className="rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950"
+          >
+            {Array.from({ length: 24 }, (_, i) => (
+              <option key={i} value={i}>{i}시</option>
+            ))}
+          </select>
+          <select
+            aria-label="자동실행 분"
+            value={minute}
+            onChange={(e) => onChange({ minute: Number(e.target.value) })}
+            className="rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950"
+          >
+            {[0, 10, 20, 30, 40, 50].map((m) => (
+              <option key={m} value={m}>{m}분</option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div className="mt-2 space-y-1 text-[11px] leading-snug text-zinc-500">
+        <div>
+          {enabled
+            ? `매일 ${hour}시${minute > 0 ? ` ${minute}분` : ""}에 이 패널의 현재 설정값으로 자동 실행됩니다.`
+            : "끄면 수동 실행만 가능합니다."}
+          {lastRunDate && ` · 마지막 자동실행 ${lastRunDate}`}
+        </div>
+        {extraNote && <div>{extraNote}</div>}
+        {autoKeyword && (
+          <div>
+            자동 선정 키워드:{" "}
+            {autoKeyword.keyword ? (
+              <span className="rounded-full border border-violet-300 bg-white px-2 py-0.5 font-medium text-violet-700 dark:border-violet-800 dark:bg-zinc-900 dark:text-violet-300">
+                {autoKeyword.keyword}
+              </span>
+            ) : (
+              <span>아직 없음 (첫 자동실행 때 선정)</span>
+            )}
+            {autoKeyword.at && ` · ${autoKeyword.at.slice(0, 16).replace("T", " ")}`}
+          </div>
+        )}
+        {saveState === "saving" && <div className="text-zinc-400">저장 중…</div>}
+        {saveState === "error" && <div className="font-medium text-red-600 dark:text-red-400">자동실행 설정 저장 실패 — 네트워크를 확인해주세요.</div>}
+      </div>
+    </div>
+  );
+}
+
 export function statusLabel(status: string): string {
   const map: Record<string, string> = {
     requested: "신청 완료",

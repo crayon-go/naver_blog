@@ -165,7 +165,9 @@ import {
   underusedIntents,
 } from "../src/lib/topic-intent-balance";
 import type { KeywordVolume } from "../src/lib/naver-searchad";
-import { mixKeywords as mixNeighborKeywords } from "../src/app/api/neighbors/keywords/route";
+import { mixKeywords as mixNeighborKeywords } from "../src/lib/neighbor-keywords";
+import { randomizedRequestLimit } from "../src/lib/automation-schedule";
+import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
 type TestFn = () => void | Promise<void>;
 
@@ -283,6 +285,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
+  { name: "automation-schedule: randomizes request limit within ±5", fn: testRandomizedRequestLimit },
+  { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
 
 async function main() {
@@ -4183,14 +4187,15 @@ async function testTopicSuggestionDiscoveryContract() {
 }
 
 async function testNeighborKeywordMixContract() {
-  const source = await fs.readFile(path.join(process.cwd(), "src/app/api/neighbors/keywords/route.ts"), "utf8");
+  // 수집·혼합 로직은 lib/neighbor-keywords.ts — 라우트와 자동실행 스케줄이 공유한다.
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/neighbor-keywords.ts"), "utf8");
   // 근본 원인이던 자기참조 루프: 내 topics에서 60%를 뽑던 구조를 발굴 주력으로 뒤집었다.
   assert.match(source, /discoverKeywordsByCategory\(SUGGEST_CATEGORIES\)/);
   assert.match(source, /MIX_RATIO = \{ discovery: 0\.6, trend: 0\.25 \}/);
   assert.doesNotMatch(source, /topicTarget/, "내 주제 풀이 다시 주력이 되면 안 된다");
 
-  // 위생 규칙은 keyword-filters 한 곳에서만 — 라우트에 사본이 살아 있으면 두 소비자가 갈린다.
-  assert.match(source, /from "@\/lib\/keyword-filters"/);
+  // 위생 규칙은 keyword-filters 한 곳에서만 — 여기 사본이 살아 있으면 두 소비자가 갈린다.
+  assert.match(source, /from "\.\/keyword-filters"/);
   assert.doesNotMatch(source, /const STOPWORDS|const PRODUCT_WORDS|function looksLikeProduct/);
 
   // 카테고리 이름은 검색어가 아니다 — "몸 건강정보"가 이웃 검색어로 노출된 실측 사례.
@@ -4261,7 +4266,7 @@ async function testAutomationIntervalContract() {
     assert.doesNotMatch(source, /waitForTimeout\((?:2000|4000) \+/, `${file}: 항목 사이 간격 하드코딩 금지`);
   }
 
-  // 라우트·루틴 모두 intervalSeconds를 관통시켜야 한다(수동 실행과 루틴 실행 동작 일치).
+  // 라우트·자동실행 스케줄 모두 intervalSeconds를 관통시켜야 한다(수동 실행과 자동실행 동작 일치).
   for (const file of [
     "src/app/api/neighbors/like/route.ts",
     "src/app/api/neighbors/search-like/route.ts",
@@ -4271,12 +4276,56 @@ async function testAutomationIntervalContract() {
     const source = await fs.readFile(path.join(process.cwd(), file), "utf8");
     assert.match(source, /parseIntervalSeconds\(body\.intervalSeconds/, `${file}: body 간격 파싱 누락`);
   }
-  const routine = await fs.readFile(path.join(process.cwd(), "src/lib/neighbor-routine.ts"), "utf8");
+  const schedule = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
   assert.equal(
-    routine.match(/parseIntervalSeconds\(params\.intervalSeconds/g)?.length,
+    schedule.match(/parseIntervalSeconds\(params\.intervalSeconds/g)?.length,
     4,
-    "루틴 4단계(하트 2종·댓글 2종) 모두 간격을 넘겨야 한다"
+    "자동실행 4종(하트 2종·댓글 2종) 모두 간격을 넘겨야 한다"
   );
+}
+
+// 자동실행 신청 수 랜덤화 — 설정 80이면 실제 목표는 75~85 사이, 최소 1 미만으로는 안 떨어진다.
+function testRandomizedRequestLimit() {
+  const seen = new Set<number>();
+  for (let i = 0; i < 500; i++) {
+    const n = randomizedRequestLimit(80);
+    assert.ok(n >= 75 && n <= 85, `80 ±5 범위를 벗어남: ${n}`);
+    seen.add(n);
+  }
+  assert.ok(seen.size > 3, "랜덤화가 사실상 고정값이면 안 된다");
+  for (let i = 0; i < 200; i++) {
+    assert.ok(randomizedRequestLimit(2) >= 1, "하한 1 보장");
+  }
+}
+
+// 그룹 포화 자동 이월 — ① 여유면 이월 없음 ② 다음 순번 여유 그룹 재사용 ③ 없으면 최대+1 생성.
+function testGroupOverflowResolution() {
+  const cap = (name: string, full: boolean) => ({ name, full });
+
+  // 선택 그룹 여유 → 이월 불필요.
+  assert.equal(resolveGroupOverflow([cap("그룹7", false)], "그룹7"), null);
+  // 목록에 없는 그룹(오타 등) → 판단 보류(기존 선택 실패 경로로).
+  assert.equal(resolveGroupOverflow([cap("그룹1", true)], "없는그룹"), null);
+
+  // 어제 만든 그룹8이 아직 여유면 재사용 — 매일 새 그룹을 만들지 않는다.
+  assert.deepEqual(resolveGroupOverflow([cap("그룹7", true), cap("그룹8", false)], "그룹7"), {
+    groupName: "그룹8",
+    create: false,
+  });
+  // 다음 순번까지 전부 포화 → 최대 번호+1 생성 (그룹7 → 그룹8 → 그룹9 …).
+  assert.deepEqual(resolveGroupOverflow([cap("그룹7", true), cap("그룹8", true)], "그룹7"), {
+    groupName: "그룹9",
+    create: true,
+  });
+  // 번호 없는 그룹명이 포화면 순번 그룹 중 여유를 쓰고, 없으면 최대+1.
+  assert.deepEqual(resolveGroupOverflow([cap("건강이웃", true), cap("그룹3", false)], "건강이웃"), {
+    groupName: "그룹3",
+    create: false,
+  });
+  assert.deepEqual(resolveGroupOverflow([cap("건강이웃", true)], "건강이웃"), {
+    groupName: "그룹1",
+    create: true,
+  });
 }
 
 main().catch((err) => {
