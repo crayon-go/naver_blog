@@ -33,6 +33,7 @@ import {
 } from "../src/lib/automation-interval";
 import { getLatestCreatorAdvisorSnapshot, parseCreatorAdvisorText, saveCreatorAdvisorArticleMetrics, saveCreatorAdvisorDetailSnapshot, saveCreatorAdvisorSnapshot } from "../src/lib/creator-advisor";
 import { getAutopilotConfig, getAutopilotPreview } from "../src/lib/autopilot";
+import { staleTickerModules } from "../src/lib/ticker-boot";
 import { publishedTargetOrderSql } from "../src/lib/post-metrics";
 import { classifyCluster } from "../src/lib/topic-clusters";
 import { scoreInflowKeyword } from "../src/lib/inflow-keyword-opportunities";
@@ -239,6 +240,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "autopilot: builds preview", fn: testAutopilotPreview },
   { name: "post-metrics: prioritizes unmeasured targets", fn: testPostMetricsTargetOrder },
   { name: "autopilot: preview exposes metrics coverage", fn: testAutopilotPreviewMetrics },
+  { name: "ticker-boot: flags modules changed after boot", fn: testStaleTickerModules },
   { name: "topic-clusters: classifies cluster recommendation", fn: testTopicClusterClassification },
   { name: "inflow-keywords: scores keyword opportunity", fn: testInflowKeywordScoring },
   { name: "related-posts: scores internal link candidates", fn: testRelatedPostScoring },
@@ -4329,6 +4331,24 @@ function testGroupOverflowResolution() {
     groupName: "그룹1",
     create: true,
   });
+}
+
+// ticker 기동 이후 수정된 모듈 감지 — dev hot reload가 ticker를 갱신하지 못하는 문제를
+// 눈에 보이게 만드는 장치. 미래 기동 시각이면 항상 비어 있고, 과거면 최소한 이 파일들을 잡아야 한다.
+function testStaleTickerModules() {
+  assert.deepEqual(staleTickerModules(null), [], "기동 기록이 없으면 판단하지 않는다");
+  assert.deepEqual(staleTickerModules("아무말"), [], "파싱 불가 시각은 판단하지 않는다");
+
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  assert.deepEqual(staleTickerModules(future), [], "기동 이후 수정된 파일이 없으면 비어 있다");
+
+  const long_ago = new Date(0).toISOString();
+  const stale = staleTickerModules(long_ago, 100);
+  assert.ok(stale.length > 0, "아주 오래전 기동이면 수정된 모듈이 잡혀야 한다");
+  assert.ok(stale.includes("ticker-boot.ts"), `lib 파일이 목록에 있어야 한다: ${stale.join(", ")}`);
+  assert.ok(stale.includes("instrumentation.ts"), "instrumentation.ts도 감시 대상이다");
+  // 최신 수정 순 정렬 + limit 적용.
+  assert.ok(staleTickerModules(long_ago, 2).length === 2, "limit을 넘겨서 반환하지 않는다");
 }
 
 main().catch((err) => {

@@ -21,5 +21,11 @@ export async function register() {
     // 성과 자동 수집 — 매일 05:30 이후 Creator Advisor + 공감/댓글 + 조회수 백필
     const { startMetricsCollectTicker } = await import("./lib/metrics-collect-ticker");
     startMetricsCollectTicker();
+    // 기동 시각 기록 — ticker는 hot reload로 갱신되지 않으므로, 이 시각 이후 lib를 고쳤다면
+    // 자동 실행은 여전히 낡은 코드로 돈다. 자동 실행 패널이 이 값으로 재시작 필요를 알린다.
+    const { recordTickerBoot } = await import("./lib/ticker-boot");
+    const tickers = ["automation-schedule", "status-sync", "autopilot", "metrics-collect"];
+    recordTickerBoot(tickers);
+    console.log(`[instrumentation] ticker 기동: ${tickers.join(", ")}`);
   }
 }

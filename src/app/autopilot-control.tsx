@@ -10,6 +10,13 @@ interface AutopilotConfig {
   skipReview: boolean;
   preview?: AutopilotPreview;
   logs?: OperationLogRow[];
+  tickerBoot?: TickerBootStatus;
+}
+
+interface TickerBootStatus {
+  bootedAt: string | null;
+  tickers: string[];
+  staleModules: string[];
 }
 
 interface OperationLogRow {
@@ -156,6 +163,8 @@ export function AutopilotControl() {
             <p className="py-3 text-center text-[11px] text-zinc-400">불러오는 중...</p>
           ) : (
             <div className="space-y-3">
+              {cfg.tickerBoot && <TickerBootNotice boot={cfg.tickerBoot} />}
+
               <label className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
                 <span className="font-medium text-zinc-700 dark:text-zinc-200">자동 실행 켜기</span>
                 <input
@@ -242,6 +251,36 @@ export function AutopilotControl() {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+// 자동 실행은 백그라운드 ticker가 수행하는데, ticker는 hot reload로 갱신되지 않는다.
+// 기동 이후 lib 코드가 바뀌었다면 화면(라우트)은 새 코드, 자동 실행은 낡은 코드라는 뜻 —
+// 눈으로 알 방법이 없어 실제로 사고가 났으므로(2026-08-30 06시) 여기서 명시적으로 알린다.
+function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
+  if (!boot.bootedAt) {
+    return (
+      <p className="rounded-md border border-zinc-200 bg-zinc-50 p-2 text-[10px] leading-snug text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60">
+        백그라운드 스케줄러 기동 기록이 없습니다 — 서버를 한 번 재시작하면 이후부터 표시됩니다.
+      </p>
+    );
+  }
+  if (boot.staleModules.length === 0) {
+    return (
+      <p className="text-[10px] leading-snug text-zinc-400">
+        백그라운드 스케줄러 기동 {logTime(boot.bootedAt)} · ticker {boot.tickers.length}개 · 최신 코드
+      </p>
+    );
+  }
+  return (
+    <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-[10px] leading-snug text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+      <div className="font-semibold">재시작이 필요합니다</div>
+      <div className="mt-0.5">
+        스케줄러가 {logTime(boot.bootedAt)}에 기동한 뒤 코드가 수정됐습니다 ({boot.staleModules.slice(0, 3).join(", ")}
+        {boot.staleModules.length > 3 ? ` 외 ${boot.staleModules.length - 3}건` : ""}). 지금 상태로 두면 매일 자동 실행은
+        수정 전 코드로 돕니다.
+      </div>
     </div>
   );
 }

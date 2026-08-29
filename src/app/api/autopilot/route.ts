@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAutopilotConfig, getAutopilotPreview, setAutopilotConfig, startAutopilotRunInBackground } from "@/lib/autopilot";
 import { listRecentOperations } from "@/lib/operation-log";
+import { getTickerBootStatus } from "@/lib/ticker-boot";
 
 // 자동 운전(autopilot) 설정.
 //   GET   — 현재 설정 조회
@@ -17,6 +18,8 @@ export async function GET() {
     preview: getAutopilotPreview(config),
     // 발행 파이프라인(추천→초안→이미지→예약) 진행을 드롭다운에서 실시간으로 보여준다.
     logs: listRecentOperations(["publish", "draft", "images"], 12),
+    // ticker가 낡은 코드로 돌고 있는지(= 재시작 필요) 판단용.
+    tickerBoot: getTickerBootStatus(),
   });
 }
 
@@ -27,6 +30,7 @@ export async function PATCH(req: Request) {
     ...config,
     preview: getAutopilotPreview(config),
     logs: listRecentOperations(["publish", "draft", "images"], 12),
+    tickerBoot: getTickerBootStatus(),
   });
 }
 
