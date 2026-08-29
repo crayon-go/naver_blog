@@ -9,6 +9,15 @@ interface AutopilotConfig {
   hour: number;
   skipReview: boolean;
   preview?: AutopilotPreview;
+  logs?: OperationLogRow[];
+}
+
+interface OperationLogRow {
+  id: number;
+  kind: string;
+  status: string;
+  message: string;
+  createdAt: string;
 }
 
 interface AutopilotPreview {
@@ -63,6 +72,14 @@ export function AutopilotControl() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  // 드롭다운이 열려 있거나 실행 중이면 5초마다 갱신 — "진행 중인지 알 수 없는" 상태를 없앤다.
+  const serverRunning = cfg?.preview?.running ?? false;
+  useEffect(() => {
+    if (!open && !serverRunning) return;
+    const timer = window.setInterval(loadConfig, 5_000);
+    return () => window.clearInterval(timer);
+  }, [open, serverRunning]);
+
   async function patch(next: Partial<AutopilotConfig>) {
     setSaving(true);
     try {
@@ -107,14 +124,25 @@ export function AutopilotControl() {
         onClick={() => setOpen((v) => !v)}
         className={cn(
           "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
-          enabled
-            ? "border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
-            : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+          serverRunning
+            ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+            : enabled
+              ? "border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
+              : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
         )}
         title="자동 실행 — 매일 추천·생성·예약 등록"
       >
-        <Rocket className={cn("h-3.5 w-3.5", enabled && "animate-pulse")} />
-        {enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
+        {serverRunning ? (
+          <>
+            <span className="h-2 w-2 animate-ping rounded-full bg-amber-500" />
+            자동 실행 진행 중…
+          </>
+        ) : (
+          <>
+            <Rocket className={cn("h-3.5 w-3.5", enabled && "animate-pulse")} />
+            {enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
+          </>
+        )}
       </button>
       {open && (
         <div className="absolute right-0 top-full z-40 mt-2 w-80 rounded-lg border bg-white p-3 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
@@ -181,12 +209,35 @@ export function AutopilotControl() {
 
               <button
                 onClick={runNow}
-                disabled={running}
+                disabled={running || serverRunning}
                 className="w-full rounded-md border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
               >
-                {running ? "실행 시작 중..." : "지금 1회 실행"}
+                {serverRunning ? "실행 진행 중… (아래 로그 참고)" : running ? "실행 시작 중..." : "지금 1회 실행"}
               </button>
               {notice && <p className="text-[10px] leading-snug text-zinc-500">{notice}</p>}
+
+              {cfg.logs && cfg.logs.length > 0 && (
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">진행 로그 (최근 12개)</span>
+                    {serverRunning && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+                        5초마다 갱신
+                      </span>
+                    )}
+                  </div>
+                  <div className="max-h-44 space-y-1 overflow-y-auto">
+                    {cfg.logs.map((log) => (
+                      <div key={log.id} className="flex items-start gap-1.5 text-[10px] leading-snug">
+                        <span className={cn("mt-1 h-1.5 w-1.5 shrink-0 rounded-full", logDotClass(log.status))} />
+                        <span className="tabular-nums text-zinc-400">{logTime(log.createdAt)}</span>
+                        <span className="min-w-0 break-all text-zinc-600 dark:text-zinc-300">{log.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -239,6 +290,20 @@ function AutopilotPreviewBox({ preview }: { preview: AutopilotPreview }) {
       )}
     </div>
   );
+}
+
+function logDotClass(status: string): string {
+  if (status === "failed") return "bg-red-500";
+  if (status === "warn") return "bg-amber-500";
+  if (status === "success") return "bg-emerald-500";
+  return "bg-zinc-400";
+}
+
+// created_at은 SQLite CURRENT_TIMESTAMP(UTC, 'YYYY-MM-DD HH:MM:SS') — 로컬 HH:MM으로 표시.
+function logTime(createdAt: string): string {
+  const d = new Date(createdAt.includes("T") ? createdAt : `${createdAt.replace(" ", "T")}Z`);
+  if (Number.isNaN(d.getTime())) return createdAt.slice(11, 16);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function PreviewStat({ label, value }: { label: string; value: number | string }) {

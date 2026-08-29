@@ -300,20 +300,36 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   let hasFailures = false;
 
   // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
+  // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
+  // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — pipeline이 새 queued를
+  // 반영하므로 매회 부족분만 다시 요청한다.
   try {
-    const { daily, tomorrowScheduled, pipeline, need } = computeSuggestNeed();
-    if (need > 0) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const { daily, tomorrowScheduled, pipeline, need } = computeSuggestNeed();
+      if (need <= 0) {
+        if (attempt === 1) {
+          logOperation({
+            kind: "publish",
+            status: "progress",
+            message: `내일 몫 충분 (예약 ${tomorrowScheduled} + 재고 ${pipeline} ≥ 하루 ${daily}건) — 추천 보충 없음`,
+          });
+        }
+        break;
+      }
       logOperation({
         kind: "publish",
         status: "progress",
-        message: `내일 예약 ${tomorrowScheduled}/${daily} + 예약 전 재고 ${pipeline} → 자동 추천(${need}개 목표)`,
+        message: `내일 예약 ${tomorrowScheduled}/${daily} + 예약 전 재고 ${pipeline} → 자동 추천(${need}개 목표${attempt > 1 ? `, ${attempt}차 재시도` : ""})`,
       });
       await runSuggest(need);
-    } else {
+    }
+    const finalNeed = computeSuggestNeed();
+    if (finalNeed.need > 0) {
+      hasFailures = true;
       logOperation({
         kind: "publish",
-        status: "progress",
-        message: `내일 몫 충분 (예약 ${tomorrowScheduled} + 재고 ${pipeline} ≥ 하루 ${daily}건) — 추천 보충 없음`,
+        status: "warn",
+        message: `추천 보충 3회 후에도 ${finalNeed.need}개 부족 — 내일 예약이 하루 ${finalNeed.daily}건에 못 미칠 수 있습니다.`,
       });
     }
   } catch (err) {

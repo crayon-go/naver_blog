@@ -13,6 +13,30 @@ export interface OperationLogInput {
   detail?: unknown;
 }
 
+export interface OperationLogRow {
+  id: number;
+  kind: OperationKind;
+  status: OperationStatus;
+  message: string;
+  createdAt: string; // UTC (SQLite CURRENT_TIMESTAMP)
+}
+
+// 최근 작업 로그 조회 — 자동 운전 드롭다운의 실시간 진행 표시용.
+export function listRecentOperations(kinds: OperationKind[], limit = 12): OperationLogRow[] {
+  if (kinds.length === 0) return [];
+  const placeholders = kinds.map(() => "?").join(",");
+  const rows = db()
+    .prepare(
+      `SELECT id, kind, status, message, created_at AS createdAt
+       FROM operation_logs
+       WHERE kind IN (${placeholders})
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(...kinds, limit) as OperationLogRow[];
+  return rows;
+}
+
 export function logOperation(input: OperationLogInput) {
   try {
     db()

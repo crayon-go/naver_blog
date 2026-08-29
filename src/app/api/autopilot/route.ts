@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAutopilotConfig, getAutopilotPreview, setAutopilotConfig, startAutopilotRunInBackground } from "@/lib/autopilot";
+import { listRecentOperations } from "@/lib/operation-log";
 
 // 자동 운전(autopilot) 설정.
 //   GET   — 현재 설정 조회
@@ -11,13 +12,22 @@ export const maxDuration = 3600;
 
 export async function GET() {
   const config = getAutopilotConfig();
-  return NextResponse.json({ ...config, preview: getAutopilotPreview(config) });
+  return NextResponse.json({
+    ...config,
+    preview: getAutopilotPreview(config),
+    // 발행 파이프라인(추천→초안→이미지→예약) 진행을 드롭다운에서 실시간으로 보여준다.
+    logs: listRecentOperations(["publish", "draft", "images"], 12),
+  });
 }
 
 export async function PATCH(req: Request) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const config = setAutopilotConfig(body);
-  return NextResponse.json({ ...config, preview: getAutopilotPreview(config) });
+  return NextResponse.json({
+    ...config,
+    preview: getAutopilotPreview(config),
+    logs: listRecentOperations(["publish", "draft", "images"], 12),
+  });
 }
 
 export async function POST() {
