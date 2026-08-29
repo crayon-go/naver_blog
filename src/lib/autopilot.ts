@@ -1,10 +1,16 @@
 // 자동 운전(autopilot) 엔진 — 사람 개입 없이 하루 1회 "글 업로드" 파이프라인을 끝까지 굴린다.
 //
+// 보충 기준은 단 하나: 메인의 '하루 발행 설정'(daily_publish_count)이다.
+// "내일 예약된 글 + 이번 실행에서 예약으로 전환될 글(생성 중~검토 완료)"이 하루 발행 수에
+// 못 미치면 그 부족분만 자동 추천으로 채운다. 별도의 재고 하한(minCandidates)은 없앴다
+// (2026-08-29 사용자 결정 — 기준이 두 개면 내일 몫이 비는 날이 생긴다).
+//
 // 하루 한 번 도는 일:
-//   ① 후보 부족 → 자동 추천(suggest)으로 queued 토픽 보충
+//   ① 내일 몫 부족 → 자동 추천(suggest)으로 부족분만 queued 토픽 보충
 //   ② queued 토픽 → 초안 + 썸네일 생성
 //   ③ (검수 스킵 옵션이면) review → review_done 자동 승격
 //   ④ planAndPersistSchedules → runScheduledRegistrations 로 네이버 예약발행
+//      (스케줄러가 내일부터 슬롯을 채우므로 ①의 보충분이 곧 내일 발행분이 된다)
 //
 // 이웃 하트·댓글·신청 자동화는 여기서 다루지 않는다 — 자동화별 스케줄
 // (automation-schedule.ts, 이웃 자동화 페이지의 각 패널)로 분리됐다(2026-08-28).
@@ -17,7 +23,7 @@
 // 주제 추천은 아직 자기 HTTP API를 호출하지만, 초안·이미지는 공통 generation 서비스를
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
 
-import { db, setSetting } from "./db";
+import { db, getSettings, setSetting } from "./db";
 import { logOperation } from "./operation-log";
 import { runningNeighborJob } from "./neighbor-job";
 import { startPublishJob, runningPublishJob } from "./publish-job";
@@ -35,13 +41,14 @@ import { startImageGeneration } from "./image-generation";
 export interface AutopilotConfig {
   enabled: boolean; // 자동 운전 on/off
   hour: number; // 실행 시각(시, 로컬). 분은 0 고정 — 하루 1회면 충분.
-  minCandidates: number; // 발행 후보가 이만큼 미만이면 추천으로 보충
   skipReview: boolean; // true면 review → review_done 자동 승격(검수 스킵)
 }
 
 export interface AutopilotPreview {
   running: boolean;
-  publishCandidates: number;
+  publishCandidates: number; // 예약 전 파이프라인 글 수 (queued~review_done)
+  dailyTarget: number; // 메인 '하루 발행 설정' — 보충 기준
+  tomorrowScheduled: number; // 내일 날짜에 이미 잡힌 예약 수
   queued: number;
   review: number;
   reviewDone: number;
@@ -68,15 +75,13 @@ export interface AutopilotPlanStep {
 const KEYS = {
   enabled: "autopilot_enabled",
   hour: "autopilot_hour",
-  minCandidates: "autopilot_min_candidates",
   skipReview: "autopilot_skip_review",
   lastRunDate: "autopilot_last_run_date", // 하루 1회 가드(이력은 별도 테이블 없이 settings로)
 } as const;
 
 const DEFAULTS: AutopilotConfig = {
   enabled: false, // 안전 기본값 — 명시적으로 켜야 돈다.
-  hour: 6, // 새벽에 한 번 돌려 그날 발행 큐를 채운다.
-  minCandidates: 3, // daily_publish_count 기본과 맞춤.
+  hour: 6, // 새벽에 한 번 돌려 다음날 발행 큐를 채운다.
   skipReview: false, // 기본은 사람 검수를 거치도록.
 };
 
@@ -91,7 +96,6 @@ export function getAutopilotConfig(): AutopilotConfig {
   return {
     enabled: getRaw(KEYS.enabled) === "true" ? true : DEFAULTS.enabled,
     hour: clampHour(Number(getRaw(KEYS.hour) ?? DEFAULTS.hour)),
-    minCandidates: Math.max(0, Number(getRaw(KEYS.minCandidates) ?? DEFAULTS.minCandidates)),
     skipReview: getRaw(KEYS.skipReview) === "true" ? true : DEFAULTS.skipReview,
   };
 }
@@ -111,7 +115,7 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
     )
     .all() as { status: string; cnt: number }[];
   const count = (status: string) => counts.find((row) => row.status === status)?.cnt ?? 0;
-  const publishCandidates = countPublishCandidates();
+  const { daily, tomorrowScheduled, pipeline: publishCandidates, need: suggestNeed } = computeSuggestNeed();
   const qualityRows = conn
     .prepare(
       `SELECT d.quality_report AS qualityReport
@@ -134,7 +138,6 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
   if (cfg.skipReview && lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다.`);
   if (publishedWithUrl > 0 && metricsCoverage < 30) warnings.push(`성과 수집 커버리지가 낮습니다(${metricsCoverage}%).`);
 
-  const suggestNeed = Math.max(0, cfg.minCandidates - publishCandidates);
   plan.push({
     type: "metrics",
     label: "성과 상태 확인",
@@ -148,7 +151,10 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
     label: "주제 추천 보충",
     count: suggestNeed,
     enabled: suggestNeed > 0,
-    detail: suggestNeed > 0 ? `최소 후보 ${cfg.minCandidates}개까지 보충` : "현재 후보 수가 충분합니다.",
+    detail:
+      suggestNeed > 0
+        ? `내일 예약 ${tomorrowScheduled}/${daily} · 예약 전 재고 ${publishCandidates} → ${suggestNeed}개 보충`
+        : `내일 몫이 채워져 있습니다 (예약 ${tomorrowScheduled} + 재고 ${publishCandidates} ≥ 하루 ${daily}건).`,
     warnings: [],
   });
   plan.push({
@@ -182,6 +188,8 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
   return {
     running: isAutopilotRunning(),
     publishCandidates,
+    dailyTarget: daily,
+    tomorrowScheduled,
     queued: count("queued"),
     review: count("review"),
     reviewDone: count("review_done"),
@@ -220,8 +228,6 @@ export function startAutopilotRunInBackground(cfg: AutopilotConfig = getAutopilo
 export function setAutopilotConfig(partial: Partial<AutopilotConfig>): AutopilotConfig {
   if (partial.enabled !== undefined) setSetting(KEYS.enabled, partial.enabled ? "true" : "false");
   if (partial.hour !== undefined) setSetting(KEYS.hour, String(clampHour(partial.hour)));
-  if (partial.minCandidates !== undefined)
-    setSetting(KEYS.minCandidates, String(Math.max(0, Math.floor(partial.minCandidates))));
   if (partial.skipReview !== undefined)
     setSetting(KEYS.skipReview, partial.skipReview ? "true" : "false");
   return getAutopilotConfig();
@@ -289,21 +295,26 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   logOperation({
     kind: "publish",
     status: "started",
-    message: `자동 운전 시작 (min후보=${cfg.minCandidates}, 검수스킵=${cfg.skipReview})`,
+    message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준, 검수스킵=${cfg.skipReview})`,
   });
   let hasFailures = false;
 
-  // ① 후보 부족 시 자동 추천 -------------------------------------------------
+  // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
   try {
-    const candidates = countPublishCandidates();
-    if (candidates < cfg.minCandidates) {
-      const need = cfg.minCandidates - candidates;
+    const { daily, tomorrowScheduled, pipeline, need } = computeSuggestNeed();
+    if (need > 0) {
       logOperation({
         kind: "publish",
         status: "progress",
-        message: `발행 후보 ${candidates}개 < 최소 ${cfg.minCandidates}개 → 자동 추천(${need}개 목표)`,
+        message: `내일 예약 ${tomorrowScheduled}/${daily} + 예약 전 재고 ${pipeline} → 자동 추천(${need}개 목표)`,
       });
       await runSuggest(need);
+    } else {
+      logOperation({
+        kind: "publish",
+        status: "progress",
+        message: `내일 몫 충분 (예약 ${tomorrowScheduled} + 재고 ${pipeline} ≥ 하루 ${daily}건) — 추천 보충 없음`,
+      });
     }
   } catch (err) {
     hasFailures = true;
@@ -381,14 +392,38 @@ function logFail(stage: string, err: unknown) {
 // 단계 구현
 // ---------------------------------------------------------------------
 
-// "발행 후보" = 발행 파이프라인에 이미 올라가 있어 곧 나갈 글.
-// scheduler는 review_done을 슬롯에 분배하므로, 그 직전 단계들(초안 생성 중 포함)과
-// queued까지 합산해 "지금 굴릴 거리가 충분한가"를 본다.
-function countPublishCandidates(): number {
+// 보충 필요량 = 하루 발행 설정 − 내일 예약 수 − 예약 전 재고.
+// "내일 슬롯을 하루 발행 수만큼 채웠는가"만 본다 — 오늘 발행분·모레 이후 예약은 세지 않는다.
+// 예약 전 재고(queued~review_done)를 빼는 이유: 이 글들은 이번 실행 ④에서 내일 슬롯부터
+// 채워지므로, 안 빼면 검수 대기 글이 쌓일 때마다 중복 생성이 폭주한다.
+function computeSuggestNeed(): { daily: number; tomorrowScheduled: number; pipeline: number; need: number } {
+  const daily = getSettings().daily_publish_count;
+  const tomorrowScheduled = tomorrowScheduledCount();
+  const pipeline = pendingPipelineCount();
+  return { daily, tomorrowScheduled, pipeline, need: Math.max(0, daily - tomorrowScheduled - pipeline) };
+}
+
+// 내일(로컬 날짜) 예약된 발행 수. scheduled_at은 ISO(UTC) 문자열이라 로컬 자정 경계를 ISO로 변환해 비교.
+function tomorrowScheduledCount(): number {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2);
+  const row = db()
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM publish_schedules
+       WHERE status IN ('pending','processing','submitted','submitted_unverified')
+         AND scheduled_at >= ? AND scheduled_at < ?`
+    )
+    .get(start.toISOString(), end.toISOString()) as { cnt: number };
+  return row.cnt;
+}
+
+// 아직 예약으로 전환되지 않은 파이프라인 글 수 (queued → 생성 중 → 검토 → 검토 완료).
+function pendingPipelineCount(): number {
   const row = db()
     .prepare(
       `SELECT COUNT(*) AS cnt FROM topics
-       WHERE status IN ('queued','drafting','thumbnailing','review','review_done','scheduled')`
+       WHERE status IN ('queued','drafting','thumbnailing','review','review_done')`
     )
     .get() as { cnt: number };
   return row.cnt;

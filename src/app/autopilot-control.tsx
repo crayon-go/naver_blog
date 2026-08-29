@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 interface AutopilotConfig {
   enabled: boolean;
   hour: number;
-  minCandidates: number;
   skipReview: boolean;
   preview?: AutopilotPreview;
 }
@@ -15,6 +14,8 @@ interface AutopilotConfig {
 interface AutopilotPreview {
   running: boolean;
   publishCandidates: number;
+  dailyTarget: number;
+  tomorrowScheduled: number;
   queued: number;
   review: number;
   reviewDone: number;
@@ -152,19 +153,10 @@ export function AutopilotControl() {
                 </select>
               </div>
 
-              <label className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-zinc-600 dark:text-zinc-300">발행 후보 최소 개수</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={cfg.minCandidates}
-                  disabled={saving}
-                  onChange={(e) => patch({ minCandidates: Math.max(0, Number(e.target.value)) })}
-                  className="w-16 rounded-md border border-zinc-300 bg-white px-2 py-1 text-right dark:border-zinc-700 dark:bg-zinc-950"
-                />
-              </label>
-              <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">부족하면 자동 추천으로 채웁니다.</p>
-
+              <p className="text-[10px] leading-snug text-zinc-400">
+                생성·예약 개수는 메인의 &lsquo;하루 발행 설정&rsquo;을 따릅니다 — 내일 예약분이 하루 발행 수에 모자라면
+                그 부족분만큼 글을 만들어 내일 슬롯을 채웁니다.
+              </p>
               <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
                 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 설정합니다.
               </p>
@@ -213,7 +205,7 @@ function AutopilotPreviewBox({ preview }: { preview: AutopilotPreview }) {
         </span>
       </div>
       <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
-        <PreviewStat label="후보" value={preview.publishCandidates} />
+        <PreviewStat label="내일 예약" value={`${preview.tomorrowScheduled}/${preview.dailyTarget}`} />
         <PreviewStat label="대기" value={preview.queued} />
         <PreviewStat label="검토" value={preview.review} />
         <PreviewStat label="예약대기" value={preview.reviewDone} />

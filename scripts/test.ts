@@ -2384,6 +2384,9 @@ function testCreatorAdvisorArticleMetricsStorage() {
 function testAutopilotPreview() {
   const preview = getAutopilotPreview(getAutopilotConfig());
   assert.equal(typeof preview.publishCandidates, "number");
+  // 보충 기준은 메인 '하루 발행 설정' 하나 — 내일 예약분과 함께 미리보기에 노출돼야 한다.
+  assert.equal(typeof preview.dailyTarget, "number");
+  assert.equal(typeof preview.tomorrowScheduled, "number");
   assert.ok(Array.isArray(preview.warnings));
   assert.ok(Array.isArray(preview.nextSteps));
   assert.ok(Array.isArray(preview.plan));
