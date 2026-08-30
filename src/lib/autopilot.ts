@@ -8,7 +8,8 @@
 // 하루 한 번 도는 일:
 //   ① 내일 몫 부족 → 자동 추천(suggest)으로 부족분만 queued 토픽 보충
 //   ② queued 토픽 → 초안 + 썸네일 생성
-//   ③ (검수 스킵 옵션이면) review → review_done 자동 승격
+//   ③ review → review_done 자동 승격 (품질 게이트 통과분만 — 사람 검수는 기본으로 거치지 않는다.
+//      2026-08-30 사용자 결정: 자동 발행은 무검수가 당연한 기본이라 on/off 옵션을 없앴다.)
 //   ④ planAndPersistSchedules → runScheduledRegistrations 로 네이버 예약발행
 //      (스케줄러가 내일부터 슬롯을 채우므로 ①의 보충분이 곧 내일 발행분이 된다)
 //
@@ -41,7 +42,6 @@ import { startImageGeneration } from "./image-generation";
 export interface AutopilotConfig {
   enabled: boolean; // 자동 운전 on/off
   hour: number; // 실행 시각(시, 로컬). 분은 0 고정 — 하루 1회면 충분.
-  skipReview: boolean; // true면 review → review_done 자동 승격(검수 스킵)
 }
 
 export interface AutopilotPreview {
@@ -75,14 +75,12 @@ export interface AutopilotPlanStep {
 const KEYS = {
   enabled: "autopilot_enabled",
   hour: "autopilot_hour",
-  skipReview: "autopilot_skip_review",
   lastRunDate: "autopilot_last_run_date", // 하루 1회 가드(이력은 별도 테이블 없이 settings로)
 } as const;
 
 const DEFAULTS: AutopilotConfig = {
   enabled: false, // 안전 기본값 — 명시적으로 켜야 돈다.
   hour: 6, // 새벽에 한 번 돌려 다음날 발행 큐를 채운다.
-  skipReview: false, // 기본은 사람 검수를 거치도록.
 };
 
 function getRaw(key: string): string | undefined {
@@ -96,7 +94,6 @@ export function getAutopilotConfig(): AutopilotConfig {
   return {
     enabled: getRaw(KEYS.enabled) === "true" ? true : DEFAULTS.enabled,
     hour: clampHour(Number(getRaw(KEYS.hour) ?? DEFAULTS.hour)),
-    skipReview: getRaw(KEYS.skipReview) === "true" ? true : DEFAULTS.skipReview,
   };
 }
 
@@ -205,7 +202,7 @@ export function getAutopilotStatusRow(): AutopilotStatusRow {
   };
 }
 
-export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig()): AutopilotPreview {
+export function getAutopilotPreview(): AutopilotPreview {
   const conn = db();
   const counts = conn
     .prepare(
@@ -236,7 +233,7 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
   if (runningPublishJob()) warnings.push("예약 등록 작업이 실행 중입니다.");
   // 이웃 자동화와 예약발행은 같은 네이버 세션 락을 쓴다 — 겹치면 발행이 양보·대기한다.
   if (runningNeighborJob()) warnings.push("이웃 자동화가 실행 중입니다.");
-  if (cfg.skipReview && lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다.`);
+  if (lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다(품질 게이트가 보류시킵니다).`);
   if (publishedWithUrl > 0 && metricsCoverage < 30) warnings.push(`성과 수집 커버리지가 낮습니다(${metricsCoverage}%).`);
 
   plan.push({
@@ -268,13 +265,14 @@ export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig())
   });
   plan.push({
     type: "promote-review",
-    label: "검토 스킵 승격",
+    label: "자동 검수 승격",
     count: count("review"),
-    enabled: cfg.skipReview && count("review") > 0,
-    detail: cfg.skipReview ? "review 글을 review_done으로 승격" : "검토 스킵이 꺼져 있어 실행하지 않습니다.",
-    warnings: cfg.skipReview && lowQualityReview > 0 ? [`품질 점검 낮음 ${lowQualityReview}건 포함`] : [],
+    enabled: count("review") > 0,
+    detail: "품질 게이트를 통과한 review 글을 review_done으로 승격",
+    warnings: lowQualityReview > 0 ? [`품질 점검 낮음 ${lowQualityReview}건은 보류되어 사람 검수를 기다립니다.`] : [],
   });
-  const publishCount = count("review_done") + (cfg.skipReview ? count("review") : 0);
+  // review 글도 ③에서 승격되므로 발행 후보에 포함 — 단 품질 미달분은 보류되니 뺀 추정치.
+  const publishCount = count("review_done") + Math.max(0, count("review") - lowQualityReview);
   plan.push({
     type: "publish",
     label: "예약 등록",
@@ -315,10 +313,10 @@ function isLowQualityReport(raw: string | null): boolean {
   }
 }
 
-export function startAutopilotRunInBackground(cfg: AutopilotConfig = getAutopilotConfig()): { started: boolean; message?: string } {
+export function startAutopilotRunInBackground(): { started: boolean; message?: string } {
   if (globalThis.__autopilotRunning__) return { started: false, message: "자동 실행이 이미 진행 중입니다." };
   globalThis.__autopilotRunning__ = true;
-  runAutopilotOnce(cfg)
+  runAutopilotOnce()
     .catch((e) => console.warn("[autopilot] manual run 실패", e))
     .finally(() => {
       globalThis.__autopilotRunning__ = false;
@@ -329,8 +327,6 @@ export function startAutopilotRunInBackground(cfg: AutopilotConfig = getAutopilo
 export function setAutopilotConfig(partial: Partial<AutopilotConfig>): AutopilotConfig {
   if (partial.enabled !== undefined) setSetting(KEYS.enabled, partial.enabled ? "true" : "false");
   if (partial.hour !== undefined) setSetting(KEYS.hour, String(clampHour(partial.hour)));
-  if (partial.skipReview !== undefined)
-    setSetting(KEYS.skipReview, partial.skipReview ? "true" : "false");
   return getAutopilotConfig();
 }
 
@@ -387,20 +383,20 @@ async function tickAutopilot() {
   setSetting(KEYS.lastRunDate, today);
   globalThis.__autopilotRunning__ = true;
   try {
-    await runAutopilotOnce(cfg);
+    await runAutopilotOnce();
   } finally {
     globalThis.__autopilotRunning__ = false;
   }
 }
 
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
-export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig()) {
+export async function runAutopilotOnce() {
   const startedAtMs = Date.now();
   globalThis.__autopilotStartedAt__ = startedAtMs;
   logOperation({
     kind: "publish",
     status: "started",
-    message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준, 검수스킵=${cfg.skipReview})`,
+    message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`,
     detail: { jobKind: "autopilot", startedAt: new Date(startedAtMs).toISOString() },
   });
   let hasFailures = false;
@@ -459,35 +455,21 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   }
 
   // ③ 자동 검수: 품질 게이트 통과분만 review → review_done 승격 ---------------
-  if (cfg.skipReview) {
-    try {
-      const { promoted, held } = promoteReviewToDone();
-      counts.promoted = promoted;
-      if (promoted > 0 || held > 0) {
-        logOperation({
-          kind: "publish",
-          status: held > 0 ? "warn" : "progress",
-          message: `자동 검수: 승격 ${promoted}건${held > 0 ? `, 품질 게이트 보류 ${held}건(사람 검수 필요)` : ""}`,
-        });
-      }
-    } catch (err) {
-      hasFailures = true;
-      logFail("검수 자동 승격", err);
-    }
-  } else {
-    // 검수 스킵이 꺼져 있으면 이번에 생성된 글은 review에 머문다(의도된 안전 동작).
-    // ④는 이전에 사람이 검토 완료(review_done)한 글만 발행하므로, 이번에 만든 글은
-    // 다음 검토 후에야 발행된다는 점을 로그로 남겨 "왜 발행이 0건이지?" 혼란을 줄인다.
-    const reviewing = db()
-      .prepare("SELECT COUNT(*) AS cnt FROM topics WHERE status = 'review'")
-      .get() as { cnt: number };
-    if (reviewing.cnt > 0) {
+  // 사람 검수는 거치지 않는다(자동 발행의 기본). 다만 품질 게이트 미달 글은 승격하지 않고
+  // review에 남겨 사람 검수를 기다린다 — 저품질 글이 무검수로 나가는 것만 막는 최소 장치.
+  try {
+    const { promoted, held } = promoteReviewToDone();
+    counts.promoted = promoted;
+    if (promoted > 0 || held > 0) {
       logOperation({
         kind: "publish",
-        status: "progress",
-        message: `검수 대기 ${reviewing.cnt}건 — 검수 스킵이 꺼져 있어 이번엔 발행되지 않습니다(사람 검토 후 발행).`,
+        status: held > 0 ? "warn" : "progress",
+        message: `자동 검수: 승격 ${promoted}건${held > 0 ? `, 품질 게이트 보류 ${held}건(사람 검수 필요)` : ""}`,
       });
     }
+  } catch (err) {
+    hasFailures = true;
+    logFail("검수 자동 승격", err);
   }
 
   // ④ 예약 분배 + 네이버 예약발행 -------------------------------------------

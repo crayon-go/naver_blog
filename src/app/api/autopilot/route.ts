@@ -15,7 +15,7 @@ export async function GET() {
   const config = getAutopilotConfig();
   return NextResponse.json({
     ...config,
-    preview: getAutopilotPreview(config),
+    preview: getAutopilotPreview(),
     // 발행 파이프라인(추천→초안→이미지→예약) 진행을 드롭다운에서 실시간으로 보여준다.
     logs: listRecentOperations(["publish", "draft", "images"], 12),
     // ticker가 낡은 코드로 돌고 있는지(= 재시작 필요) 판단용.
@@ -28,7 +28,7 @@ export async function PATCH(req: Request) {
   const config = setAutopilotConfig(body);
   return NextResponse.json({
     ...config,
-    preview: getAutopilotPreview(config),
+    preview: getAutopilotPreview(),
     logs: listRecentOperations(["publish", "draft", "images"], 12),
     tickerBoot: getTickerBootStatus(),
   });

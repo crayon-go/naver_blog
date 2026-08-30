@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 interface AutopilotConfig {
   enabled: boolean;
   hour: number;
-  skipReview: boolean;
   preview?: AutopilotPreview;
   logs?: OperationLogRow[];
   tickerBoot?: TickerBootStatus;
@@ -55,7 +54,7 @@ interface AutopilotPlanStep {
 }
 
 // 자동 운전 설정 컨트롤 — 헤더 드롭다운. 글 업로드 파이프라인 전용.
-// 매일 설정 시각에 [후보 부족 시 추천 → 초안·썸네일 생성 → (검수 스킵) → 예약발행]을
+// 매일 설정 시각에 [후보 부족 시 추천 → 초안·썸네일 생성 → 자동 검수 승격 → 예약발행]을
 // 사람 개입 없이 수행한다. 서버 ticker(instrumentation.ts → autopilot.ts)가 실제 실행을 담당.
 // 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 따로 설정한다.
 export function AutopilotControl() {
@@ -195,24 +194,11 @@ export function AutopilotControl() {
                 그 부족분만큼 글을 만들어 내일 슬롯을 채웁니다.
               </p>
               <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
+                생성된 글은 사람 검수 없이 바로 예약됩니다 — 품질 점검 미달 글만 검토 목록에 남습니다.
+              </p>
+              <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
                 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 설정합니다.
               </p>
-
-              <label className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs dark:border-red-900 dark:bg-red-950/40">
-                <input
-                  type="checkbox"
-                  checked={cfg.skipReview}
-                  disabled={saving}
-                  onChange={(e) => patch({ skipReview: e.target.checked })}
-                  className="mt-0.5 h-3.5 w-3.5 accent-red-600"
-                />
-                <span>
-                  <span className="block font-medium text-red-700 dark:text-red-300">검토 없이 예약 등록</span>
-                  <span className="block text-[10px] leading-snug text-red-600/80 dark:text-red-400/80">
-                    생성된 글이 사람 확인 없이 예약됩니다. 품질 확인이 필요한 경우 끄세요.
-                  </span>
-                </span>
-              </label>
 
               {cfg.preview && <AutopilotPreviewBox preview={cfg.preview} />}
 

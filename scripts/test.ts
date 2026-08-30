@@ -32,7 +32,7 @@ import {
   waitInterval,
 } from "../src/lib/automation-interval";
 import { getLatestCreatorAdvisorSnapshot, parseCreatorAdvisorText, saveCreatorAdvisorArticleMetrics, saveCreatorAdvisorDetailSnapshot, saveCreatorAdvisorSnapshot } from "../src/lib/creator-advisor";
-import { getAutopilotConfig, getAutopilotPreview, listAutopilotRuns } from "../src/lib/autopilot";
+import { getAutopilotPreview, listAutopilotRuns } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
 import { publishedTargetOrderSql } from "../src/lib/post-metrics";
 import { classifyCluster } from "../src/lib/topic-clusters";
@@ -242,6 +242,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "autopilot: builds preview", fn: testAutopilotPreview },
   { name: "post-metrics: prioritizes unmeasured targets", fn: testPostMetricsTargetOrder },
   { name: "autopilot: preview exposes metrics coverage", fn: testAutopilotPreviewMetrics },
+  { name: "autopilot: always promotes review without a skip toggle", fn: testAutopilotAlwaysPromotes },
   { name: "ticker-boot: flags modules changed after boot", fn: testStaleTickerModules },
   { name: "topic-clusters: classifies cluster recommendation", fn: testTopicClusterClassification },
   { name: "inflow-keywords: scores keyword opportunity", fn: testInflowKeywordScoring },
@@ -2390,7 +2391,7 @@ function testCreatorAdvisorArticleMetricsStorage() {
 }
 
 function testAutopilotPreview() {
-  const preview = getAutopilotPreview(getAutopilotConfig());
+  const preview = getAutopilotPreview();
   assert.equal(typeof preview.publishCandidates, "number");
   // 보충 기준은 메인 '하루 발행 설정' 하나 — 내일 예약분과 함께 미리보기에 노출돼야 한다.
   assert.equal(typeof preview.dailyTarget, "number");
@@ -2408,8 +2409,21 @@ function testPostMetricsTargetOrder() {
   assert.match(sql, /julianday\(COALESCE\(lastMeasuredAt/);
 }
 
+// 자동 발행은 사람 검수를 거치지 않는 것이 기본 — '검토 없이 예약 등록' 옵션은 없앴다(2026-08-30).
+// 승격은 항상 돌고, 품질 게이트 미달 글만 review에 남는다.
+async function testAutopilotAlwaysPromotes() {
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/autopilot.ts"), "utf8");
+  assert.doesNotMatch(source, /skipReview|autopilot_skip_review/);
+  const ui = await fs.readFile(path.join(process.cwd(), "src/app/autopilot-control.tsx"), "utf8");
+  assert.doesNotMatch(ui, /skipReview|검토 없이 예약 등록/);
+  const step = getAutopilotPreview().plan.find((s) => s.type === "promote-review");
+  assert.ok(step, "promote-review 단계가 있어야 한다");
+  assert.match(step.detail, /품질 게이트/);
+  assert.equal(step.enabled, step.count > 0);
+}
+
 function testAutopilotPreviewMetrics() {
-  const preview = getAutopilotPreview(getAutopilotConfig());
+  const preview = getAutopilotPreview();
   assert.equal(typeof preview.metricsCoverage, "number");
   assert.equal(typeof preview.measuredPosts, "number");
   assert.equal(typeof preview.publishedWithUrl, "number");
