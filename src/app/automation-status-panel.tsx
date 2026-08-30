@@ -214,14 +214,24 @@ function LastRunText({
   schedule?: ScheduleInfo;
   run: RunEntry | null;
 }) {
-  // 켜져 있고 오늘 아직 안 돌았으면 예정 안내를 앞에 붙인다.
   const today = new Date();
   const todayStr = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
+  // 켜져 있고 오늘 아직 안 돌았으면 예정 안내를 앞에 붙인다.
   const pendingToday = enabled && schedule && schedule.lastRunDate !== todayStr;
+  // 오늘 이미 실행됨(하루 1회 소진) — 표시할 실행 기록이 오늘 것이 아니면 명시한다.
+  // "실행 이력 없음"만 보이면 정상 소진인지 문제인지 구분이 안 된다(2026-08-30 사용자 지적).
+  const ranToday = enabled && schedule && schedule.lastRunDate === todayStr;
+  const runIsToday = run?.startedAt ? md(run.startedAt) === `${today.getMonth() + 1}/${today.getDate()}` : false;
 
   return (
     <>
       {pendingToday && <span className="text-violet-600 dark:text-violet-400">오늘 {pad2(schedule.hour)}:{pad2(schedule.minute)} 예정 · </span>}
+      {ranToday && !runIsToday && (
+        <span className="text-emerald-600 dark:text-emerald-400">
+          오늘 실행됨 — 하루 1회 소진, 다음은 내일 {pad2(schedule.hour)}:{pad2(schedule.minute)}
+          {run ? " · " : ""}
+        </span>
+      )}
       {run ? (
         <>
           <span className={cn("font-semibold", runTone(run.status))}>{runLabel(run.status)}</span>
@@ -235,6 +245,8 @@ function LastRunText({
             <span className="text-zinc-500"> · {run.message}</span>
           ) : null}
         </>
+      ) : ranToday ? (
+        <span className="text-zinc-400">(상세 기록은 다음 실행부터 저장됩니다)</span>
       ) : (
         <span className="text-zinc-400">실행 이력 없음</span>
       )}
