@@ -32,7 +32,7 @@ import {
   waitInterval,
 } from "../src/lib/automation-interval";
 import { getLatestCreatorAdvisorSnapshot, parseCreatorAdvisorText, saveCreatorAdvisorArticleMetrics, saveCreatorAdvisorDetailSnapshot, saveCreatorAdvisorSnapshot } from "../src/lib/creator-advisor";
-import { getAutopilotConfig, getAutopilotPreview } from "../src/lib/autopilot";
+import { getAutopilotConfig, getAutopilotPreview, listAutopilotRuns } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
 import { publishedTargetOrderSql } from "../src/lib/post-metrics";
 import { classifyCluster } from "../src/lib/topic-clusters";
@@ -293,6 +293,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
+  { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
   { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
 
@@ -4431,6 +4432,66 @@ function testRunningJobCounter() {
   } finally {
     emitFinal(job, "cancelled", "cancelled", { message: "테스트 정리" });
     removeJob(key);
+  }
+}
+
+// 자동 운전 실행 이력 — 종료 로그(jobKind=autopilot)만 읽고, 단계별 개수를 note로 요약.
+// 시작 로그(endedAt 없음)는 제외, warn(일부 실패)은 완료로 분류하되 note에 표시.
+function testListAutopilotRuns() {
+  const conn = db();
+  const ids: number[] = [];
+  try {
+    const insert = conn.prepare(
+      "INSERT INTO operation_logs (kind, status, message, detail) VALUES ('publish', ?, ?, ?)"
+    );
+    // 시작 로그 — endedAt이 없으므로 목록에서 제외돼야 한다.
+    ids.push(
+      Number(
+        insert.run("started", "자동 운전 시작", JSON.stringify({ jobKind: "autopilot", startedAt: "2026-08-30T06:00:00.000Z" }))
+          .lastInsertRowid
+      )
+    );
+    ids.push(
+      Number(
+        insert.run(
+          "success",
+          "자동 운전 종료",
+          JSON.stringify({
+            jobKind: "autopilot",
+            startedAt: "2026-08-30T06:00:00.000Z",
+            endedAt: "2026-08-30T06:23:00.000Z",
+            durationMs: 1_380_000,
+            summary: { suggested: 6, drafted: 6, draftFailed: 0, promoted: 6, published: 6, publishFailed: 0 },
+          })
+        ).lastInsertRowid
+      )
+    );
+    ids.push(
+      Number(
+        insert.run(
+          "warn",
+          "자동 운전 종료(일부 단계 실패)",
+          JSON.stringify({
+            jobKind: "autopilot",
+            startedAt: "2026-08-31T06:00:00.000Z",
+            endedAt: "2026-08-31T06:10:00.000Z",
+            durationMs: 600_000,
+            summary: { suggested: 2, drafted: 1, draftFailed: 1, promoted: 1, published: 1, publishFailed: 0 },
+          })
+        ).lastInsertRowid
+      )
+    );
+
+    const runs = listAutopilotRuns(50).filter((run) => ids.includes(run.id));
+    assert.equal(runs.length, 2, "시작 로그는 제외하고 종료 로그만");
+    assert.equal(runs[0].status, "success", "warn은 완주한 실행 — 완료로 분류");
+    assert.equal(runs[0].note, "일부 단계 실패 · 추천 2 · 초안 1 · 승격 1 · 예약 1 · 초안 실패 1");
+    assert.equal(runs[1].note, "추천 6 · 초안 6 · 승격 6 · 예약 6");
+    assert.equal(runs[1].durationMs, 1_380_000);
+    assert.equal(runs[1].startedAt, "2026-08-30T06:00:00.000Z");
+    assert.equal(runs[1].endedAt, "2026-08-30T06:23:00.000Z");
+  } finally {
+    conn.prepare(`DELETE FROM operation_logs WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
   }
 }
 

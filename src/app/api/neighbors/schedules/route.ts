@@ -1,18 +1,21 @@
 import { NextResponse } from "next/server";
 import { listSchedules, saveSchedule, SCHEDULE_KINDS } from "@/lib/automation-schedule";
 import { listNeighborRuns } from "@/lib/neighbor-job";
+import { getAutopilotStatusRow } from "@/lib/autopilot";
 import type { NeighborJobKind } from "@/lib/job-registry";
 
 export const dynamic = "force-dynamic";
 
 // 이웃 자동화 자동실행 스케줄 — 자동화별 {enabled, hour, minute, params}.
 //   GET — 5종 전체 조회 (last_run_date·자동 선정 키워드·최근 실행 이력 포함)
+//         + 글 발행(자동 운전) 상태 — 메인 '자동실행 현황' 패널이 6종을 한 번에 읽는다.
 //   PUT — 한 종류 갱신. params는 해당 패널 UI 설정의 스냅샷.
 export async function GET() {
   return NextResponse.json({
     schedules: listSchedules(),
     // 패널 하단 '최근 실행' — 시작·완료 시각과 소요시간 (진행 중이면 맨 앞에 running).
     runs: Object.fromEntries(SCHEDULE_KINDS.map((kind) => [kind, listNeighborRuns(kind, 5)])),
+    autopilot: getAutopilotStatusRow(),
   });
 }
 

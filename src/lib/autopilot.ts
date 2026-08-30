@@ -24,8 +24,8 @@
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
 
 import { db, getSettings, setSetting } from "./db";
-import { logOperation } from "./operation-log";
-import { runningNeighborJob } from "./neighbor-job";
+import { listRecentOperations, logOperation } from "./operation-log";
+import { runningNeighborJob, type NeighborRunEntry } from "./neighbor-job";
 import { startPublishJob, runningPublishJob } from "./publish-job";
 import { waitForJobFinal } from "./job-registry";
 import { SUGGEST_CATEGORIES, categorySuggestWeight } from "./anthropic";
@@ -102,6 +102,107 @@ export function getAutopilotConfig(): AutopilotConfig {
 
 export function isAutopilotRunning(): boolean {
   return Boolean(globalThis.__autopilotRunning__);
+}
+
+// ---------------------------------------------------------------------
+// 실행 이력 — 메인 '자동실행 현황' 패널의 글 발행 줄.
+// 종료 로그(detail.jobKind='autopilot')에서 시각·소요시간·단계별 개수를 읽고,
+// 진행 중이면 최신 파이프라인 로그를 현재 단계로 붙인다. 이웃 자동화와 같은 entry 모양.
+// ---------------------------------------------------------------------
+
+const AUTOPILOT_SUMMARY_LABELS: [key: string, label: string][] = [
+  ["suggested", "추천"],
+  ["drafted", "초안"],
+  ["promoted", "승격"],
+  ["published", "예약"],
+  ["draftFailed", "초안 실패"],
+  ["publishFailed", "예약 실패"],
+];
+
+function autopilotSummaryNote(detail: Record<string, unknown>): string | null {
+  const summary = detail.summary;
+  if (!summary || typeof summary !== "object") return null;
+  const counts = summary as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const [key, label] of AUTOPILOT_SUMMARY_LABELS) {
+    const n = Number(counts[key]);
+    if (Number.isFinite(n) && n > 0) parts.push(`${label} ${n}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "변경 없음 (내일 몫이 이미 충분)";
+}
+
+export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
+  const rows = db()
+    .prepare(
+      `SELECT id, status, message, detail
+       FROM operation_logs
+       WHERE kind = 'publish'
+         AND json_extract(detail, '$.jobKind') = 'autopilot'
+         AND json_extract(detail, '$.endedAt') IS NOT NULL
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(limit) as { id: number; status: string; message: string; detail: string | null }[];
+
+  const entries: NeighborRunEntry[] = rows.map((row) => {
+    let detail: Record<string, unknown> = {};
+    try {
+      detail = row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : {};
+    } catch {
+      detail = {};
+    }
+    const note = autopilotSummaryNote(detail);
+    return {
+      id: row.id,
+      // warn = 일부 단계 실패지만 완주는 했다 — note에 사유가 붙으니 완료로 분류.
+      status: row.status === "failed" ? "failed" : "success",
+      message: row.message,
+      startedAt: typeof detail.startedAt === "string" ? detail.startedAt : null,
+      endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
+      durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
+      target: null,
+      done: null,
+      processed: null,
+      note: row.status === "warn" ? ["일부 단계 실패", note].filter(Boolean).join(" · ") : note,
+    };
+  });
+
+  if (isAutopilotRunning()) {
+    const startedAt = globalThis.__autopilotStartedAt__;
+    entries.unshift({
+      id: -1,
+      status: "running",
+      message: "자동 운전 진행 중",
+      startedAt: startedAt ? new Date(startedAt).toISOString() : null,
+      endedAt: null,
+      durationMs: startedAt ? Date.now() - startedAt : null,
+      target: null,
+      done: null,
+      processed: null,
+      // 현재 단계 = 발행 파이프라인(추천→초안→이미지→예약)의 최신 로그 한 줄.
+      note: listRecentOperations(["publish", "draft", "images"], 1)[0]?.message ?? null,
+    });
+  }
+  return entries.slice(0, limit);
+}
+
+export interface AutopilotStatusRow {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  lastRunDate: string | null;
+  runs: NeighborRunEntry[];
+}
+
+export function getAutopilotStatusRow(): AutopilotStatusRow {
+  const cfg = getAutopilotConfig();
+  return {
+    enabled: cfg.enabled,
+    hour: cfg.hour,
+    minute: 0,
+    lastRunDate: getRaw(KEYS.lastRunDate) ?? null,
+    runs: listAutopilotRuns(5),
+  };
 }
 
 export function getAutopilotPreview(cfg: AutopilotConfig = getAutopilotConfig()): AutopilotPreview {
@@ -246,6 +347,8 @@ declare global {
   // dev hot-reload에도 tick 루프/실행 중 플래그가 중복 생성되지 않도록 globalThis에 보관.
   var __autopilotTimer__: NodeJS.Timeout | undefined;
   var __autopilotRunning__: boolean | undefined;
+  // 진행 중 실행의 시작 시각(ms) — 현황 패널의 경과 시간 표시용.
+  var __autopilotStartedAt__: number | undefined;
 }
 
 export function startAutopilotTicker() {
@@ -292,17 +395,23 @@ async function tickAutopilot() {
 
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
 export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig()) {
+  const startedAtMs = Date.now();
+  globalThis.__autopilotStartedAt__ = startedAtMs;
   logOperation({
     kind: "publish",
     status: "started",
     message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준, 검수스킵=${cfg.skipReview})`,
+    detail: { jobKind: "autopilot", startedAt: new Date(startedAtMs).toISOString() },
   });
   let hasFailures = false;
+  // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
+  const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0 };
 
   // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
   // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
   // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — pipeline이 새 queued를
   // 반영하므로 매회 부족분만 다시 요청한다.
+  const pipelineBefore = pendingPipelineCount();
   try {
     for (let attempt = 1; attempt <= 3; attempt++) {
       const { daily, tomorrowScheduled, pipeline, need } = computeSuggestNeed();
@@ -324,6 +433,7 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
       await runSuggest(need);
     }
     const finalNeed = computeSuggestNeed();
+    counts.suggested = Math.max(0, finalNeed.pipeline - pipelineBefore);
     if (finalNeed.need > 0) {
       hasFailures = true;
       logOperation({
@@ -339,8 +449,10 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
 
   // ② queued 토픽 → 초안 + 썸네일 생성 ---------------------------------------
   try {
-    const failed = await generateQueuedDrafts();
-    if (failed > 0) hasFailures = true;
+    const drafts = await generateQueuedDrafts();
+    counts.drafted = drafts.total - drafts.failed;
+    counts.draftFailed = drafts.failed;
+    if (drafts.failed > 0) hasFailures = true;
   } catch (err) {
     hasFailures = true;
     logFail("초안·썸네일 생성", err);
@@ -350,6 +462,7 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   if (cfg.skipReview) {
     try {
       const { promoted, held } = promoteReviewToDone();
+      counts.promoted = promoted;
       if (promoted > 0 || held > 0) {
         logOperation({
           kind: "publish",
@@ -383,6 +496,8 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
   // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
   try {
     const summary = await runPublishViaJob();
+    counts.published = summary.success;
+    counts.publishFailed = summary.failed;
     if (summary.failed > 0) hasFailures = true;
   } catch (err) {
     hasFailures = true;
@@ -393,6 +508,14 @@ export async function runAutopilotOnce(cfg: AutopilotConfig = getAutopilotConfig
     kind: "publish",
     status: hasFailures ? "warn" : "success",
     message: hasFailures ? "자동 운전 종료(일부 단계 실패)" : "자동 운전 종료",
+    // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
+    detail: {
+      jobKind: "autopilot",
+      startedAt: new Date(startedAtMs).toISOString(),
+      endedAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAtMs,
+      summary: counts,
+    },
   });
 }
 
@@ -468,13 +591,16 @@ async function runSuggest(need: number) {
 }
 
 // queued 토픽 각각에 대해 공통 generation service로 초안 → 이미지를 순차 생성.
-async function generateQueuedDrafts(): Promise<number> {
+async function generateQueuedDrafts(): Promise<{ total: number; failed: number }> {
   const topics = db()
     .prepare("SELECT id, title FROM topics WHERE status = 'queued' ORDER BY sort_order, id")
     .all() as { id: number; title: string }[];
 
   let failed = 0;
+  // 타임아웃 조기 종료 시 시도조차 못 한 토픽을 "생성됨"으로 세지 않도록 시도 수를 센다.
+  let attempted = 0;
   for (const t of topics) {
+    attempted++;
     try {
       const draftJob = startDraftGeneration(t.id);
       if (!draftJob.ok) throw new Error(draftJob.error);
@@ -496,10 +622,10 @@ async function generateQueuedDrafts(): Promise<number> {
       logFail(`초안·썸네일(토픽 ${t.id})`, err);
       failed++;
       // 타임아웃 작업은 서버에서 계속 실행될 수 있으므로 다음 생성과 중첩하지 않는다.
-      if (err instanceof GenerationTimeoutError) return failed;
+      if (err instanceof GenerationTimeoutError) return { total: attempted, failed };
     }
   }
-  return failed;
+  return { total: attempted, failed };
 }
 
 // review 상태 토픽을 품질 게이트 통과분만 review_done으로 승격(gated 자동 검수).

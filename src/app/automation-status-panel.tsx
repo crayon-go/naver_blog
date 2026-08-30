@@ -48,25 +48,42 @@ const KIND_LABELS: Record<string, string> = {
   "neighbor-request": "서로이웃 신청",
 };
 
+// 글 발행(자동 운전) — API가 스케줄과 같은 모양으로 내려주는 6번째 줄.
+interface AutopilotRow {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  lastRunDate: string | null;
+  runs: RunEntry[];
+}
+
 export function AutomationStatusPanel() {
   const [schedules, setSchedules] = useState<Record<string, ScheduleInfo>>({});
   const [runs, setRuns] = useState<Record<string, RunEntry[]>>({});
+  const [autopilot, setAutopilot] = useState<AutopilotRow | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const res = await fetch("/api/neighbors/schedules", { cache: "no-store" });
       if (!res.ok) return;
-      const data = (await res.json()) as { schedules: ScheduleInfo[]; runs?: Record<string, RunEntry[]> };
+      const data = (await res.json()) as {
+        schedules: ScheduleInfo[];
+        runs?: Record<string, RunEntry[]>;
+        autopilot?: AutopilotRow;
+      };
       setSchedules(Object.fromEntries(data.schedules.map((s) => [s.kind, s])));
       if (data.runs) setRuns(data.runs);
+      if (data.autopilot) setAutopilot(data.autopilot);
       setLoaded(true);
     } catch {
       // 조회 실패는 치명적이지 않음
     }
   }, []);
 
-  const anyRunning = Object.values(runs).some((list) => list.some((run) => run.status === "running"));
+  const autopilotRunning = autopilot?.runs?.[0]?.status === "running";
+  const anyRunning =
+    autopilotRunning || Object.values(runs).some((list) => list.some((run) => run.status === "running"));
   useEffect(() => {
     const initial = window.setTimeout(load, 0);
     const timer = window.setInterval(load, anyRunning ? 10_000 : 30_000);
@@ -76,15 +93,17 @@ export function AutomationStatusPanel() {
     };
   }, [load, anyRunning]);
 
-  const enabledCount = KIND_ORDER.filter((kind) => schedules[kind]?.enabled).length;
-  const runningCount = KIND_ORDER.filter((kind) => runs[kind]?.[0]?.status === "running").length;
+  const enabledCount =
+    KIND_ORDER.filter((kind) => schedules[kind]?.enabled).length + (autopilot?.enabled ? 1 : 0);
+  const runningCount =
+    KIND_ORDER.filter((kind) => runs[kind]?.[0]?.status === "running").length + (autopilotRunning ? 1 : 0);
 
   return (
     <Card>
       <CardHeader className="pb-3">
         <div>
-          <CardTitle>이웃 자동실행 현황</CardTitle>
-          <CardDescription>하트·댓글·신청 자동화 5종의 오늘 상태 — 설정은 이웃 자동화 페이지에서.</CardDescription>
+          <CardTitle>자동실행 현황</CardTitle>
+          <CardDescription>글 발행과 하트·댓글·신청 자동화 6종의 오늘 상태.</CardDescription>
         </div>
         <div className="flex items-center gap-1.5">
           {runningCount > 0 && (
@@ -93,12 +112,12 @@ export function AutomationStatusPanel() {
               진행 중 {runningCount}
             </Badge>
           )}
-          <Badge tone={enabledCount > 0 ? "emerald" : "zinc"}>켜짐 {enabledCount}/5</Badge>
+          <Badge tone={enabledCount > 0 ? "emerald" : "zinc"}>켜짐 {enabledCount}/6</Badge>
           <Link
             href="/neighbors"
             className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
           >
-            설정 →
+            이웃 설정 →
           </Link>
         </div>
       </CardHeader>
@@ -107,6 +126,20 @@ export function AutomationStatusPanel() {
           <div className="py-4 text-center text-sm text-zinc-400">불러오는 중...</div>
         ) : (
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+            {autopilot && (
+              <AutomationRow
+                label="글 발행 (자동 운전)"
+                schedule={{
+                  kind: "autopilot",
+                  enabled: autopilot.enabled,
+                  hour: autopilot.hour,
+                  minute: autopilot.minute,
+                  lastRunDate: autopilot.lastRunDate,
+                  lastKeyword: null,
+                }}
+                lastRun={autopilot.runs[0] ?? null}
+              />
+            )}
             {KIND_ORDER.map((kind) => (
               <AutomationRow
                 key={kind}
