@@ -367,6 +367,17 @@ export function NumberField({
   );
 }
 
+// 패널 하단 '최근 실행' 한 건 — 서버(listNeighborRuns)가 operation_logs에서 계산해 내려준다.
+export interface AutomationRunEntry {
+  id: number;
+  status: "running" | "success" | "failed" | "cancelled";
+  message: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+  target: number | null;
+}
+
 // 자동화 패널 공용 "매일 자동실행" 설정 박스 — 플래그 + 시각(시/분).
 // 값은 서버(settings)에 저장되고, 패널 설정이 바뀌면 params 스냅샷도 함께 동기화된다.
 export function AutoRunSettings({
@@ -379,6 +390,7 @@ export function AutoRunSettings({
   autoKeyword,
   extraNote,
   saveState,
+  runs,
 }: {
   enabled: boolean;
   hour: number;
@@ -390,6 +402,7 @@ export function AutoRunSettings({
   autoKeyword?: { keyword: string | null; at: string | null } | null;
   extraNote?: string;
   saveState?: "saving" | "saved" | "error" | null;
+  runs?: AutomationRunEntry[];
 }) {
   return (
     <div
@@ -454,11 +467,84 @@ export function AutoRunSettings({
             {autoKeyword.at && ` · ${autoKeyword.at.slice(0, 16).replace("T", " ")}`}
           </div>
         )}
+        <div>목표 수(하트·댓글·신청)는 자동실행마다 설정값 ±5 범위에서 랜덤으로 정해집니다.</div>
         {saveState === "saving" && <div className="text-zinc-400">저장 중…</div>}
         {saveState === "error" && <div className="font-medium text-red-600 dark:text-red-400">자동실행 설정 저장 실패 — 네트워크를 확인해주세요.</div>}
       </div>
+      {runs && runs.length > 0 && (
+        <div className="mt-2.5 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+          <div className="mb-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">최근 실행</div>
+          <div className="space-y-1">
+            {runs.map((run) => (
+              <div key={run.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug text-zinc-500">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(run.status)} ${
+                    run.status === "running" ? "animate-pulse" : ""
+                  }`}
+                />
+                <span className={`font-medium ${runTextClass(run.status)}`}>{runStatusLabel(run.status)}</span>
+                <span className="tabular-nums">{runTimeRange(run)}</span>
+                {run.durationMs != null && (
+                  <span className="tabular-nums">
+                    · {durationLabel(run.durationMs)}
+                    {run.status === "running" ? " 경과" : ""}
+                  </span>
+                )}
+                {run.target != null && <span>· 목표 {run.target}</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+function runStatusLabel(status: AutomationRunEntry["status"]): string {
+  return { running: "진행 중", success: "완료", failed: "실패", cancelled: "취소" }[status];
+}
+
+function runDotClass(status: AutomationRunEntry["status"]): string {
+  return {
+    running: "bg-amber-500",
+    success: "bg-emerald-500",
+    failed: "bg-red-500",
+    cancelled: "bg-zinc-400",
+  }[status];
+}
+
+function runTextClass(status: AutomationRunEntry["status"]): string {
+  return {
+    running: "text-amber-600 dark:text-amber-400",
+    success: "text-emerald-700 dark:text-emerald-400",
+    failed: "text-red-600 dark:text-red-400",
+    cancelled: "text-zinc-500",
+  }[status];
+}
+
+// "8/30 11:00 → 11:42" — 시작·완료가 같은 날이면 완료는 시각만.
+function runTimeRange(run: AutomationRunEntry): string {
+  if (!run.startedAt) return "";
+  const start = new Date(run.startedAt);
+  if (Number.isNaN(start.getTime())) return "";
+  const startText = `${start.getMonth() + 1}/${start.getDate()} ${hm(start)}`;
+  if (!run.endedAt) return `${startText} 시작`;
+  const end = new Date(run.endedAt);
+  if (Number.isNaN(end.getTime())) return `${startText} 시작`;
+  const sameDay = start.getMonth() === end.getMonth() && start.getDate() === end.getDate();
+  return `${startText} → ${sameDay ? "" : `${end.getMonth() + 1}/${end.getDate()} `}${hm(end)}`;
+}
+
+function hm(d: Date): string {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function durationLabel(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}초`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}분`;
+  return `${Math.floor(totalMinutes / 60)}시간 ${totalMinutes % 60}분`;
 }
 
 export function statusLabel(status: string): string {

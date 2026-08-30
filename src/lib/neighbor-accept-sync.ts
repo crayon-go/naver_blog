@@ -7,10 +7,13 @@
 import { db } from "./db";
 import { collectMyBuddyIds } from "./naver-neighbor-comment";
 import { logOperation } from "./operation-log";
-import { runNaverOperation } from "./naver-operation-lock";
+import { NEIGHBOR_SHARED_GROUP, runNaverOperation } from "./naver-operation-lock";
 
 export async function syncAcceptedNeighbors(): Promise<{ buddies: number; newlyAccepted: number }> {
-  return runNaverOperation("neighbor-accept-sync", "서로이웃 수락 동기화", runSyncAcceptedNeighbors);
+  // 이웃 공유 그룹 — 신청이 끝난 직후 다른 이웃 자동화가 아직 돌고 있어도 동기화는 막히지 않는다.
+  return runNaverOperation("neighbor-accept-sync", "서로이웃 수락 동기화", runSyncAcceptedNeighbors, {
+    sharedGroup: NEIGHBOR_SHARED_GROUP,
+  });
 }
 
 async function runSyncAcceptedNeighbors(): Promise<{ buddies: number; newlyAccepted: number }> {

@@ -45,6 +45,8 @@ import { canTransitionTopicStatus, reviewCompletionIssues } from "../src/lib/top
 import { syncPublishedStatus } from "../src/lib/topics-query";
 import {
   currentNaverOperation,
+  NEIGHBOR_SHARED_GROUP,
+  releaseNaverOperation,
   runWithNaverOperation,
   tryAcquireNaverOperation,
 } from "../src/lib/naver-operation-lock";
@@ -55,7 +57,7 @@ import {
 } from "../src/lib/draft-image-lock";
 import { classifyImageJobResult } from "../src/lib/image-job-result";
 import { startPublishJob } from "../src/lib/publish-job";
-import { startNeighborJob } from "../src/lib/neighbor-job";
+import { listNeighborRuns, startNeighborJob } from "../src/lib/neighbor-job";
 import { POST as regenerateDraftImage } from "../src/app/api/drafts/[id]/body-images/regenerate/route";
 import { DELETE as deleteDraftImages } from "../src/app/api/drafts/[id]/thumbnails/route";
 import Database from "better-sqlite3";
@@ -167,7 +169,7 @@ import {
 } from "../src/lib/topic-intent-balance";
 import type { KeywordVolume } from "../src/lib/naver-searchad";
 import { mixKeywords as mixNeighborKeywords } from "../src/lib/neighbor-keywords";
-import { randomizedRequestLimit } from "../src/lib/automation-schedule";
+import { randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
 type TestFn = () => void | Promise<void>;
@@ -287,7 +289,9 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
-  { name: "automation-schedule: randomizes request limit within ±5", fn: testRandomizedRequestLimit },
+  { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
+  { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
+  { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
 
@@ -4289,17 +4293,112 @@ async function testAutomationIntervalContract() {
   );
 }
 
-// 자동실행 신청 수 랜덤화 — 설정 80이면 실제 목표는 75~85 사이, 최소 1 미만으로는 안 떨어진다.
-function testRandomizedRequestLimit() {
+// 자동실행 목표 수 랜덤화 — 설정 80이면 실제 목표는 75~85 사이, 최소 1 미만으로는 안 떨어진다.
+// 5종(신청·하트 2·댓글 2) 전부 목표 파라미터가 등록되어 있어야 한다(2026-08-30 전체 확대).
+async function testRandomizedTargetCount() {
   const seen = new Set<number>();
   for (let i = 0; i < 500; i++) {
-    const n = randomizedRequestLimit(80);
+    const n = randomizedTargetCount(80);
     assert.ok(n >= 75 && n <= 85, `80 ±5 범위를 벗어남: ${n}`);
     seen.add(n);
   }
   assert.ok(seen.size > 3, "랜덤화가 사실상 고정값이면 안 된다");
   for (let i = 0; i < 200; i++) {
-    assert.ok(randomizedRequestLimit(2) >= 1, "하한 1 보장");
+    assert.ok(randomizedTargetCount(2) >= 1, "하한 1 보장");
+  }
+
+  for (const kind of SCHEDULE_KINDS) {
+    const counter = SCHEDULE_COUNT_PARAM[kind];
+    assert.ok(counter?.key, `${kind}: 목표 파라미터 누락`);
+    assert.ok(counter.fallback >= 1, `${kind}: fallback은 1 이상`);
+  }
+  // 실행 엔진이 실제로 랜덤화를 태우는지 소스 계약으로 고정.
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
+  assert.match(source, /params\[counter\.key\] = randomizedTargetCount\(/, "스케줄 실행이 목표 수를 랜덤화해야 한다");
+}
+
+// 이웃 공유 락 — 이웃 자동화끼리는 겹쳐 돌고, 발행 같은 배타 작업과는 상호 배제(2026-08-30).
+function testSharedNeighborLock() {
+  const a = tryAcquireNaverOperation("neighbor-feed-like", "이웃새글 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
+  assert.ok(a && !a.reentrant, "첫 공유 lease 획득");
+  const b = tryAcquireNaverOperation("neighbor-search-like", "검색 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
+  assert.ok(b, "같은 공유 그룹은 함께 락을 쥘 수 있어야 한다");
+
+  // 공유 그룹이 쥐고 있는 동안 배타 작업은 못 들어온다.
+  assert.equal(tryAcquireNaverOperation("publish", "예약 발행"), null);
+  // 한 명이 놓아도 아직 점유 중이고, 같은 lease의 이중 release가 카운트를 망치지 않는다.
+  releaseNaverOperation(a!);
+  releaseNaverOperation(a!);
+  assert.equal(tryAcquireNaverOperation("publish", "예약 발행"), null);
+  // 마지막 보유자가 놓으면 완전히 풀린다.
+  releaseNaverOperation(b!);
+  assert.equal(currentNaverOperation(), undefined);
+
+  // 반대 방향: 배타 작업이 잡고 있으면 공유 그룹도 못 들어온다.
+  const exclusive = tryAcquireNaverOperation("publish", "예약 발행");
+  assert.ok(exclusive);
+  assert.equal(
+    tryAcquireNaverOperation("neighbor-comment", "서로이웃 댓글", { sharedGroup: NEIGHBOR_SHARED_GROUP }),
+    null
+  );
+  releaseNaverOperation(exclusive!);
+  assert.equal(currentNaverOperation(), undefined);
+}
+
+// 패널 '최근 실행' 목록 — 종료 로그의 jobKind·시각·소요시간을 kind별로 최신순 조회.
+function testListNeighborRuns() {
+  const conn = db();
+  const ids: number[] = [];
+  try {
+    const insert = conn.prepare(
+      "INSERT INTO operation_logs (kind, status, message, detail) VALUES ('neighbor', ?, ?, ?)"
+    );
+    ids.push(
+      Number(
+        insert.run(
+          "success",
+          "검색 하트 완료",
+          JSON.stringify({
+            jobKind: "neighbor-search-like",
+            startedAt: "2026-08-30T02:00:00.000Z",
+            endedAt: "2026-08-30T02:40:00.000Z",
+            durationMs: 2_400_000,
+            target: 48,
+          })
+        ).lastInsertRowid
+      )
+    );
+    ids.push(
+      Number(
+        insert.run(
+          "failed",
+          "검색 하트 실패: 세션 만료",
+          JSON.stringify({
+            jobKind: "neighbor-search-like",
+            startedAt: "2026-08-30T03:00:00.000Z",
+            endedAt: "2026-08-30T03:01:00.000Z",
+            durationMs: 60_000,
+            targetCount: 50,
+          })
+        ).lastInsertRowid
+      )
+    );
+    // 다른 kind는 섞이면 안 된다.
+    ids.push(
+      Number(insert.run("success", "이웃새글 하트 완료", JSON.stringify({ jobKind: "neighbor-feed-like" })).lastInsertRowid)
+    );
+
+    const runs = listNeighborRuns("neighbor-search-like", 50).filter((run) => ids.includes(run.id));
+    assert.equal(runs.length, 2, "jobKind가 일치하는 종료 로그만");
+    assert.equal(runs[0].status, "failed"); // 최신(id 큰 것) 먼저
+    assert.equal(runs[0].target, 50, "target이 없으면 targetCount로 추출");
+    assert.equal(runs[0].durationMs, 60_000);
+    assert.equal(runs[1].status, "success");
+    assert.equal(runs[1].target, 48);
+    assert.equal(runs[1].startedAt, "2026-08-30T02:00:00.000Z");
+    assert.equal(runs[1].endedAt, "2026-08-30T02:40:00.000Z");
+  } finally {
+    conn.prepare(`DELETE FROM operation_logs WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
   }
 }
 

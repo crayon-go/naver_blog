@@ -2,9 +2,12 @@
 //
 // 책임:
 //   1) 작업을 클라이언트 fetch와 분리: 시작하면 탭을 닫아도 완주, 재접속하면 로그·진행률 복원
-//   2) 동시 실행 가드: 같은 네이버 계정을 쓰므로 이웃 자동화는 한 번에 1개만
+//   2) 동시 실행 규칙: 같은 kind는 1개(재접속), 서로 다른 kind는 겹쳐 돌 수 있다
+//      (2026-08-30 사용자 결정 — 앞 자동화가 안 끝나도 다음 스케줄은 제시간에 시작).
+//      발행·성과 수집 등 비이웃 작업과는 여전히 상호 배제(naver-operation-lock).
 //   3) 일일 신청 한도 추적: neighbor_request_history 기반 (서버가 최종 방어선)
-//   4) 실행 요약을 operation_logs에 기록 (UI 로그는 휘발되므로)
+//   4) 실행 요약을 operation_logs에 기록 (UI 로그는 휘발되므로) — 시작·종료 시각과
+//      소요시간을 detail에 남겨 패널의 '최근 실행' 목록(listNeighborRuns)이 읽는다
 //
 // API 라우트 계약 (모든 이웃 자동화 공통):
 //   POST   → 이미 실행 중인 같은 kind job이 있으면 재접속(attach), 없으면 새로 시작
@@ -28,6 +31,7 @@ import { ensureNaverSession } from "./ensure-naver-session";
 import { db } from "./db";
 import {
   currentNaverOperation,
+  NEIGHBOR_SHARED_GROUP,
   releaseNaverOperation,
   runWithNaverOperation,
   tryAcquireNaverOperation,
@@ -60,7 +64,8 @@ export function kindLabel(kind: NeighborJobKind): string {
   }[kind];
 }
 
-// 실행 중인 이웃 자동화 job (어느 kind든). 동시 실행 가드의 판단 근거.
+// 실행 중인 이웃 자동화 job (어느 kind든, 여러 개면 그중 하나).
+// 자동화끼리는 겹칠 수 있으므로 "실행 거부" 근거가 아니라 상태 표시·경고용.
 export function runningNeighborJob(): Job | undefined {
   return findRunningJob((job) => isNeighborKind(job.kind));
 }
@@ -86,17 +91,8 @@ export function startNeighborJob(
     return { job: existing, created: false };
   }
 
-  // 다른 kind의 이웃 자동화가 실행 중 → 시작 거부 (같은 계정 동시 활동은 봇 판정 위험).
-  const other = runningNeighborJob();
-  if (other) {
-    return {
-      job: other,
-      created: false,
-      conflict: kindLabel(other.kind as NeighborJobKind),
-    };
-  }
-
-  const lease = tryAcquireNaverOperation(kind, kindLabel(kind));
+  // 이웃 자동화끼리는 공유 그룹으로 겹쳐 돈다. 발행 등 배타 작업이 잡고 있으면 시작 거부.
+  const lease = tryAcquireNaverOperation(kind, kindLabel(kind), { sharedGroup: NEIGHBOR_SHARED_GROUP });
   if (!lease) {
     return {
       created: false,
@@ -113,7 +109,7 @@ export function startNeighborJob(
       kind: "neighbor",
       status: "started",
       message: `${kindLabel(kind)} 시작`,
-      detail: options?.detail,
+      detail: { ...options?.detail, jobKind: kind, startedAt: new Date(job.startedAt).toISOString() },
     });
   } catch (error) {
     releaseNaverOperation(lease);
@@ -128,6 +124,13 @@ export function startNeighborJob(
     if (!sess.ok) throw new Error(sess.message);
     return runner(job, signal);
   });
+  // 종료 로그에 시각·소요시간을 남긴다 — 패널 '최근 실행' 목록의 데이터 원천.
+  const runStamp = () => ({
+    jobKind: kind,
+    startedAt: new Date(job.startedAt).toISOString(),
+    endedAt: new Date().toISOString(),
+    durationMs: Date.now() - job.startedAt,
+  });
   guarded
     .then((summary) => {
       if (job.status !== "running") return;
@@ -135,7 +138,7 @@ export function startNeighborJob(
         kind: "neighbor",
         status: signal.aborted ? "cancelled" : "success",
         message: `${kindLabel(kind)} ${signal.aborted ? "취소됨" : "완료"}`,
-        detail: { ...options?.detail, summary },
+        detail: { ...options?.detail, ...runStamp(), summary },
       });
       emitFinal(
         job,
@@ -152,7 +155,7 @@ export function startNeighborJob(
         kind: "neighbor",
         status: cancelled ? "cancelled" : "failed",
         message: `${kindLabel(kind)} ${cancelled ? "취소됨" : "실패"}: ${message}`,
-        detail: options?.detail,
+        detail: { ...options?.detail, ...runStamp() },
       });
       if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: "작업이 취소되었습니다." });
       else emitFinal(job, "error", "error", { message });
@@ -168,6 +171,76 @@ export function cancelNeighborJob(kind: NeighborJobKind): boolean {
   job.abort?.abort();
   emitProgress(job, "step", { message: "취소 요청을 받았습니다. 현재 항목까지만 처리하고 멈춥니다." });
   return true;
+}
+
+// ---------------------------------------------------------------------
+// 최근 실행 이력 — 패널 하단 '최근 실행' 목록용.
+// operation_logs의 종료 로그(detail에 jobKind·시각·소요시간 포함)에서 읽고,
+// 지금 돌고 있는 job이 있으면 진행 중 항목으로 맨 앞에 붙인다.
+// ---------------------------------------------------------------------
+export interface NeighborRunEntry {
+  id: number;
+  status: "running" | "success" | "failed" | "cancelled";
+  message: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationMs: number | null;
+  // 이번 실행의 실제 목표 수 (자동실행은 ±5 랜덤 결과, 수동은 설정값 그대로).
+  target: number | null;
+}
+
+function detailNumber(detail: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const n = Number(detail[key]);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunEntry[] {
+  const rows = db()
+    .prepare(
+      `SELECT id, status, message, detail
+       FROM operation_logs
+       WHERE kind = 'neighbor'
+         AND status IN ('success', 'failed', 'cancelled')
+         AND json_extract(detail, '$.jobKind') = ?
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(kind, limit) as { id: number; status: "success" | "failed" | "cancelled"; message: string; detail: string | null }[];
+
+  const entries: NeighborRunEntry[] = rows.map((row) => {
+    let detail: Record<string, unknown> = {};
+    try {
+      detail = row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : {};
+    } catch {
+      detail = {};
+    }
+    return {
+      id: row.id,
+      status: row.status,
+      message: row.message,
+      startedAt: typeof detail.startedAt === "string" ? detail.startedAt : null,
+      endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
+      durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
+      target: detailNumber(detail, ["target", "limit", "targetCount", "visitCount"]),
+    };
+  });
+
+  const running = getJob(neighborJobKey(kind));
+  if (running && running.status === "running") {
+    entries.unshift({
+      id: -1,
+      status: "running",
+      message: `${kindLabel(kind)} 진행 중`,
+      startedAt: new Date(running.startedAt).toISOString(),
+      endedAt: null,
+      durationMs: Date.now() - running.startedAt,
+      target: null,
+    });
+  }
+  return entries.slice(0, limit);
 }
 
 // ---------------------------------------------------------------------

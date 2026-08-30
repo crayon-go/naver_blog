@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 
 export type JobKind = "draft" | "thumbnails" | "publish-run" | NeighborJobKind;
 
-// 이웃 자동화 job 종류 — 같은 네이버 계정을 쓰므로 한 번에 하나만 실행한다(neighbor-job.ts).
+// 이웃 자동화 job 종류 — 같은 kind는 1개만, 서로 다른 kind는 겹쳐 돌 수 있다(neighbor-job.ts).
 export type NeighborJobKind =
   | "neighbor-request"
   | "neighbor-feed-like"

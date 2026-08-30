@@ -33,7 +33,28 @@ export interface EnsureSessionOptions {
 const VERIFY_OK_TTL_MS = 60_000;
 let lastVerifyOkAt = 0;
 
+// 이웃 자동화가 겹쳐 돌 수 있게 되면서(2026-08-30) 세션 확인·재로그인이 동시에 두 번
+// 시작될 수 있다. 재로그인 이중 실행은 캡차·백오프를 부르므로 진행 중이면 그 결과를 공유한다.
+let inFlight: Promise<EnsureSessionResult> | null = null;
+
 export async function ensureNaverSession(
+  opts?: EnsureSessionOptions
+): Promise<EnsureSessionResult> {
+  if (inFlight) {
+    try {
+      opts?.onStep?.("세션 확인 중(동시 작업과 공유)…");
+    } catch {
+      // 로그 콜백 실패 무시
+    }
+    return inFlight;
+  }
+  inFlight = ensureNaverSessionInner(opts).finally(() => {
+    inFlight = null;
+  });
+  return inFlight;
+}
+
+async function ensureNaverSessionInner(
   opts?: EnsureSessionOptions
 ): Promise<EnsureSessionResult> {
   const step = (msg: string) => {

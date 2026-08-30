@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   AutoRunSettings,
+  type AutomationRunEntry,
   CheckboxField,
   Label,
   LogViewer,
@@ -476,14 +477,18 @@ export default function NeighborsPage() {
 
   // ── 자동실행 스케줄 (자동화 5종 각자 매일 HH:MM) ──
   const [schedules, setSchedules] = useState<Record<string, ScheduleInfo> | null>(null);
+  const [scheduleRuns, setScheduleRuns] = useState<Record<string, AutomationRunEntry[]>>({});
   const [scheduleSaveState, setScheduleSaveState] = useState<Record<string, "saving" | "saved" | "error" | null>>({});
 
-  // 서버 소유 필드(lastRunDate·자동 선정 키워드)만 갱신하고 사용자의 편집 중 값은 보존한다.
+  // 서버 소유 필드(lastRunDate·자동 선정 키워드·최근 실행)만 갱신하고 사용자의 편집 중 값은 보존한다.
   const loadSchedules = useCallback(async () => {
     try {
       const res = await fetch("/api/neighbors/schedules", { cache: "no-store" });
       if (!res.ok) return;
-      const data = (await res.json()) as { schedules: ScheduleInfo[] };
+      const data = (await res.json()) as {
+        schedules: ScheduleInfo[];
+        runs?: Record<string, AutomationRunEntry[]>;
+      };
       setSchedules((prev) => {
         const next: Record<string, ScheduleInfo> = { ...(prev ?? {}) };
         for (const s of data.schedules) {
@@ -494,18 +499,23 @@ export default function NeighborsPage() {
         }
         return next;
       });
+      if (data.runs) setScheduleRuns(data.runs);
     } catch {
       // 조회 실패는 치명적이지 않음
     }
   }, []);
+  // 진행 중 실행이 있으면 10초로 좁혀 '경과 시간'이 실시간에 가깝게 갱신되도록.
+  const anyScheduleRunning = Object.values(scheduleRuns).some((list) =>
+    list.some((run) => run.status === "running")
+  );
   useEffect(() => {
     const initial = window.setTimeout(loadSchedules, 0);
-    const timer = window.setInterval(loadSchedules, 30_000);
+    const timer = window.setInterval(loadSchedules, anyScheduleRunning ? 10_000 : 30_000);
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(timer);
     };
-  }, [loadSchedules]);
+  }, [loadSchedules, anyScheduleRunning]);
 
   function patchSchedule(kind: ScheduleKind, patch: Partial<ScheduleInfo>) {
     setSchedules((prev) => (prev?.[kind] ? { ...prev, [kind]: { ...prev[kind], ...patch } } : prev));
@@ -594,6 +604,7 @@ export default function NeighborsPage() {
         autoKeyword={opts?.keyword ? { keyword: s.lastKeyword, at: s.lastKeywordAt } : null}
         extraNote={opts?.extraNote}
         saveState={scheduleSaveState[kind]}
+        runs={scheduleRuns[kind]}
       />
     );
   }
@@ -792,7 +803,7 @@ export default function NeighborsPage() {
                 {autoRunBox("neighbor-request", "accent-emerald-600", {
                   keyword: true,
                   extraNote:
-                    "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정합니다(상단 선택 키워드와 무관). 신청 수는 매번 ±5명 랜덤(예: 80명 → 75~85명), 그룹이 꽉 차면 다음 순번 그룹(그룹8 → 그룹9 → …)을 자동으로 만들어 넣습니다.",
+                    "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정합니다(상단 선택 키워드와 무관). 그룹이 꽉 차면 다음 순번 그룹(그룹8 → 그룹9 → …)을 자동으로 만들어 넣습니다.",
                 })}
 
                 <TemplateListEditor

@@ -8,6 +8,7 @@ import { getNeighborActivitySummary } from "@/lib/neighbor-activity-summary";
 import { neighborRotationStatus } from "@/lib/neighbor-comment-rotation";
 import {
   currentNaverOperation,
+  NEIGHBOR_SHARED_GROUP,
   runWithNaverOperation,
   tryAcquireNaverOperation,
 } from "@/lib/naver-operation-lock";
@@ -49,7 +50,9 @@ export async function GET() {
 // POST — 수락 동기화 수동 트리거. 서로이웃 신청 자동실행이 완주할 때마다 자동으로도 돈다
 // (automation-schedule.ts → syncAcceptedNeighbors). Playwright 수십 초 소요.
 export async function POST() {
-  const lease = tryAcquireNaverOperation("neighbor-accept-sync", "서로이웃 수락 동기화");
+  const lease = tryAcquireNaverOperation("neighbor-accept-sync", "서로이웃 수락 동기화", {
+    sharedGroup: NEIGHBOR_SHARED_GROUP,
+  });
   if (!lease) {
     return NextResponse.json(
       { error: `다른 네이버 작업(${currentNaverOperation()?.label ?? "자동화"})이 실행 중입니다.` },

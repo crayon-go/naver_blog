@@ -3,10 +3,11 @@
 //
 // 실행 모델:
 //   - instrumentation.ts의 register()가 1분 간격 tick을 시작한다 (서버 프로세스당 1개).
-//   - tick마다 enabled 스케줄 중 실행 시각이 지났고 오늘 아직 안 돈 것을 하나 골라 실행.
-//   - 실행은 startNeighborJob을 그대로 사용 — 수동 실행과 동일한 가드(동시 1개)·이력·로그를 탄다.
-//   - 다른 자동화가 돌고 있으면 그 tick은 건너뛰고 다음 tick에 재시도.
-//   - last_run_date는 job이 실제로 만들어진 시점에 기록 — 가드 충돌로 못 돌면 오늘 다시 시도한다.
+//   - tick마다 enabled 스케줄 중 실행 시각이 지났고 오늘 아직 안 돈 것을 전부 시작한다.
+//   - 자동화끼리는 겹쳐 돈다(2026-08-30 사용자 결정): 9시 이웃새글 하트가 아직 진행 중이어도
+//     10시 검색 하트는 제시간에 시작한다. 같은 kind만 1개(진행 중이면 다음 tick 재시도).
+//   - 실행은 startNeighborJob을 그대로 사용 — 수동 실행과 동일한 이력·로그·락 규칙을 탄다.
+//   - last_run_date는 job이 실제로 만들어진 시점에 기록 — 못 돌면 오늘 다시 시도한다.
 //
 // params는 각 자동화 패널의 UI 설정 스냅샷 — 패널 설정이 바뀔 때마다 클라이언트가
 // PUT /api/neighbors/schedules 로 동기화한다("UI에 세팅된 값대로 실행"의 근거 데이터).
@@ -15,8 +16,8 @@
 // 선정 결과는 last_keyword로 저장해 UI에 보여준다.
 
 import { db, setSetting } from "./db";
-import { emitProgress, waitForJobFinal, type NeighborJobKind } from "./job-registry";
-import { kindLabel, runningNeighborJob, startNeighborJob } from "./neighbor-job";
+import { emitProgress, getJob, waitForJobFinal, type NeighborJobKind } from "./job-registry";
+import { kindLabel, neighborJobKey, startNeighborJob } from "./neighbor-job";
 import { logOperation } from "./operation-log";
 import { collectNeighborKeywords } from "./neighbor-keywords";
 import { runNeighborRequests } from "./naver-neighbor";
@@ -60,7 +61,7 @@ export interface AutomationSchedule {
 }
 
 const DEFAULT_HOUR: Record<NeighborJobKind, number> = {
-  // 하루에 걸쳐 분산 — 같은 시각에 몰리면 가드 충돌로 직렬 대기만 길어진다.
+  // 하루에 걸쳐 분산 — 겹쳐 돌 수는 있지만 계정 활동이 한 시간대에 몰리는 것 자체가 부자연스럽다.
   "neighbor-feed-like": 9,
   "neighbor-search-like": 11,
   "neighbor-comment": 14,
@@ -123,21 +124,35 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, n));
 }
 
-// '신청할 이웃 수' 랜덤화 — 매일 정확히 같은 수(예: 80명)로 도는 것 자체가 봇 시그니처라
-// 실행마다 ±5명 범위에서 실제 목표를 새로 뽑는다 (80 설정 → 75~85 중 하나).
-export function randomizedRequestLimit(base: number, spread = 5): number {
+// 목표 수 랜덤화 — 매일 정확히 같은 수(예: 50개)로 도는 것 자체가 봇 시그니처라
+// 자동실행마다 ±5 범위에서 실제 목표를 새로 뽑는다 (50 설정 → 45~55 중 하나).
+export function randomizedTargetCount(base: number, spread = 5): number {
   const offset = Math.floor(Math.random() * (spread * 2 + 1)) - spread;
   return Math.max(1, Math.floor(base) + offset);
 }
+
+// kind별 "목표 수" 파라미터 — 자동실행 5종 전부 랜덤화 대상 (2026-08-30, 신청만 → 전체로 확대).
+export const SCHEDULE_COUNT_PARAM: Record<NeighborJobKind, { key: string; fallback: number }> = {
+  "neighbor-request": { key: "limit", fallback: 30 },
+  "neighbor-feed-like": { key: "targetCount", fallback: 20 },
+  "neighbor-search-like": { key: "targetCount", fallback: 20 },
+  "neighbor-comment": { key: "visitCount", fallback: 10 },
+  "neighbor-search-comment": { key: "visitCount", fallback: 5 },
+};
 
 // ---------------------------------------------------------------------
 // 실행 엔진
 // ---------------------------------------------------------------------
 
 declare global {
-  // dev hot-reload에도 tick 루프/실행 중 플래그가 중복 생성되지 않도록 globalThis에 보관.
+  // dev hot-reload에도 tick 루프/시작 중 집합이 중복 생성되지 않도록 globalThis에 보관.
   var __automationScheduleTimer__: NodeJS.Timeout | undefined;
-  var __automationScheduleRunning__: boolean | undefined;
+  // 시작 절차(키워드 선정 등)가 진행 중인 kind — 다음 tick이 같은 kind를 이중 시작하지 않게.
+  var __automationScheduleInFlight__: Set<string> | undefined;
+}
+
+function inFlightKinds(): Set<string> {
+  return (globalThis.__automationScheduleInFlight__ ??= new Set<string>());
 }
 
 export function startAutomationScheduleTicker() {
@@ -159,27 +174,25 @@ function todayLocal(): string {
 }
 
 async function tickSchedules() {
-  if (globalThis.__automationScheduleRunning__) return;
-
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const today = todayLocal();
 
   for (const kind of SCHEDULE_KINDS) {
+    if (inFlightKinds().has(kind)) continue;
     const schedule = getSchedule(kind);
     if (!schedule.enabled) continue;
     if (schedule.lastRunDate === today) continue;
     if (nowMinutes < schedule.hour * 60 + schedule.minute) continue;
-    // 다른 자동화(수동 포함)가 돌고 있으면 이번 tick은 양보 — last_run_date를 안 썼으니 다음 tick에 재시도.
-    if (runningNeighborJob()) return;
+    // 같은 kind가 이미 돌고 있으면(수동 실행 등) 다음 tick에 재시도 — last_run_date를 안 썼다.
+    if (getJob(neighborJobKey(kind))?.status === "running") continue;
 
-    globalThis.__automationScheduleRunning__ = true;
-    try {
-      await runScheduledAutomation(schedule, today);
-    } finally {
-      globalThis.__automationScheduleRunning__ = false;
-    }
-    return; // tick당 1개만 — 같은 시각에 몰린 스케줄은 다음 tick부터 순서대로.
+    // 다른 자동화가 진행 중이어도 기다리지 않는다 — 각 스케줄은 제시간에 시작(겹침 허용).
+    // await하지 않아 시간이 된 스케줄 여러 개가 같은 tick에 함께 출발할 수 있다.
+    inFlightKinds().add(kind);
+    void runScheduledAutomation(schedule, today)
+      .catch((err) => console.warn(`[automation-schedule] ${kind} 실행 오류`, err))
+      .finally(() => inFlightKinds().delete(kind));
   }
 }
 
@@ -204,11 +217,10 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
     params.keyword = picked;
   }
 
-  // 서로이웃 신청은 매일 같은 숫자로 돌지 않도록 목표 수를 ±5 범위에서 랜덤화한다.
-  if (kind === "neighbor-request") {
-    const base = Math.max(1, Number(params.limit ?? 30));
-    params.limit = randomizedRequestLimit(base);
-  }
+  // 목표 수(신청 수·하트 수·방문 수)는 매일 같은 숫자로 돌지 않도록 ±5 랜덤화 — 5종 공통.
+  const counter = SCHEDULE_COUNT_PARAM[kind];
+  const baseCount = Math.max(1, Math.floor(Number(params[counter.key])) || counter.fallback);
+  params[counter.key] = randomizedTargetCount(baseCount);
 
   try {
     await runScheduleJob(kind, params, today);
@@ -255,6 +267,10 @@ async function pickAutoKeyword(schedule: AutomationSchedule): Promise<string | n
 // last_run_date는 job이 실제로 만들어진 뒤에 기록 — 가드 충돌이면 기록 없이 다음 tick 재시도.
 function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, today: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    const startOptions = {
+      // 종료 로그에 이번 실행의 실제 목표(±5 랜덤 결과)를 남긴다 — 패널 '최근 실행'이 표시.
+      detail: { trigger: "schedule", target: Number(params[SCHEDULE_COUNT_PARAM[kind].key]) },
+    };
     const result = startNeighborJob(kind, async (job, signal) => {
       const onEvent = (event: { type: string }) => emitProgress(job, event.type, event);
       switch (kind) {
@@ -318,10 +334,10 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
         default:
           throw new Error(`알 수 없는 자동실행 종류: ${kind}`);
       }
-    });
+    }, startOptions);
 
     if (result.conflict) {
-      reject(new Error(`다른 자동화(${result.conflict}) 실행 중`));
+      reject(new Error(`다른 작업(${result.conflict}) 실행 중`));
       return;
     }
     if (!result.created) {
@@ -334,7 +350,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
     logOperation({
       kind: "neighbor",
       status: "started",
-      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄`,
+      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄, 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개`,
       // 문구 배열(messages·commentTemplates)은 로그에 담지 않는다 — 스칼라 설정만.
       detail: Object.fromEntries(Object.entries(params).filter(([, v]) => !Array.isArray(v))),
     });
