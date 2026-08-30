@@ -376,6 +376,8 @@ export interface AutomationRunEntry {
   endedAt: string | null;
   durationMs: number | null;
   target: number | null;
+  // 완료면 개수 요약("방문 48 · 하트 42 · 실패 1"), 진행 중이면 최신 진행 메시지.
+  note: string | null;
 }
 
 // 자동화 패널 공용 "매일 자동실행" 설정 박스 — 플래그 + 시각(시/분).
@@ -491,6 +493,7 @@ export function AutoRunSettings({
                   </span>
                 )}
                 {run.target != null && <span>· 목표 {run.target}</span>}
+                {run.note && <span className="text-zinc-400">· {run.note}</span>}
               </div>
             ))}
           </div>

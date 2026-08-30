@@ -5,6 +5,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { AutopilotControl } from "./autopilot-control";
 import { MetricsPanel } from "./metrics-panel";
+import { AutomationStatusPanel } from "./automation-status-panel";
 import { NaverSessionControl } from "./naver-session-control";
 import {
   buildDashboardStats,
@@ -714,6 +715,7 @@ export default function HomeClient({
 
       <main className="mx-auto max-w-7xl space-y-8 px-6 py-7">
         <DashboardSummary stats={dashboardStats} />
+        <AutomationStatusPanel />
         <TopicClusterMap clusters={clusters} />
         <InflowOpportunityPanel opportunities={inflowOpportunities} />
         <TopicFilterBar

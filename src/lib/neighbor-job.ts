@@ -187,12 +187,54 @@ export interface NeighborRunEntry {
   durationMs: number | null;
   // 이번 실행의 실제 목표 수 (자동실행은 ±5 랜덤 결과, 수동은 설정값 그대로).
   target: number | null;
+  // 결과 한 줄 — 완료면 개수 요약("방문 48 · 하트 42 · 실패 1"), 진행 중이면 최신 진행 메시지.
+  note: string | null;
 }
 
 function detailNumber(detail: Record<string, unknown>, keys: string[]): number | null {
   for (const key of keys) {
     const n = Number(detail[key]);
     if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+// 러너 summary(kind별 필드가 다름)를 사람이 읽는 개수 요약으로. 0인 항목은 생략하되 실패는 항상 표시.
+const SUMMARY_COUNT_LABELS: [key: string, label: string][] = [
+  ["visited", "방문"],
+  ["requested", "신청"],
+  ["liked", "하트"],
+  ["commented", "댓글"],
+  ["alreadyNeighbor", "이미 이웃"],
+  ["alreadyPending", "신청 대기중"],
+  ["alreadyLiked", "이미 하트"],
+  ["noNewPost", "새 글 없음"],
+  ["skipped", "건너뜀"],
+  ["failed", "실패"],
+];
+
+function summaryNote(detail: Record<string, unknown>): string | null {
+  const summary = detail.summary;
+  if (!summary || typeof summary !== "object") return null;
+  const counts = summary as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const [key, label] of SUMMARY_COUNT_LABELS) {
+    const n = Number(counts[key]);
+    if (!Number.isFinite(n)) continue;
+    if (n > 0 || key === "failed") parts.push(`${label} ${n}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+// 진행 중 job의 마지막 "사람이 읽는" 진행 메시지 — 이벤트 히스토리를 뒤에서부터 스캔.
+function lastProgressMessage(job: Job): string | null {
+  const events = job.history ?? (job.lastProgress ? [job.lastProgress] : []);
+  for (let i = events.length - 1; i >= 0; i--) {
+    const data = events[i]?.data;
+    if (data && typeof data === "object" && "message" in data) {
+      const message = (data as { message?: unknown }).message;
+      if (typeof message === "string" && message.trim()) return message;
+    }
   }
   return null;
 }
@@ -225,6 +267,8 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
       durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
       target: detailNumber(detail, ["target", "limit", "targetCount", "visitCount"]),
+      // 실패·취소는 message에 사유가 이미 있으므로 개수 요약이 없으면 그대로 둔다.
+      note: summaryNote(detail),
     };
   });
 
@@ -238,6 +282,7 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       endedAt: null,
       durationMs: Date.now() - running.startedAt,
       target: null,
+      note: lastProgressMessage(running),
     });
   }
   return entries.slice(0, limit);

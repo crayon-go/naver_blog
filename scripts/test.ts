@@ -4364,6 +4364,7 @@ function testListNeighborRuns() {
             endedAt: "2026-08-30T02:40:00.000Z",
             durationMs: 2_400_000,
             target: 48,
+            summary: { visited: 50, liked: 42, alreadyLiked: 3, skipped: 0, failed: 0 },
           })
         ).lastInsertRowid
       )
@@ -4393,10 +4394,13 @@ function testListNeighborRuns() {
     assert.equal(runs[0].status, "failed"); // 최신(id 큰 것) 먼저
     assert.equal(runs[0].target, 50, "target이 없으면 targetCount로 추출");
     assert.equal(runs[0].durationMs, 60_000);
+    assert.equal(runs[0].note, null, "summary가 없으면 note도 없다");
     assert.equal(runs[1].status, "success");
     assert.equal(runs[1].target, 48);
     assert.equal(runs[1].startedAt, "2026-08-30T02:00:00.000Z");
     assert.equal(runs[1].endedAt, "2026-08-30T02:40:00.000Z");
+    // 0인 항목은 생략하되 실패는 항상 표시 — 메인 페이지 현황의 "개수" 표기.
+    assert.equal(runs[1].note, "방문 50 · 하트 42 · 이미 하트 3 · 실패 0");
   } finally {
     conn.prepare(`DELETE FROM operation_logs WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
   }
