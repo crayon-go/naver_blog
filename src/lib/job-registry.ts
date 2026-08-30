@@ -115,6 +115,15 @@ export function findRunningJob(predicate: (job: Job) => boolean): Job | undefine
 // 진행 이벤트. 마지막 progress는 lastProgress에 캐시 → 새 구독자가 즉시 동기화 가능.
 export function emitProgress(job: Job, type: string, data: unknown) {
   const ev: JobEvent = { type, data, ts: Date.now() };
+  // 항목 처리 결과(result)의 상태별 누계 — history는 400개에서 잘리므로 통과 시점에 집계해야
+  // 긴 실행에서도 "성공 n/목표" 카운터가 정확하다. 이웃 자동화 현황 표시가 읽는다.
+  if (type === "result" && data && typeof data === "object") {
+    const status = (data as { status?: unknown }).status;
+    if (typeof status === "string" && status) {
+      const counts = (job.meta.resultCounts ??= {}) as Record<string, number>;
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+  }
   job.lastProgress = ev;
   if (job.history) {
     job.history.push(ev);

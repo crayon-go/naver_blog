@@ -105,6 +105,9 @@ export function startNeighborJob(
     // 같은 key의 종료된 job(grace period 보관분)이 남아 있으면 제거하고 새로 시작.
     removeJob(key);
     job = getOrCreateJob(key, kind, { withHistory: true, abortable: true }).job;
+    // 이번 실행의 목표 수 — 진행 중 "성공 n/목표" 카운터용 (detail에 목표가 없으면 생략).
+    const target = detailNumber(options?.detail ?? {}, ["target", "limit", "targetCount", "visitCount"]);
+    if (target != null) job.meta.target = target;
     logOperation({
       kind: "neighbor",
       status: "started",
@@ -187,9 +190,21 @@ export interface NeighborRunEntry {
   durationMs: number | null;
   // 이번 실행의 실제 목표 수 (자동실행은 ±5 랜덤 결과, 수동은 설정값 그대로).
   target: number | null;
+  // 진행 중 전용 실시간 카운터 — 성공(신청·하트·댓글) 수와 처리한 항목 수. 종료 항목은 null.
+  done: number | null;
+  processed: number | null;
   // 결과 한 줄 — 완료면 개수 요약("방문 48 · 하트 42 · 실패 1"), 진행 중이면 최신 진행 메시지.
   note: string | null;
 }
+
+// kind별 "목표에 카운트되는" result 상태 — 러너의 종료 조건과 동일 (requested/liked/commented).
+const RUN_SUCCESS_STATUS: Record<NeighborJobKind, string> = {
+  "neighbor-request": "requested",
+  "neighbor-feed-like": "liked",
+  "neighbor-search-like": "liked",
+  "neighbor-comment": "commented",
+  "neighbor-search-comment": "commented",
+};
 
 function detailNumber(detail: Record<string, unknown>, keys: string[]): number | null {
   for (const key of keys) {
@@ -267,6 +282,8 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
       durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
       target: detailNumber(detail, ["target", "limit", "targetCount", "visitCount"]),
+      done: null,
+      processed: null,
       // 실패·취소는 message에 사유가 이미 있으므로 개수 요약이 없으면 그대로 둔다.
       note: summaryNote(detail),
     };
@@ -274,6 +291,9 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
 
   const running = getJob(neighborJobKey(kind));
   if (running && running.status === "running") {
+    // 실시간 카운터 — emitProgress가 job.meta.resultCounts에 쌓은 상태별 누계에서 계산.
+    const counts = (running.meta.resultCounts ?? {}) as Record<string, number>;
+    const processed = Object.values(counts).reduce((acc, n) => acc + (Number(n) || 0), 0);
     entries.unshift({
       id: -1,
       status: "running",
@@ -281,7 +301,9 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       startedAt: new Date(running.startedAt).toISOString(),
       endedAt: null,
       durationMs: Date.now() - running.startedAt,
-      target: null,
+      target: detailNumber(running.meta, ["target"]),
+      done: counts[RUN_SUCCESS_STATUS[kind]] ?? 0,
+      processed,
       note: lastProgressMessage(running),
     });
   }

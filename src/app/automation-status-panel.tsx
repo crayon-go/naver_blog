@@ -27,6 +27,8 @@ interface RunEntry {
   endedAt: string | null;
   durationMs: number | null;
   target: number | null;
+  done: number | null;
+  processed: number | null;
   note: string | null;
 }
 
@@ -155,6 +157,14 @@ function RunningText({ run }: { run: RunEntry }) {
   return (
     <>
       <span className="font-semibold text-amber-600 dark:text-amber-400">진행 중</span>
+      {run.done != null && (
+        <span className="font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+          {" "}
+          · 성공 {run.done}
+          {run.target != null ? `/${run.target}` : ""}
+        </span>
+      )}
+      {run.processed != null && run.processed > 0 && ` · 처리 ${run.processed}`}
       {run.startedAt && ` · ${hm(run.startedAt)} 시작`}
       {run.durationMs != null && ` · ${durationLabel(run.durationMs)} 경과`}
       {run.note && <span className="text-zinc-500"> — {run.note}</span>}

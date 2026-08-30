@@ -376,6 +376,9 @@ export interface AutomationRunEntry {
   endedAt: string | null;
   durationMs: number | null;
   target: number | null;
+  // 진행 중 전용 실시간 카운터 — 성공 수(신청·하트·댓글)와 처리 항목 수.
+  done: number | null;
+  processed: number | null;
   // 완료면 개수 요약("방문 48 · 하트 42 · 실패 1"), 진행 중이면 최신 진행 메시지.
   note: string | null;
 }
@@ -485,6 +488,12 @@ export function AutoRunSettings({
                   }`}
                 />
                 <span className={`font-medium ${runTextClass(run.status)}`}>{runStatusLabel(run.status)}</span>
+                {run.status === "running" && run.done != null && (
+                  <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                    성공 {run.done}
+                    {run.target != null ? `/${run.target}` : ""}
+                  </span>
+                )}
                 <span className="tabular-nums">{runTimeRange(run)}</span>
                 {run.durationMs != null && (
                   <span className="tabular-nums">
@@ -492,7 +501,7 @@ export function AutoRunSettings({
                     {run.status === "running" ? " 경과" : ""}
                   </span>
                 )}
-                {run.target != null && <span>· 목표 {run.target}</span>}
+                {run.status !== "running" && run.target != null && <span>· 목표 {run.target}</span>}
                 {run.note && <span className="text-zinc-400">· {run.note}</span>}
               </div>
             ))}

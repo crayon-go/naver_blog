@@ -57,7 +57,7 @@ import {
 } from "../src/lib/draft-image-lock";
 import { classifyImageJobResult } from "../src/lib/image-job-result";
 import { startPublishJob } from "../src/lib/publish-job";
-import { listNeighborRuns, startNeighborJob } from "../src/lib/neighbor-job";
+import { listNeighborRuns, neighborJobKey, startNeighborJob } from "../src/lib/neighbor-job";
 import { POST as regenerateDraftImage } from "../src/app/api/drafts/[id]/body-images/regenerate/route";
 import { DELETE as deleteDraftImages } from "../src/app/api/drafts/[id]/thumbnails/route";
 import Database from "better-sqlite3";
@@ -292,6 +292,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
+  { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
   { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
 
@@ -4395,6 +4396,7 @@ function testListNeighborRuns() {
     assert.equal(runs[0].target, 50, "target이 없으면 targetCount로 추출");
     assert.equal(runs[0].durationMs, 60_000);
     assert.equal(runs[0].note, null, "summary가 없으면 note도 없다");
+    assert.equal(runs[0].done, null, "종료 항목에는 실시간 카운터가 없다");
     assert.equal(runs[1].status, "success");
     assert.equal(runs[1].target, 48);
     assert.equal(runs[1].startedAt, "2026-08-30T02:00:00.000Z");
@@ -4403,6 +4405,32 @@ function testListNeighborRuns() {
     assert.equal(runs[1].note, "방문 50 · 하트 42 · 이미 하트 3 · 실패 0");
   } finally {
     conn.prepare(`DELETE FROM operation_logs WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
+  }
+}
+
+// 진행 중 실시간 카운터 — result 이벤트가 meta.resultCounts에 누계되고,
+// listNeighborRuns의 running 항목이 "성공 n/목표"로 노출한다 (메인 현황판의 3/80 카운팅).
+function testRunningJobCounter() {
+  const kind = "neighbor-request" as const;
+  const key = neighborJobKey(kind);
+  const { job } = getOrCreateJob(key, kind, { withHistory: true });
+  try {
+    job.meta.target = 80;
+    emitProgress(job, "result", { type: "result", status: "requested", message: "서로이웃 신청 완료" });
+    emitProgress(job, "result", { type: "result", status: "requested", message: "서로이웃 신청 완료" });
+    emitProgress(job, "result", { type: "result", status: "skipped", message: "이웃 추가 불가" });
+    emitProgress(job, "result", { type: "result", status: "requested", message: "서로이웃 신청 완료" });
+    emitProgress(job, "step", { message: "다음 후보까지 대기" }); // result 아님 — 카운트 제외
+
+    const running = listNeighborRuns(kind, 5)[0];
+    assert.equal(running.status, "running");
+    assert.equal(running.done, 3, "성공(requested)만 done으로 센다");
+    assert.equal(running.processed, 4, "처리 수는 result 이벤트 전체");
+    assert.equal(running.target, 80);
+    assert.equal(running.note, "다음 후보까지 대기", "최신 진행 메시지");
+  } finally {
+    emitFinal(job, "cancelled", "cancelled", { message: "테스트 정리" });
+    removeJob(key);
   }
 }
 
