@@ -276,6 +276,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "content-studio: assembles and replaces the canonical intro", fn: testContentStudioIntroReplacement },
   { name: "content-studio: scores keyword, archetype, repetition, and safety signals", fn: testContentStudioScoring },
   { name: "content-studio: selects deterministically without input mutation", fn: testContentStudioSelection },
+  { name: "content-studio: rescues best LLM pair when threshold is missed", fn: testContentStudioBelowThresholdRescue },
   { name: "content-studio: builds usable deterministic fallback choices", fn: testContentStudioFallback },
   { name: "content-studio: ranks a natural review above the generic formula", fn: testContentStudioGenericTitleRegression },
   { name: "content-studio: extracts and strips stored intros", fn: testContentStudioIntroExtraction },
@@ -3671,6 +3672,42 @@ function testContentStudioSelection() {
   assert.ok(first);
   assert.ok(first.title.score >= 55);
   assert.ok(first.intro.score >= 55);
+}
+
+function testContentStudioBelowThresholdRescue() {
+  // draft 392 실측 재현: 인트로는 통과하는데 하드탈락 아닌 제목이 전부 55점 미만이라
+  // fallback 템플릿 제목(검색 노출률 17pp 낮음)으로 새던 케이스 — 최고점 LLM 후보로 구제한다.
+  const repeated = "루테인 후기, 직접 확인한 며칠 기록";
+  const context = contentStudioContext({
+    recentSnapshots: [{ title: repeated, intro: "", titleArchetype: null, introArchetype: null }],
+  });
+  const titles = [
+    { id: "low", text: repeated, archetype: "경험고백형" },
+    { id: "claim", text: "루테인 후기, 눈 피로를 무조건 해결하는 방법", archetype: "경험고백형" },
+  ];
+  const intros = [{
+    id: "good",
+    hook: "루테인 직접 후기를 남기려고 아침 식후에 꺼냈어요.",
+    lead: "처음 기준을 기록했어요.\n아침 식후에 직접 먹었습니다.\n며칠 동안 눈의 피로를 살펴봤어요.\n불편 정도와 아쉬운 점도 남겼습니다.",
+    archetype: "구체적장면",
+  }];
+  const scoredTitles = scoreTitleCandidates(titles, context);
+  const low = scoredTitles.find((item) => item.id === "low")!;
+  assert.equal(low.rejected, false);
+  assert.ok(low.score < 55, `low title must sit below the threshold (got ${low.score})`);
+  assert.equal(scoredTitles.find((item) => item.id === "claim")!.rejected, true);
+  // 엄격 선택은 실패하지만 구제 선택은 성공해야 한다.
+  assert.equal(selectContentStudio(titles, intros, context), null);
+  const choices = createContentStudioSelection({ titles, intros }, context, "test");
+  assert.equal(choices.fallback, false);
+  assert.equal(choices.fallbackReason, null);
+  assert.equal(choices.belowThreshold, true);
+  assert.equal(choices.selectedTitleId, "low");
+  assert.equal(choices.selectedIntroId, "good");
+  // 정상 통과 케이스에서는 belowThreshold가 남지 않는다.
+  const normal = createContentStudioSelection(parseContentStudioXml(contentStudioXml()), contentStudioContext(), "test");
+  assert.equal(normal.fallback, false);
+  assert.equal(normal.belowThreshold, undefined);
 }
 
 function testContentStudioFallback() {

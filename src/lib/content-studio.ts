@@ -84,6 +84,8 @@ export interface ContentStudioSelection {
   // 때문에, 이게 없으면 "왜 fallback이 났나"를 재현 없이는 알 수 없다(2026-08-22 진단 공백을 메움).
   preFallbackTitles?: StudioTitleCandidate[];
   preFallbackIntros?: StudioIntroCandidate[];
+  // 55점 문턱을 넘는 짝이 없어 하드탈락 아닌 최고점 LLM 후보로 구제된 경우 true.
+  belowThreshold?: boolean;
   selectedTitleId: string;
   selectedTitle: string;
   selectedTitleArchetype: string;
@@ -542,10 +544,11 @@ function pairCoherence(title: StudioTitleCandidate, intro: StudioIntroCandidate,
 export function selectContentStudio(
   titleCandidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
   introCandidates: readonly RawStudioIntroCandidate[] | readonly StudioIntroCandidate[],
-  context: ContentStudioContext
+  context: ContentStudioContext,
+  minScore = 55
 ): SelectedStudioPair | null {
-  const titles = scoreTitleCandidates(titleCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= 55);
-  const intros = scoreIntroCandidates(introCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= 55);
+  const titles = scoreTitleCandidates(titleCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= minScore);
+  const intros = scoreIntroCandidates(introCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= minScore);
   const pairs: SelectedStudioPair[] = [];
   for (const title of titles) for (const intro of intros) {
     pairs.push({ title, intro, score: title.score * 0.55 + intro.score * 0.35 + pairCoherence(title, intro, context) });
@@ -640,9 +643,16 @@ export function createContentStudioSelection(
   let selected = selectContentStudio(titles, intros, context);
   let preFallbackTitles: StudioTitleCandidate[] | undefined;
   let preFallbackIntros: StudioIntroCandidate[] | undefined;
+  let belowThreshold = false;
+  if (!selected && !fallback) {
+    // 55점을 넘는 짝이 없어도 하드탈락만 아니면 LLM 후보가 fallback 템플릿보다 항상 낫다
+    // (fallback 제목은 검색 노출률이 17pp 낮다는 실측). 최고점 후보로 구제한다.
+    selected = selectContentStudio(titles, intros, context, 0);
+    belowThreshold = selected != null;
+  }
   if (!selected && !fallback) {
     fallback = true;
-    reason = "candidate score threshold not met";
+    reason = "no non-rejected candidates";
     // LLM 후보의 채점 결과를 남긴다 — 아래에서 titles/intros가 fallback 후보로 덮어써지기 때문이다.
     preFallbackTitles = titles;
     preFallbackIntros = intros;
@@ -663,6 +673,7 @@ export function createContentStudioSelection(
     schemaVersion: 1, model, fallback, fallbackReason: fallback ? (reason ?? "candidate generation unavailable") : null,
     titles, intros,
     ...(preFallbackTitles ? { preFallbackTitles, preFallbackIntros } : {}),
+    ...(belowThreshold ? { belowThreshold } : {}),
     selectedTitleId: selected.title.id, selectedTitle: selected.title.text, selectedTitleArchetype: selected.title.archetype,
     selectedIntroId: selected.intro.id, selectedIntro: selected.intro.assembled, selectedIntroArchetype: selected.intro.archetype,
   };
