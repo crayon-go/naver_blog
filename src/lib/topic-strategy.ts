@@ -59,6 +59,16 @@ export const TOPIC_STRATEGY_PORTFOLIO: { strategy: TopicStrategyKind; label: str
   { strategy: "experiment", label: "실험형", weight: 0.05 },
 ];
 
+// 정보성 검색 의도 — 검색자가 원하는 건 체험 서사가 아니라 답(정답·기준·결론)이다.
+// 도입·첫 섹션이 두괄식이어야 하는 의도들. review·psychology·seasonal·general은 경험 서사가 무기라 제외.
+export const INFORMATIONAL_INTENTS: readonly TopicIntent[] = [
+  "benefit", "side_effect", "cause", "how_to", "storage", "comparison",
+];
+
+export function isInformationalIntent(intent: string): boolean {
+  return (INFORMATIONAL_INTENTS as readonly string[]).includes(intent);
+}
+
 const INTENT_PATTERNS: { intent: TopicIntent; re: RegExp }[] = [
   { intent: "side_effect", re: /(부작용|주의|위험|먹으면 안|피해야|금기)/ },
   { intent: "storage", re: /(보관|냉장|냉동|갈변|상하지|오래 두|버리는)/ },

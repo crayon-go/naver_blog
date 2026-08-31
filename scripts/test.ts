@@ -12,7 +12,7 @@ import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
 import { PATCH as patchTopic } from "../src/app/api/topics/[id]/route";
 import { GET as getDraft, PATCH as patchDraft } from "../src/app/api/drafts/[id]/route";
-import { inferTopicIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
+import { inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
 import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-blog-competition";
 import { analyzeDraftQuality, buildTitleCandidates } from "../src/lib/content-quality";
 import { buildBodyImagePrompt, buildRepresentativePrompt } from "../src/lib/thumbnails";
@@ -90,6 +90,7 @@ import { categoryStyle } from "../src/app/home/category-style";
 import { publishStepLabel, publishStepPercent } from "../src/app/home/publish-progress";
 import type { TopicRow } from "../src/app/home/types";
 import {
+  ANSWER_FIRST_INTRO_ARCHETYPES,
   EXPERIENCE_ARCHETYPES,
   INTRO_ARCHETYPES,
   STRUCTURE_ARCHETYPES,
@@ -1846,6 +1847,14 @@ function testTopicStrategyScoring() {
   const noComp = scoreTopicSuggestion({ ...base, volume: { monthlyTotal: 5_400, compIdx: null } });
   assert.equal(noComp.score - noVolume.score, 10);
   assert.doesNotMatch(noComp.reason, /광고경쟁/);
+
+  // 정보성/경험성 의도 구분 — 정보성은 두괄식 도입, 경험성은 체험 서사가 무기다.
+  for (const intent of ["benefit", "side_effect", "cause", "how_to", "storage", "comparison"]) {
+    assert.equal(isInformationalIntent(intent), true, `${intent}는 정보성이어야 한다`);
+  }
+  for (const intent of ["review", "psychology", "seasonal", "general", "후기"]) {
+    assert.equal(isInformationalIntent(intent), false, `${intent}는 경험성이어야 한다`);
+  }
 }
 
 function testSuggestionCategoryGuard() {
@@ -2622,6 +2631,20 @@ function testTopicUniverseBlueprintContracts() {
   assert.notEqual(saturated.titleArchetype, first.titleArchetype);
   assert.notEqual(saturated.introArchetype, first.introArchetype);
   assert.notEqual(saturated.structureArchetype.id, first.structureArchetype.id);
+
+  // 정보성 의도는 정답 선행 호환 인트로 틀에서만 뽑는다 — 서사형 틀(구체적장면·관찰메모)이
+  // 정보성 키워드에 체험 일기 도입을 붙이던 것을 차단(2026-08-31 개편).
+  const answerFirst = new Set<string>(ANSWER_FIRST_INTRO_ARCHETYPES);
+  for (const intent of ["how_to", "cause", "benefit", "side_effect", "storage", "comparison"]) {
+    const blueprint = buildTopicBlueprint({
+      title: "아파트관리비조회 방법과 확인 기준",
+      keyword: "아파트관리비조회",
+      category: "리빙::리빙 정보",
+      intent,
+    });
+    assert.ok(answerFirst.has(blueprint.introArchetype), `${intent} 의도가 서사형 인트로(${blueprint.introArchetype})를 받았다`);
+  }
+  assert.ok(ANSWER_FIRST_INTRO_ARCHETYPES.every((archetype) => (INTRO_ARCHETYPES as readonly string[]).includes(archetype)));
 }
 
 function testTopicUniverseDeterminism() {
@@ -2847,6 +2870,9 @@ function testDraftUserPromptContract() {
   assert.match(prompt, /H2 5개, :::quote 4개/);
   assert.match(prompt, /비마무리 H2마다 이미지 4개가 자동 배치/);
   assert.match(prompt, /Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선/);
+  // storage는 정보성 의도 — 본문도 첫 H2에서 답을 먼저 내야 한다.
+  assert.match(prompt, /\[정보성 검색 의도 계약\]/);
+  assert.match(prompt, /첫 번째 H2 섹션의 첫 문단에서 검색 질문의 답/);
   assert.match(prompt, /H2 구조 조립 필수 계약/);
   assert.ok(sectionPlan.sections.every((section) => prompt.includes(`## ${section.heading}`)));
   assert.match(prompt, /<title>\/<meta>\/<tags>\/<body>/);
@@ -3652,6 +3678,15 @@ function testContentStudioScoring() {
   assert.ok(intros.find((item) => item.id === "assigned")!.reasons.some((reason) => reason.includes("experience detail")));
   assert.ok(intros.find((item) => item.id === "recent")!.reasons.some((reason) => reason.includes("recent similarity")));
 
+  // 정보성 의도에서는 경험 신호 가산이 꺼진다 — 프롬프트는 정답 선행을 요구하는데
+  // 채점기가 체험 일기 어휘("기록"·"며칠")에 가산하면 둘이 싸운다.
+  const informationalIntros = scoreIntroCandidates(
+    [{ id: "assigned", ...introBase, archetype: "구체적장면" }],
+    { ...context, intent: "how_to" }
+  );
+  assert.ok(!informationalIntros[0].reasons.some((reason) => reason.includes("experience detail")));
+  assert.equal(informationalIntros[0].rejected, false);
+
   // 키워드 요구는 후크 한 줄이 아니라 도입부(hook+lead) 전체에 걸린다. 홈피드가 보여주는 유일한
   // 문장인 후크를 키워드 창고로 쓰지 않아도 되게 하려는 것 — 종전엔 조사만 붙어도("폐건전지는" !==
   // "폐건전지") 탈락했고, 인트로가 전멸하면 제목까지 fallback(고정 깡통 제목)으로 갈아치워졌다.
@@ -3866,6 +3901,17 @@ function testContentStudioGenerationPrompt() {
   assert.match(prompt, /<candidates version="1">/);
   assert.match(prompt, /<hook>한 줄 hook<\/hook><lead>첫 문장\./);
   assert.match(prompt, /lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다/);
+  // 경험성 의도(후기)는 1인칭 경험 계약을 유지한다.
+  assert.match(prompt, /1인칭 직접 경험/);
+  assert.doesNotMatch(prompt, /정보성 검색 질문에 답하는 글/);
+
+  // 정보성 의도는 정답 선행 계약으로 갈아탄다 — 지어낸 체험 일기("월요일부터 시작했어요")가
+  // 검색 의도와 어긋나 노출·클릭을 죽이던 것이 2026-08 진단의 핵심.
+  const informationalPrompt = buildContentStudioCandidatePrompt(contentStudioContext({ intent: "how_to" }));
+  assert.match(informationalPrompt, /정보성 검색 질문에 답하는 글입니다\(intent: how_to\)/);
+  assert.match(informationalPrompt, /첫 1~2줄에서 검색 질문에 대한 답의 핵심/);
+  assert.match(informationalPrompt, /지어낸 체험 서사를 lead에 쓰지 마세요/);
+  assert.doesNotMatch(informationalPrompt, /lead에는 화자의 1인칭 직접 경험/);
 }
 
 async function testContentStudioGenerationAdapter() {

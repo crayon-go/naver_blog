@@ -23,7 +23,7 @@ import { logOperation } from "./operation-log";
 import { normalizeNaverTags } from "./tags";
 import { buildExperiencePrompt, getExperienceProfile, resolveExperiencePlan } from "./experience-archetypes";
 import { assembleSectionStructure, buildSectionStructurePrompt } from "./section-structure";
-import { inferTopicIntent } from "./topic-strategy";
+import { inferTopicIntent, isInformationalIntent } from "./topic-strategy";
 import { buildTopicBlueprint, type TopicBlueprintShadow } from "./topic-universe";
 import {
   insertTopicBlueprint,
@@ -382,6 +382,13 @@ export function buildDraftUserPrompt(
     `구조 유형: ${structure.label} (${structure.id})`,
     `정확한 구조 수량: H2 ${structure.h2Count}개, :::quote ${structure.quoteCount}개, 마지막 H2 직전 체크리스트, 마지막 H2 마무리. 발행 단계에서 비마무리 H2마다 이미지 ${structure.h2Count - 1}개가 자동 배치되므로 본문에는 이미지 문법이나 설명을 쓰지 않는다.`,
     "Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선합니다.",
+    // 정보성 검색 의도는 두괄식이 검색 노출·체류의 전제다 — 답을 뒤로 미루는 체험 서사 구조를 막는다.
+    ...(isInformationalIntent(blueprint.intent) ? [
+      "",
+      "[정보성 검색 의도 계약]",
+      "이 글은 정보성 검색 질문에 답하는 글입니다. 첫 번째 H2 섹션의 첫 문단에서 검색 질문의 답(결론·기준)을 바로 제시하고, 배경 설명과 경험담은 그 뒤에 배치하세요.",
+      "며칠 기록·일주일 실험 같은 체험 서사로 답을 미루지 마세요. 경험은 답을 뒷받침하는 한 토막씩만 씁니다.",
+    ] : []),
     ...(structure.sectionPlan ? ["", buildSectionStructurePrompt(structure.sectionPlan)] : []),
     "",
     experiencePrompt,

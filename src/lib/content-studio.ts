@@ -1,4 +1,5 @@
 import { greeting } from "./blog-identity";
+import { isInformationalIntent } from "./topic-strategy";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
 
 export interface RecentTitleIntroSnapshot {
@@ -501,7 +502,9 @@ export function scoreIntroCandidates(
     score += addReason(reasons, entityPresent || coverage >= 0.5, 6, "hook keyword");
     score += addReason(reasons, candidate.archetype === context.assignedIntroArchetype, 10, "assigned archetype");
     score += addReason(reasons, leadLines >= 4 && leadLines <= 7, 10, "lead lines");
-    if (signalCount) {
+    // 정보성 의도에서는 경험 신호("기록"·"며칠" 등) 가산을 끈다 — 프롬프트가 정답 선행 lead를
+    // 요구하는데 채점기가 체험 일기 어휘에 +10을 주면 둘이 싸운다(제목 채점기와 같은 교훈).
+    if (signalCount && !isInformationalIntent(context.intent)) {
       const signalScore = Math.min(10, signalCount * 3);
       score += signalScore;
       reasons.push(`experience detail +${signalScore}`);

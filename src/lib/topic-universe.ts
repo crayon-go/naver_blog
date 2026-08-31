@@ -1,3 +1,5 @@
+import { isInformationalIntent } from "./topic-strategy";
+
 export interface TopicSignalInput {
   text: string;
   source: string;
@@ -117,6 +119,13 @@ export const INTRO_ARCHETYPES = [
   "구체적장면", "독자질문", "실수회상", "결론선공개", "작은변화", "비교계기", "생활불편", "지인대화",
   "기대와현실", "관찰메모", "선택의고민", "오해에서출발", "검증동기",
 ] as const;
+
+// 정보성 검색 의도용 인트로 archetype — 정답 선행 lead와 자연스럽게 결합되는 틀만 남긴다.
+// "구체적장면"·"관찰메모"·"작은변화" 같은 서사형은 며칠 기록 체험 일기를 유도해
+// 정보성 키워드에서 검색 의도와 어긋난다(2026-08-31 개편).
+export const ANSWER_FIRST_INTRO_ARCHETYPES = [
+  "결론선공개", "독자질문", "검증동기", "오해에서출발", "비교계기", "선택의고민",
+] as const satisfies readonly (typeof INTRO_ARCHETYPES)[number][];
 
 const STRUCTURE_NAMES = [
   "문제-관찰-조정-결론", "질문-기준-비교-선택", "계기-과정-실수-교훈", "증상-원인-대응-주의",
@@ -390,7 +399,9 @@ export function buildTopicBlueprint(input: {
   const recent = recentIds(input.recentArchetypes);
   const experienceArchetype = stablePick(EXPERIENCE_ARCHETYPES, `${seed}:experience`, recent, String);
   const titleArchetype = stablePick(TITLE_ARCHETYPES, `${seed}:title`, recent, String);
-  const introArchetype = stablePick(INTRO_ARCHETYPES, `${seed}:intro`, recent, String);
+  // 정보성 의도는 정답 선행과 결합되는 인트로 틀만 쓴다 — 서사형 틀은 체험 일기 도입을 유도한다.
+  const introPool = isInformationalIntent(input.intent) ? ANSWER_FIRST_INTRO_ARCHETYPES : INTRO_ARCHETYPES;
+  const introArchetype = stablePick(introPool, `${seed}:intro`, recent, String);
   const structureArchetype = stablePick(STRUCTURE_ARCHETYPES, `${seed}:structure`, recent, (item) => item.id);
   return {
     schemaVersion: 1,
