@@ -37,6 +37,7 @@ import { staleTickerModules } from "../src/lib/ticker-boot";
 import { publishedTargetOrderSql } from "../src/lib/post-metrics";
 import { classifyCluster } from "../src/lib/topic-clusters";
 import { scoreInflowKeyword } from "../src/lib/inflow-keyword-opportunities";
+import { listRewriteCandidates, suggestReplacementTitles, summarizeRewriteBacklog } from "../src/lib/rewrite-backlog";
 import { scoreRelatedPost } from "../src/lib/related-posts";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
 import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
@@ -247,6 +248,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "ticker-boot: flags modules changed after boot", fn: testStaleTickerModules },
   { name: "topic-clusters: classifies cluster recommendation", fn: testTopicClusterClassification },
   { name: "inflow-keywords: scores keyword opportunity", fn: testInflowKeywordScoring },
+  { name: "rewrite-backlog: classifies fallback, low-CTR, and unexposed posts", fn: testRewriteBacklog },
   { name: "related-posts: scores internal link candidates", fn: testRelatedPostScoring },
   { name: "topic-dedupe: blocks near duplicates, allows adjacent topics", fn: testTopicDedupe },
   { name: "image-quality: scores image slots", fn: testImageQuality },
@@ -4669,6 +4671,118 @@ function testStaleTickerModules() {
   assert.ok(stale.includes("instrumentation.ts"), "instrumentation.ts도 감시 대상이다");
   // 최신 수정 순 정렬 + limit 적용.
   assert.ok(staleTickerModules(long_ago, 2).length === 2, "limit을 넘겨서 반환하지 않는다");
+}
+
+function testRewriteBacklog() {
+  const conn = new Database(":memory:");
+  try {
+    conn.exec(`
+      CREATE TABLE topics (id INTEGER PRIMARY KEY, title TEXT, keyword TEXT, category TEXT);
+      CREATE TABLE drafts (
+        id INTEGER PRIMARY KEY, topic_id INTEGER, title TEXT,
+        generation_choices TEXT, title_candidates TEXT
+      );
+      CREATE TABLE publish_schedules (
+        id INTEGER PRIMARY KEY, draft_id INTEGER, scheduled_at TEXT, status TEXT, naver_post_url TEXT
+      );
+      CREATE TABLE post_metrics (draft_id INTEGER, view_count INTEGER, measured_date TEXT);
+      CREATE TABLE keyword_volume_cache (keyword TEXT PRIMARY KEY, monthly_pc INTEGER, monthly_mobile INTEGER, comp_idx TEXT);
+      CREATE TABLE search_exposure_checks (draft_id INTEGER, exposed INTEGER, checked_date TEXT);
+    `);
+    const fallbackChoices = JSON.stringify({
+      fallback: true,
+      preFallbackTitles: [
+        { text: "사과식초 부작용 막는 5가지 안전 기준 체크", score: 52, rejected: false },
+        { text: "처음 사과식초 먹는법, 부작용 없이 시작하는 기준", score: 64, rejected: true },
+        { text: "사과식초 한 달 마셔보니 부작용이 먼저 왔어요", score: 47, rejected: false },
+      ],
+    });
+    const candidatesJson = JSON.stringify([
+      { title: "사과식초 먹는법, 위가 약해도 되는 기준", score: 70 },
+      { title: "사과식초먹는법, 직접 확인한 선택 기준", score: 40 },
+    ]);
+    conn.exec(`
+      INSERT INTO topics VALUES
+        (1, 't1', '사과식초 먹는법', 'A'), (2, 't2', '수건 냄새 제거', 'A'), (3, 't3', '무릎보호대 고르는법', 'A'),
+        (4, 't4', '새 글 키워드', 'A'), (5, 't5', '저수요 키워드', 'A'), (6, 't6', '건강한 글', 'A'),
+        (7, 't7', '검색량 미상', 'A'), (8, 't8', '검색량 미상 fallback', 'A');
+      INSERT INTO drafts VALUES
+        (1, 1, '사과식초먹는법, 직접 확인한 선택 기준', '${fallbackChoices.replaceAll("'", "''")}', '${candidatesJson.replaceAll("'", "''")}'),
+        (2, 2, '수건 냄새, 삶지 않고 잡는 법', NULL, '${candidatesJson.replaceAll("'", "''")}'),
+        (3, 3, '무릎보호대 고르는 기준', NULL, NULL),
+        (4, 4, '너무 어린 글', '${fallbackChoices.replaceAll("'", "''")}', NULL),
+        (5, 5, '저수요 fallback 글', '${fallbackChoices.replaceAll("'", "''")}', NULL),
+        (6, 6, '잘 되는 글', NULL, NULL),
+        (7, 7, '검색량 모르는 저조회 글', NULL, NULL),
+        (8, 8, '검색량 모르는 fallback 글', '${fallbackChoices.replaceAll("'", "''")}', NULL);
+      INSERT INTO publish_schedules VALUES
+        (1, 1, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/1'),
+        (2, 2, datetime('now', '-30 days'), 'submitted', 'https://blog.naver.com/x/2'),
+        (3, 3, datetime('now', '-40 days'), 'submitted', 'https://blog.naver.com/x/3'),
+        (4, 4, datetime('now', '-5 days'), 'submitted', 'https://blog.naver.com/x/4'),
+        (5, 5, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/5'),
+        (6, 6, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/6'),
+        (7, 7, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/7');
+      INSERT INTO publish_schedules VALUES
+        (8, 8, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/8');
+      INSERT INTO post_metrics VALUES
+        (1, 12, '2026-08-20'), (2, 3, '2026-08-10'), (2, 5, '2026-08-20'),
+        (3, 8, '2026-08-20'), (6, 120, '2026-08-20'), (7, 4, '2026-08-20');
+      INSERT INTO keyword_volume_cache VALUES
+        ('사과식초먹는법', 1000, 2000, '높음'), ('수건냄새제거', 3000, 5000, '중간'),
+        ('무릎보호대고르는법', 2000, 3000, '낮음'), ('새글키워드', 4000, 4000, '중간'),
+        ('저수요키워드', 100, 100, '낮음'), ('건강한글', 4000, 4000, '중간');
+      INSERT INTO search_exposure_checks VALUES
+        (1, 1, '2026-08-20'), (2, 1, '2026-08-18'), (2, 0, '2026-08-19'),
+        (3, 0, '2026-08-10'), (3, 0, '2026-08-15'), (3, 0, '2026-08-20'),
+        (6, 1, '2026-08-20'), (7, 1, '2026-08-20');
+    `);
+
+    const candidates = listRewriteCandidates({}, conn);
+    // fallback 2건(검색량 있는 쪽 우선) → CTR 개선 → 미노출 순.
+    assert.deepEqual(
+      candidates.map((item) => [item.draftId, item.reason]),
+      [
+        [1, "fallback-title"],
+        [8, "fallback-title"],
+        [2, "exposed-low-views"],
+        [3, "never-exposed"],
+      ]
+    );
+    const fallback = candidates[0];
+    assert.equal(fallback.monthlyTotal, 3000);
+    // 대체 제목: rejected 후보 제외, preFallback 우선, 현재 제목 중복 제거, title_candidates로 보충.
+    assert.deepEqual(fallback.suggestedTitles, [
+      "사과식초 부작용 막는 5가지 안전 기준 체크",
+      "사과식초 한 달 마셔보니 부작용이 먼저 왔어요",
+      "사과식초 먹는법, 위가 약해도 되는 기준",
+    ]);
+    assert.equal(candidates[2].views, 5); // 최신 측정값 기준
+    assert.match(candidates[2].action, /CTR/);
+    // 제외 확인: 너무 어린 글(4), 저수요(5), 건강한 글(6), 검색량 미상 저조회(7).
+    const ids = new Set(candidates.map((item) => item.draftId));
+    for (const excluded of [4, 5, 6, 7]) assert.ok(!ids.has(excluded), `draft ${excluded}는 제외돼야 한다`);
+
+    assert.deepEqual(summarizeRewriteBacklog(candidates), {
+      "fallback-title": 2, "exposed-low-views": 1, "never-exposed": 1,
+    });
+    assert.equal(listRewriteCandidates({ limit: 2 }, conn).length, 2);
+    // minAgeDays를 낮추면 어린 fallback 글도 잡힌다 — 나이 게이트가 실제로 동작한다는 확인.
+    assert.ok(listRewriteCandidates({ minAgeDays: 3 }, conn).some((item) => item.draftId === 4));
+
+    // 제안 유닛: preFallback이 없으면 title_candidates만으로 동작하고,
+    // 구세대 채점이 1위로 밀던 기계 공식("왜 좋을까, 40대 50대가 찾는 이유")은 거른다.
+    assert.deepEqual(
+      suggestReplacementTitles("수건 냄새, 삶지 않고 잡는 법", null, JSON.stringify([
+        { title: "수건냄새 왜 좋을까, 40대 50대가 찾는 이유", score: 95 },
+        { title: "수건 냄새, 삶지 않고 잡는 법", score: 90 },
+        { title: "수건 쉰내, 세탁조부터 확인하세요", score: 80 },
+      ])),
+      ["수건 쉰내, 세탁조부터 확인하세요"]
+    );
+  } finally {
+    conn.close();
+  }
 }
 
 main().catch((err) => {
