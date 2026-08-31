@@ -1821,6 +1821,31 @@ function testTopicStrategyScoring() {
   assert.equal(result.strategy, "trend");
   assert.match(result.source, /autocomplete/);
   assert.ok(result.score >= 70);
+
+  // 검색량·광고경쟁 가중 — 종전에는 최종 선별 점수에 수요가 전혀 반영되지 않아
+  // 8월 발행의 41%가 월 500 미만 키워드였다. 스윗스팟(2k~20k)·경쟁 낮음이 앞서야 한다.
+  const base = {
+    title: "바나나 보관방법 갈변 막는 법",
+    keyword: "바나나 보관방법",
+    category: "생활건강::몸 건강정보",
+    trends: [] as { text: string }[],
+    longtails: [] as string[],
+    topKeywords: [] as { keyword: string; posts: number; avgSympathy: number; avgComment: number }[],
+    existing: [] as { title: string; keyword: string | null; category: string }[],
+  };
+  const sweetSpot = scoreTopicSuggestion({ ...base, volume: { monthlyTotal: 5_400, compIdx: "낮음" } });
+  const tiny = scoreTopicSuggestion({ ...base, volume: { monthlyTotal: 120, compIdx: "높음" } });
+  const noVolume = scoreTopicSuggestion({ ...base });
+  assert.ok(sweetSpot.score > noVolume.score, "스윗스팟 검색량은 가산돼야 한다");
+  assert.ok(tiny.score < noVolume.score, "무수요·경쟁 높음은 감점돼야 한다");
+  assert.equal(sweetSpot.score - noVolume.score, 16); // 수요 +10, 경쟁 낮음 +6
+  assert.equal(noVolume.score - tiny.score, 18); // 수요 -10, 경쟁 높음 -8
+  assert.match(sweetSpot.reason, /검색량 월 5,400/);
+  assert.match(sweetSpot.reason, /광고경쟁 낮음/);
+  // compIdx가 없으면(자동완성 출처) 수요 가중만 반영된다.
+  const noComp = scoreTopicSuggestion({ ...base, volume: { monthlyTotal: 5_400, compIdx: null } });
+  assert.equal(noComp.score - noVolume.score, 10);
+  assert.doesNotMatch(noComp.reason, /광고경쟁/);
 }
 
 function testSuggestionCategoryGuard() {
@@ -4240,7 +4265,13 @@ async function testTopicSuggestionDiscoveryContract() {
   for (const [label, start] of [["preliminary", preliminary], ["enriched", enriched]] as const) {
     const call = source.slice(start, start + 400);
     assert.match(call, /intentBalance/, `${label} 채점에 intentBalance가 빠졌다`);
+    // 검색량이 선별 점수에 빠지면 게이트(하한 500)만 남아 500~2,000 저수요 키워드가
+    // 스윗스팟과 같은 취급을 받는다 — 두 채점 모두 volume을 넘겨야 한다.
+    assert.match(call, /volumes\.get\(normalizeAdKeyword\(s\.keyword \|\| s\.title\)\)/, `${label} 채점에 volume이 빠졌다`);
   }
+
+  // 검색량 게이트 — 종전 하한 10은 무의미했다(8월 발행의 41%가 월 500 미만, 2026-08-31 실측).
+  assert.match(source, /volume\.monthlyTotal < 500 && !isTrend/);
 
   // 관측성: 발굴이 실패하면 "0건"으로만 드러나므로 응답에 소스별 집계를 남긴다.
   assert.match(source, /discovery: summarizeDiscovery\(discoveredByCategory\)/);

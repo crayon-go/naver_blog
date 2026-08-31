@@ -26,7 +26,7 @@ import {
 import { fetchBlogCompetition } from "@/lib/naver-blog-competition";
 import { explorationSeeds, underexploredGroups } from "@/lib/theme-coverage";
 import { findNearDuplicate } from "@/lib/topic-dedupe";
-import { fetchKeywordVolumes, normalizeAdKeyword } from "@/lib/naver-searchad";
+import { fetchKeywordVolumes, normalizeAdKeyword, type KeywordVolume } from "@/lib/naver-searchad";
 import {
   discoverKeywordsByCategory,
   formatDiscoveredKeyword,
@@ -221,7 +221,9 @@ export async function POST(req: Request) {
     // 경쟁도+검색량 게이트 — 포트폴리오 선별 "이전"에 전 후보를 검사한다.
     // 과거에는 선별 후 조회라 기록용일 뿐이었다(저경쟁 선정 0건 실측, 2026-07 감사).
     //   탈락 A: 블로그탭 경쟁도 opportunityScore < 40 (트렌드 전략은 시의성이 무기라 예외)
-    //   탈락 B: 월간 검색량 10 미만 (검색광고 API 설정 시에만 — 아무도 안 찾는 키워드)
+    //   탈락 B: 월간 검색량 10 미만 (아무도 안 찾는 키워드 — 트렌드도 예외 없음)
+    //   탈락 C: 월간 검색량 500 미만 (트렌드 예외 — 시의성 키워드는 집계가 늦다).
+    //     종전 하한 10은 사실상 무의미해 8월 발행의 41%가 월 500 미만 키워드였다(2026-08-31 실측).
     // fetch 실패(null)는 중립 취급해 통과시킨다 — 게이트가 데이터 장애로 전멸하는 것 방지.
     const competitionByTitle = new Map<string, Awaited<ReturnType<typeof fetchBlogCompetition>>>();
     const volumes = await fetchKeywordVolumes(deduped.map((s) => s.keyword || s.title));
@@ -245,6 +247,10 @@ export async function POST(req: Request) {
         rejected.push({ title: s.title, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 없음` });
         continue;
       }
+      if (volume && volume.monthlyTotal < 500 && !isTrend) {
+        rejected.push({ title: s.title, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 부족(하한 500)` });
+        continue;
+      }
       gated.push(s);
     }
 
@@ -256,7 +262,8 @@ export async function POST(req: Request) {
       topKeywords,
       existing,
       competitionByTitle.get(s.title),
-      intentBalance
+      intentBalance,
+      volumes.get(normalizeAdKeyword(s.keyword || s.title))
     ));
     const baselinePicked = selectTopicPortfolio(preliminary, allocation);
     const conn = db();
@@ -308,7 +315,8 @@ export async function POST(req: Request) {
       topKeywords,
       existing,
       competitionByTitle.get(s.title),
-      intentBalance
+      intentBalance,
+      volumes.get(normalizeAdKeyword(s.keyword || s.title))
     ));
 
     const blueprints = enriched.map((item) => {
@@ -501,7 +509,8 @@ function enrichSuggestion(
   topKeywords: { keyword: string; posts: number; avgSympathy: number; avgComment: number }[],
   existing: { title: string; category: string; keyword: string | null }[],
   competition?: Awaited<ReturnType<typeof fetchBlogCompetition>>,
-  intentBalance: IntentBalance[] = []
+  intentBalance: IntentBalance[] = [],
+  volume?: KeywordVolume | null
 ): EnrichedSuggestion {
   const category = validCategory(suggestion.category, targetCategories);
   const strategyResult = scoreTopicSuggestion({
@@ -514,6 +523,7 @@ function enrichSuggestion(
     topKeywords,
     existing,
     competition,
+    volume,
   });
   // 의도 편중 교정 — 부족한 검색 의도에 가점, 과잉 의도에 감점(±10).
   // 프롬프트 지시만으로는 LLM이 익숙한 how_to로 되돌아가므로 선별 점수에도 반영한다.

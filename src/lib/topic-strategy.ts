@@ -45,6 +45,12 @@ export interface TopicCompetitionSignal {
   summary: string;
 }
 
+// 검색광고 키워드 도구에서 온 수요 신호 — naver-searchad의 KeywordVolume 부분집합.
+export interface TopicVolumeSignal {
+  monthlyTotal: number;
+  compIdx: "낮음" | "중간" | "높음" | null;
+}
+
 export const TOPIC_STRATEGY_PORTFOLIO: { strategy: TopicStrategyKind; label: string; weight: number }[] = [
   { strategy: "trend", label: "트렌드형", weight: 0.3 },
   { strategy: "evergreen", label: "상시검색형", weight: 0.3 },
@@ -123,6 +129,7 @@ export function scoreTopicSuggestion(input: {
   topKeywords: PerformanceKeywordSignal[];
   existing: ExistingTopicSignal[];
   competition?: TopicCompetitionSignal | null;
+  volume?: TopicVolumeSignal | null;
 }): TopicStrategyResult {
   const intent = inferTopicIntent(input.title, input.keyword);
   const cluster = inferTopicCluster(input.title, input.keyword);
@@ -157,6 +164,27 @@ export function scoreTopicSuggestion(input: {
   if (input.competition) {
     score += Math.round((input.competition.opportunityScore - 50) * 0.35);
     reasons.push(input.competition.summary);
+  }
+
+  // 검색량·광고경쟁 — 종전에는 최종 선별 점수에 수요가 전혀 안 들어가서 8월 발행의 41%가
+  // 월 500 미만 키워드였다(2026-08-31 실측). 발굴 레이어(keyword-discovery scoreVolume)와
+  // 같은 철학: 수요는 있고 경쟁은 낮은 구간을 앞세운다.
+  if (input.volume) {
+    const { monthlyTotal, compIdx } = input.volume;
+    let demand: number;
+    if (monthlyTotal < 500) demand = -10; // 상위 노출돼도 유입이 안 되는 체급
+    else if (monthlyTotal < 2_000) demand = 2;
+    else if (monthlyTotal <= 20_000) demand = 10; // 스윗스팟 — 수요 있고 헤드는 아님
+    else if (monthlyTotal <= 60_000) demand = 4;
+    else demand = -4; // 헤드 키워드 — 대형 매체·상업 블로그가 장악
+    score += demand;
+    // 광고경쟁 '높음'은 SERP도 상업 글이 장악해 상위 노출이 어렵다(발굴 레이어 -16과 같은 방향).
+    const comp = compIdx === "낮음" ? 6 : compIdx === "중간" ? 3 : compIdx === "높음" ? -8 : 0;
+    score += comp;
+    reasons.push(
+      `검색량 월 ${monthlyTotal.toLocaleString("ko-KR")} (${demand >= 0 ? "+" : ""}${demand})` +
+      (compIdx ? ` · 광고경쟁 ${compIdx} (${comp >= 0 ? "+" : ""}${comp})` : "")
+    );
   }
 
   const sameCategory = input.existing.filter((t) => t.category === input.category);
