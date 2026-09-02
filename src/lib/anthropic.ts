@@ -568,10 +568,17 @@ export function categoryWeeklyCap(category: string): number | null {
 // recentCounts(최근 N일 실제 생성량)를 주면 지난 회차들의 반올림 오차와 밀린 물량까지
 // 다음 회차에서 상계되므로, 회차 수가 쌓일수록 실제 비중이 가중치에 수렴한다.
 // 개수가 0이 되는 카테고리는 굶는 게 아니라 "이번 회차 차례가 아닌" 것이고, 창이 흐르면 돌아온다.
+//
+// limits(카테고리별 이번 회차 상한 — 주간 상한의 남은 몫)는 반드시 배분 "안"에서 적용해야 한다.
+// 배분 후 밖에서 깎으면 그 몫이 다음 순위 카테고리로 흐르지 않고 사라진다. 게다가 상한이 소진된
+// 카테고리를 목표 지평에 남겨두면 그 몫이 영구 결손으로 쌓여 나머지 카테고리가 항상 "목표 초과"로
+// 보이고, 결국 전 카테고리 0건이 된다 — 2026-09-02 추천 0건 교착의 원인이었다
+// (꿈 심리·마음건강 심리가 주간 상한에 걸린 채 결손 1·2위를 독점 → 5슬롯 전부 증발).
 export function allocateCategoryCounts(
   categories: readonly string[],
   perCategory: number,
-  recentCounts?: Readonly<Record<string, number>>
+  recentCounts?: Readonly<Record<string, number>>,
+  limits?: Readonly<Record<string, number>>
 ): Record<string, number> {
   const base = Math.max(0, Math.floor(perCategory));
   const out: Record<string, number> = {};
@@ -584,15 +591,26 @@ export function allocateCategoryCounts(
 
   // 이번 회차 총량 — 가중치 합에 비례한다(가중치가 전부 1.0이면 카테고리 수 × base = 종전과 동일).
   const slots = Math.max(1, Math.round(base * weightSum));
-  // 목표 점유율을 재는 지평 = 이미 만든 것 + 이번에 만들 것.
-  const recentTotal = categories.reduce((sum, c) => sum + (recentCounts?.[c] ?? 0), 0);
-  const horizon = recentTotal + slots;
+  const hasRoom = (category: string) => {
+    const limit = limits?.[category];
+    return limit == null || out[category] < limit;
+  };
 
-  for (let i = 0; i < slots; i++) {
+  for (let allocated = 0; allocated < slots; allocated++) {
+    // 목표 점유율은 매번 "아직 여유가 있는 카테고리"만으로 다시 정규화한다.
+    const eligible = categories.filter(hasRoom);
+    if (eligible.length === 0) break;
+    const eligibleWeight = eligible.reduce((sum, c) => sum + (weights.get(c) ?? 0), 0);
+    if (eligibleWeight <= 0) break;
+    // 지평 = 여유 카테고리가 이미 만든 것 + 이번 회차에 남은 몫.
+    // 이렇게 두면 결손 합계가 항상 (남은 슬롯)이라 슬롯이 증발하지 않는다.
+    const eligibleMade = eligible.reduce((sum, c) => sum + (recentCounts?.[c] ?? 0) + out[c], 0);
+    const horizon = eligibleMade + (slots - allocated);
+
     let pick: string | null = null;
     let maxDeficit = 0;
-    for (const category of categories) {
-      const target = (horizon * (weights.get(category) ?? 0)) / weightSum;
+    for (const category of eligible) {
+      const target = (horizon * (weights.get(category) ?? 0)) / eligibleWeight;
       const deficit = target - ((recentCounts?.[category] ?? 0) + out[category]);
       if (deficit > maxDeficit + 1e-9) {
         maxDeficit = deficit;

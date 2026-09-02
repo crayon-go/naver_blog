@@ -88,26 +88,32 @@ export async function POST(req: Request) {
   // 최근 14일 실제 생성량을 함께 넘겨 "목표 점유율 대비 부족분" 기준으로 배분한다 — 회차별 반올림
   // 오차가 다음 회차에서 상계되므로 실제 비중이 가중치에 수렴한다(2026-08-22, 종전엔 0.5가 0.67로 샜다).
   const balanceCounts = recentTopicCountsByCategory(14);
-  const allocation = allocateCategoryCounts(requestedCategories, perCategory, balanceCounts);
   // 주간 상한이 걸린 카테고리(예: 꿈 심리 주 1건)는 최근 7일 신규 토픽 수를 빼서 남은 몫만 추천한다.
+  // 상한은 배분에 "넘겨서" 안에서 적용해야 한다 — 배분 결과를 밖에서 깎으면 그 슬롯이 다음 순위
+  // 카테고리로 흐르지 않고 사라진다(2026-09-02 추천 0건 교착. allocateCategoryCounts 주석 참고).
   const weeklyCounts = recentTopicCountsByCategory(7);
+  const weeklyLimits: Record<string, number> = {};
   const cappedOut: string[] = [];
   for (const cat of requestedCategories) {
     const cap = categoryWeeklyCap(cat);
     if (cap == null) continue;
     const remaining = Math.max(0, cap - (weeklyCounts[cat] ?? 0));
-    allocation[cat] = Math.min(allocation[cat] ?? 0, remaining);
-    if (allocation[cat] === 0) cappedOut.push(cat);
+    weeklyLimits[cat] = remaining;
+    if (remaining === 0) cappedOut.push(cat);
   }
+  const allocation = allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits);
   // 배분이 0인 카테고리는 LLM에게 아예 요청하지 않는다(후보를 만들어도 버려질 몫).
   const targetCategories = requestedCategories.filter((cat) => (allocation[cat] ?? 0) > 0);
-  // 전 카테고리가 주간 상한에 걸려 뽑을 게 없으면 LLM 호출 없이 종료한다.
+  // 뽑을 게 없으면 LLM 호출 없이 종료한다.
   if (targetCategories.length === 0) {
     return NextResponse.json({
       added: 0,
       ids: [],
       allocation,
-      skipped: `주간 발행 상한에 걸려 추천을 건너뜀: ${cappedOut.join(", ")}`,
+      skipped:
+        cappedOut.length === requestedCategories.length
+          ? `주간 발행 상한에 걸려 추천을 건너뜀: ${cappedOut.join(", ")}`
+          : `배분 결과가 0건이라 추천을 건너뜀(전 카테고리가 목표 점유율 충족${cappedOut.length > 0 ? `, 주간 상한: ${cappedOut.join(", ")}` : ""})`,
     });
   }
   // 후보 생성량은 최종 배분 중 가장 큰 카테고리 기준(한 번의 LLM 호출로 전 카테고리를 함께 만든다).

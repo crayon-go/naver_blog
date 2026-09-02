@@ -1979,6 +1979,36 @@ function testCategoryAllocation() {
   assert.equal(categoryWeeklyCap("생활건강::꿈 심리"), 1);
   assert.equal(categoryWeeklyCap("생활건강::마음건강 심리"), 2);
   assert.equal(categoryWeeklyCap("생활건강::몸 건강정보"), null);
+
+  // 회귀 방어 ④ 상한 카테고리가 슬롯을 삼키는 교착 — 2026-09-02 실측 재현.
+  // 주간 상한에 걸린 저가중치 카테고리는 상한 때문에 목표 점유율을 영구히 못 채워 결손 1·2위를
+  // 독점한다. 상한을 배분 밖에서 깎으면 그 슬롯이 전부 증발해 추천이 0건이 됐다.
+  const deadlock: Record<string, number> = {
+    "생활건강::몸 건강정보": 13,
+    "생활건강::생활건강 가이드": 12,
+    "리빙::리빙 정보": 13,
+    "생활건강::부모님 건강": 13,
+    "생활건강::마음건강 심리": 2,
+    "생활건강::꿈 심리": 1,
+  };
+  // 최근 7일 생성량이 상한과 같아 남은 몫 0 — 두 카테고리는 이번 회차에 뽑을 수 없다.
+  const exhausted = { "생활건강::마음건강 심리": 0, "생활건강::꿈 심리": 0 };
+  const rescued = allocateCategoryCounts(cats, 1, deadlock, exhausted);
+  const rescuedTotal = cats.reduce((sum, c) => sum + rescued[c], 0);
+  assert.equal(rescuedTotal, Math.round(1 * weightSum), "상한 소진분의 슬롯은 다른 카테고리로 흘러야 한다");
+  assert.equal(rescued["생활건강::꿈 심리"], 0);
+  assert.equal(rescued["생활건강::마음건강 심리"], 0);
+  // 가장 뒤처진 가중치 1.0 카테고리(생활건강 가이드 12건)가 가장 많이 받는다.
+  assert.ok(rescued["생활건강::생활건강 가이드"] >= rescued["생활건강::몸 건강정보"]);
+
+  // 상한이 0이 아니라 일부 남은 경우엔 그 몫까지만 받는다.
+  const partial = allocateCategoryCounts(cats, 2, deadlock, { "생활건강::꿈 심리": 1, "생활건강::마음건강 심리": 0 });
+  assert.equal(partial["생활건강::꿈 심리"], 1);
+  assert.equal(partial["생활건강::마음건강 심리"], 0);
+  assert.equal(cats.reduce((sum, c) => sum + partial[c], 0), Math.round(2 * weightSum));
+
+  // limits를 안 주면 종전 동작과 완전히 같아야 한다(가중치 수렴 로직 회귀 방어).
+  assert.deepEqual(allocateCategoryCounts(cats, 3, deadlock, {}), allocateCategoryCounts(cats, 3, deadlock));
 }
 
 // 카테고리 정의의 단일 진실 원천 정합성 — 옵션/가이드/테마가 서로 어긋나면 발행이 조용히 깨진다.
@@ -3340,8 +3370,17 @@ async function testTopicSuggestionShadowContract() {
   assert.match(source, /picked = baselinePicked/);
   // 성과 기반 차등 배분: 카테고리별 몫(allocation)을 만들고, 생성량은 그 중 최대치 기준.
   // balanceCounts(최근 14일 실적)를 함께 넘겨야 회차별 반올림 오차가 다음 회차에서 상계된다.
-  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts\)/);
+  // 주간 상한은 배분 인자(weeklyLimits)로 넘겨야 한다 — 배분 결과를 밖에서 깎으면 그 슬롯이
+  // 사라져 추천이 0건이 된다(2026-09-02 교착).
+  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts, weeklyLimits\)/);
   assert.match(source, /balanceCounts = recentTopicCountsByCategory\(14\)/);
+  const allocationCall = source.indexOf("allocateCategoryCounts(requestedCategories");
+  assert.ok(
+    source.indexOf("weeklyLimits[cat] = remaining") >= 0 &&
+      source.indexOf("weeklyLimits[cat] = remaining") < allocationCall,
+    "주간 상한 남은 몫은 배분 호출 전에 계산돼야 한다"
+  );
+  assert.doesNotMatch(source, /allocation\[cat\] = Math\.min/);
   assert.match(source, /calculateGenerationTarget\(maxAllocation\)/);
   assert.match(source, /selectTopicPortfolio\(preliminary, allocation\)/);
   assert.match(source, /categoryWeeklyCap\(cat\)/);

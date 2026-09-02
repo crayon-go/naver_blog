@@ -564,12 +564,32 @@ async function runSuggest(need: number) {
     body: JSON.stringify({ count: per }),
   });
   if (!res.ok) throw new Error(`suggest 실패: HTTP ${res.status} ${await safeText(res)}`);
-  const data = (await res.json().catch(() => ({}))) as { added?: number };
+  const data = (await res.json().catch(() => ({}))) as {
+    added?: number;
+    skipped?: string;
+    dedupeRejected?: { against: string }[];
+  };
+  const added = data.added ?? 0;
   logOperation({
     kind: "publish",
     status: "progress",
-    message: `자동 추천 완료: ${data.added ?? 0}개 토픽 추가`,
+    // 0개일 때 사유를 남긴다 — 종전엔 "0개 추가"만 남아 배분 교착이 며칠간 보이지 않았다(2026-09-02).
+    message: `자동 추천 완료: ${added}개 토픽 추가${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}`,
   });
+}
+
+// 추천 0건의 사유를 한 줄로. skipped(LLM 호출 전 종료)가 있으면 그대로, 없으면 탈락 사유 집계.
+function suggestZeroReason(data: { skipped?: string; dedupeRejected?: { against: string }[] }): string {
+  if (data.skipped) return data.skipped;
+  const rejected = data.dedupeRejected ?? [];
+  if (rejected.length === 0) return "후보가 생성되지 않았습니다";
+  const counts = new Map<string, number>();
+  for (const item of rejected) {
+    // against가 "(경쟁도)"·"(검색량)" 같은 게이트 표시가 아니면 중복 차단이다.
+    const key = item.against.startsWith("(") ? item.against : "(중복)";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return `후보 ${rejected.length}건 전량 탈락: ${[...counts].map(([k, n]) => `${k} ${n}`).join(", ")}`;
 }
 
 // queued 토픽 각각에 대해 공통 generation service로 초안 → 이미지를 순차 생성.
