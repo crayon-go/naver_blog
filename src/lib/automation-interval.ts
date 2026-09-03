@@ -7,13 +7,20 @@
 //
 // 이 모듈은 클라이언트(설정 화면)에서도 import한다 — node 전용 의존성을 넣지 말 것.
 
-/** 하트 자동화 기본 간격(초). 종전 하드코딩 값(2초 + 0~3초 지터)과 동일. */
-export const DEFAULT_LIKE_INTERVAL_SECONDS = 2;
-export const LIKE_JITTER_MS = 3_000;
+// 2026-09-03 보호조치 잠금 후 상향. 5초 간격·3초 지터로 100건을 몰아치는 건 사람이 글을 읽는 속도가
+// 아니다. 하트는 글을 열어 훑는 시간(20~35초), 댓글은 읽고 쓰는 시간(40~60초)을 흉내 낸다.
+/** 하트 자동화 기본 간격(초). */
+export const DEFAULT_LIKE_INTERVAL_SECONDS = 20;
+export const LIKE_JITTER_MS = 15_000;
 
-/** 댓글 자동화 기본 간격(초). 댓글은 스팸 판정 위험이 커서 더 길다(4초 + 0~5초 지터). */
-export const DEFAULT_COMMENT_INTERVAL_SECONDS = 4;
-export const COMMENT_JITTER_MS = 5_000;
+/** 댓글 자동화 기본 간격(초). 댓글은 스팸 판정 위험이 커서 더 길다. */
+export const DEFAULT_COMMENT_INTERVAL_SECONDS = 40;
+export const COMMENT_JITTER_MS = 20_000;
+
+/** 자동화가 겹치지 않고 사람 속도로 돌 수 있는 최소 간격(초) — 스케줄 실행 시 이보다 짧은 설정은 올린다. */
+export const MIN_LIKE_INTERVAL_SECONDS = 15;
+export const MIN_COMMENT_INTERVAL_SECONDS = 30;
+export const MIN_REQUEST_INTERVAL_SECONDS = 30;
 
 export interface WaitIntervalOptions {
   /** 사용자가 설정한 간격(초). */

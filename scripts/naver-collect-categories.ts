@@ -27,6 +27,7 @@ import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { ensureNaverSession } from "../src/lib/ensure-naver-session";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "../src/lib/browser-ua";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 const OUTPUT_PATH = path.join(process.cwd(), "data", "naver-category-map.json");
@@ -79,11 +80,10 @@ async function main() {
     process.exit(1);
   }
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   const context = await browser.newContext({
     storageState: SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
+    ...desktopContextOptions(browser),
   });
 
   const url = `https://blog.naver.com/PostWriteFormManagerOptions.naver?blogId=${requireBlogId()}`;

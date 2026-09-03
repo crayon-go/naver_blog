@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { DESKTOP_UA_FALLBACK } from "./browser-ua";
 
 // 모바일 블로그 검색 결과를 점진적으로 스크롤하며 후보를 공급하는 공용 feeder.
 // 서로이웃 신청(블로그 단위) · 검색 하트(글 단위) · 검색 댓글(글 단위, 블로거당 1글)이 공유한다.
@@ -130,15 +131,30 @@ export async function gotoMobileSearch(page: Page, keyword: string) {
 
 // 블로그의 최신 글 작성 시각(epoch ms). m.blog 비공개 JSON API — 세션·로그인 불필요 (probe 2026-06-13).
 // 실패(비공개 블로그 등) 시 null — 호출부가 보수적으로 통과시킬지 결정.
+//
+// 같은 블로그를 하루 안에 다시 물어보지 않는다(2026-09-03): 신청·검색 자동화가 같은 IP에서 하루 170회
+// 이 API를 두드렸다. 최신 글 시각은 하루 단위 판정이라 24시간 캐시로 충분하다.
+const LATEST_POST_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const latestPostCache = new Map<string, { value: number | null; at: number }>();
+
 export async function fetchLatestPostDate(blogId: string): Promise<number | null> {
+  const cached = latestPostCache.get(blogId);
+  if (cached && Date.now() - cached.at < LATEST_POST_CACHE_TTL_MS) return cached.value;
+  const value = await fetchLatestPostDateUncached(blogId);
+  latestPostCache.set(blogId, { value, at: Date.now() });
+  if (latestPostCache.size > 5000) latestPostCache.clear();
+  return value;
+}
+
+async function fetchLatestPostDateUncached(blogId: string): Promise<number | null> {
   try {
     const res = await fetch(
       `https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/post-list?categoryNo=0&itemCount=3&page=1`,
       {
         headers: {
-          "User-Agent":
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
-            "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+          "User-Agent": DESKTOP_UA_FALLBACK,
+          Accept: "application/json, text/plain, */*",
+          "Accept-Language": "ko-KR,ko;q=0.9",
           Referer: `https://m.blog.naver.com/${encodeURIComponent(blogId)}`,
         },
         signal: AbortSignal.timeout(7_000),

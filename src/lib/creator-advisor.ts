@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { creatorAdvisorUrl, requireBlogId } from "./blog-identity";
 import fs from "node:fs";
 import { NAVER_SESSION_PATH } from "./naver-session";
@@ -106,9 +107,9 @@ export async function fetchCreatorAdvisorSnapshot(): Promise<CreatorAdvisorSnaps
     };
   }
 
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
-    const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, locale: "ko-KR", timezoneId: "Asia/Seoul" });
+    const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, ...desktopContextOptions(browser) });
     const page = await context.newPage();
     await page.goto("https://creator-advisor.naver.com/", { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(3500);
@@ -411,7 +412,9 @@ function fetchArticleTargets(limit: number): PublishedArticleTarget[] {
 // 500글 ≈ 4~5분. fetchArticleTargets 정렬이 "가장 오래 안 본 글 우선"이라 상한에 걸려도
 // 버려지지 않고 다음 회차로 넘어가, 전 글이 며칠 주기로 순회된다. 조회수 시계열은 어드바이저가
 // 15일치를 한 번에 주므로 매일 안 봐도 공백이 생기지 않는다.
-export const ADVISOR_ARTICLE_LIMIT = 500;
+// 2026-09-03: 500 → 120. 매일 전 글(307)을 훑으면 어드바이저 내부 API를 하루 300회 두드린다.
+// 어드바이저는 15일치를 한 번에 주므로 3일 주기로 순회해도 시계열에 공백이 없다.
+export const ADVISOR_ARTICLE_LIMIT = 120;
 
 export async function fetchCreatorAdvisorArticleMetrics(
   limit = ADVISOR_ARTICLE_LIMIT,
@@ -427,9 +430,9 @@ export async function fetchCreatorAdvisorArticleMetrics(
   // 첫 실패 사유를 기억해 호출부(로그)로 올린다. 예전엔 catch {}가 원인을 통째로 삼켜서
   // "failed: 200"만 남고 왜 실패했는지 알 수 없었다(2026-08-11).
   let firstError: string | undefined;
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
-    const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, locale: "ko-KR", timezoneId: "Asia/Seoul" });
+    const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, ...desktopContextOptions(browser) });
     const page = await context.newPage();
     await page.goto(creatorAdvisorUrl(), { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(1500);
@@ -458,6 +461,8 @@ export async function fetchCreatorAdvisorArticleMetrics(
           likeCount: row.likeCount ?? null,
         })), fetchedAt);
         measured++;
+        // 사람이 글 목록을 넘겨 보는 속도로 — 연속 호출 사이 0.6~1.8초.
+        await page.waitForTimeout(600 + Math.floor(Math.random() * 1200));
       } catch (err) {
         failed++;
         firstError ??= err instanceof Error ? err.message : String(err);
@@ -493,9 +498,9 @@ export async function fetchCreatorAdvisorDetailSnapshot(days = 15): Promise<Crea
   }
   const { startDate, endDate } = dateRange(days);
   const fetchedAt = new Date().toISOString();
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
-    const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, locale: "ko-KR", timezoneId: "Asia/Seoul" });
+    const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, ...desktopContextOptions(browser) });
     const page = await context.newPage();
 
     // 일별 지표 4종: "통합 데이터" 화면을 열고 앱이 서명해서 보낸 응답을 가로챈다

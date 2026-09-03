@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { desktopUserAgent } from "./browser-ua";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -10,17 +10,11 @@ export async function verifyNaverLogin(): Promise<{ ok: boolean; detail: string 
     return { ok: false, detail: "세션 없음. npm run naver:login 실행 필요" };
   }
 
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
     const context = await browser.newContext({
       storageState: NAVER_SESSION_PATH,
-      locale: "ko-KR",
-      timezoneId: "Asia/Seoul",
-      viewport: { width: 1280, height: 900 },
-      userAgent: desktopUserAgent(browser),
+      ...desktopContextOptions(browser),
     });
     const page = await context.newPage();
     // 인증 검증 URL로 MyBlog.naver를 쓴다. PostWriteForm.naver는 세션이 죽어도 nidlogin으로

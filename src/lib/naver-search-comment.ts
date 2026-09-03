@@ -1,6 +1,13 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
-import { CommentBlockedError, CommentUnavailableError, pickCommentTemplate, writeComment } from "./naver-neighbor-comment";
+import {
+  CommentBlockedError,
+  CommentUnavailableError,
+  commentFailureRateExceeded,
+  pickCommentTemplate,
+  writeComment,
+} from "./naver-neighbor-comment";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
 import { db } from "./db";
@@ -66,19 +73,11 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
 
   const summary: SearchCommentSummary = { visited: 0, commented: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
-  const browser: Browser = await chromium.launch({
-    headless: !input.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser: Browser = await chromium.launch({ headless: !input.headed, args: CHROMIUM_LAUNCH_ARGS });
+  // 데스크톱 단일 지문(2026-09-03) — browser-ua.ts 참고.
   const context: BrowserContext = await browser.newContext({
     storageState: NAVER_SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    viewport: input.headed ? { width: 520, height: 900 } : { width: 430, height: 900 },
-    isMobile: true,
-    userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
-      "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    ...desktopContextOptions(browser),
   });
 
   try {
@@ -182,6 +181,14 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         consecutiveFailures++;
         if (consecutiveFailures >= 8) {
           input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
+          break;
+        }
+        // 실패율 회로 차단기(2026-09-03): 09-01 실행은 86방문 중 31건 거부에도 목표까지 밀었다.
+        if (commentFailureRateExceeded(summary.commented, summary.failed)) {
+          input.onEvent?.({
+            type: "step",
+            message: `댓글 거부율이 높아 중단합니다(성공 ${summary.commented}, 실패 ${summary.failed}) — 계정이 스팸 필터에 걸린 신호일 수 있습니다.`,
+          });
           break;
         }
       } else {

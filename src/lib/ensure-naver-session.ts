@@ -16,7 +16,7 @@
 
 import { verifyNaverLogin } from "./naver-session";
 import { getCredentialStatus } from "./naver-credentials";
-import { runAutoLogin } from "./naver-auto-login";
+import { autoLoginLockReason, runAutoLogin } from "./naver-auto-login";
 
 export interface EnsureSessionResult {
   ok: boolean;
@@ -72,6 +72,16 @@ async function ensureNaverSessionInner(
     return { ok: true, message: "세션 유효(캐시).", reloggedIn: false };
   }
 
+  // 0.5) 자동 로그인이 잠겨 있으면(보호조치·캡차·비번 불일치) 세션도 이미 끊긴 상태다.
+  // 죽은 쿠키로 MyBlog를 10분마다 두드리는 것(성과 수집 재시도) 자체가 불필요한 신호라 브라우저를
+  // 띄우지 않고 바로 실패를 돌려준다. 수동 로그인(npm run naver:login)이 잠금을 풀면 다시 확인한다.
+  const lockReason = autoLoginLockReason();
+  if (lockReason) {
+    const message = `자동 로그인 잠김 — ${lockReason}`;
+    step(message);
+    return { ok: false, reloggedIn: false, message };
+  }
+
   // 1) 현재 세션 확인.
   step("세션 확인 중…");
   const verify = await verifyNaverLogin();
@@ -107,6 +117,10 @@ async function ensureNaverSessionInner(
     case "captcha":
       // 캡차/2FA/신규기기 — 봇이 못 푼다. 수동 로그인으로 한 번 풀어야 함.
       message = `자동 재로그인 불가(캡차/추가 인증): ${login.message}`;
+      break;
+    case "protected":
+      // 네이버 보호조치 — 사람이 nid.naver.com에서 해제해야 한다. 자동 로그인은 잠겼다.
+      message = `자동 재로그인 중단(네이버 보호조치): ${login.message}`;
       break;
     case "bad-credentials":
       message = `자동 재로그인 실패(자격증명 확인 필요): ${login.message}`;

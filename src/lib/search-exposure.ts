@@ -10,6 +10,7 @@
 // 안 잡히면 일반 키워드에서는 더더욱 노출이 없다고 봐야 하므로 경보 지표로는 충분.
 
 import { db } from "./db";
+import { DESKTOP_UA_FALLBACK } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { logOperation } from "./operation-log";
 
@@ -70,8 +71,14 @@ function fetchTargets(limit: number): ExposureTarget[] {
 async function checkOne(target: ExposureTarget): Promise<boolean | null> {
   try {
     const url = `https://search.naver.com/search.naver?where=blog&sm=tab_jum&query=${encodeURIComponent(target.title)}`;
+    // Node 기본 UA(undici)로 나가던 요청 — 브라우저 UA·언어 헤더를 갖춰 다른 자동화와 지문을 맞춘다(2026-09-03).
     const res = await fetch(url, {
-      headers: { Referer: "https://www.naver.com/" },
+      headers: {
+        "User-Agent": DESKTOP_UA_FALLBACK,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        Referer: "https://www.naver.com/",
+      },
       signal: AbortSignal.timeout(SEARCH_TIMEOUT),
     });
     if (!res.ok) return null; // 요청 실패는 "누락"이 아니라 "측정 불가" — 기록하지 않는다
@@ -89,7 +96,9 @@ async function checkOne(target: ExposureTarget): Promise<boolean | null> {
 // 마지막 체크가 REFRESH_GAP_HOURS 이상 지났을 때"만 백그라운드로 돈다
 // (maybeCheckSearchExposure). 정시 반복 실행은 패턴이 된다는 사용자 판단.
 // 참고: 이 체크는 로그인 세션을 쓰지 않는 익명 검색 요청이라 계정과는 무관하다.
-const REFRESH_GAP_HOURS = 20;
+// 2026-09-03: 20 → 36시간, 회당 20 → 12건. 노출 추세는 며칠 단위로 봐도 충분하다.
+const REFRESH_GAP_HOURS = 36;
+const CHECK_LIMIT = 12;
 let exposureRunning = false;
 
 function lastCheckedAt(): string | null {
@@ -111,7 +120,7 @@ export function maybeCheckSearchExposure(): { started: boolean; reason: string }
     }
   }
   exposureRunning = true;
-  checkSearchExposure(20)
+  checkSearchExposure(CHECK_LIMIT)
     .catch((err) => console.warn("[search-exposure] 체크 실패:", err instanceof Error ? err.message : err))
     .finally(() => {
       exposureRunning = false;
@@ -119,8 +128,8 @@ export function maybeCheckSearchExposure(): { started: boolean; reason: string }
   return { started: true, reason: "노출 체크 시작(백그라운드)" };
 }
 
-// 요청 간 2~4초 간격.
-export async function checkSearchExposure(limit = 20): Promise<SearchExposureResult> {
+// 요청 간 5~12초 간격.
+export async function checkSearchExposure(limit = CHECK_LIMIT): Promise<SearchExposureResult> {
   const targets = fetchTargets(limit);
   const today = todayLocal();
   let exposed = 0;
@@ -139,7 +148,7 @@ export async function checkSearchExposure(limit = 20): Promise<SearchExposureRes
       else missing++;
     }
     if (i < targets.length - 1) {
-      await new Promise((r) => setTimeout(r, 2000 + Math.floor(Math.random() * 2000)));
+      await new Promise((r) => setTimeout(r, 5000 + Math.floor(Math.random() * 7000)));
     }
   }
   const checked = exposed + missing;

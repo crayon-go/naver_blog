@@ -8,7 +8,7 @@
 //   ※ 자동완성(롱테일 확장)은 카테고리/소재별로 호출하므로 naver-autocomplete.ts로 분리.
 
 import { db } from "./db";
-import { desktopUserAgent } from "./browser-ua";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 
 const FETCH_TIMEOUT = 10_000;
 
@@ -91,12 +91,9 @@ const DATALAB_CATEGORIES: { source: TrendItem["source"]; name: string; cid: stri
 
 async function fetchDatalabCategoryRanks(): Promise<TrendItem[]> {
   const { chromium } = await import("playwright");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
-    const ctx = await browser.newContext({
-      locale: "ko-KR",
-      userAgent: desktopUserAgent(browser),
-    });
+    const ctx = await browser.newContext(desktopContextOptions(browser));
     const page = await ctx.newPage();
     await page.goto("https://datalab.naver.com/shoppingInsight/sCategory.naver", {
       waitUntil: "domcontentloaded",

@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -92,19 +93,13 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     });
   }
 
-  const browser: Browser = await chromium.launch({
-    headless: !input.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser: Browser = await chromium.launch({ headless: !input.headed, args: CHROMIUM_LAUNCH_ARGS });
+  // 데스크톱 단일 지문(2026-09-03). m.blog 페이지는 데스크톱 UA로도 그대로 렌더된다 — 검색 하트가 이미
+  // 이 조합(1440 데스크톱 + m.blog 검색)으로 동작해 왔다. iPhone UA·isMobile 조합은 sec-ch-ua와
+  // 어긋나는 가짜 지문이었다.
   const context: BrowserContext = await browser.newContext({
     storageState: SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    viewport: input.headed ? { width: 520, height: 900 } : { width: 430, height: 900 },
-    isMobile: true,
-    userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
-      "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    ...desktopContextOptions(browser),
   });
 
   try {
@@ -273,7 +268,8 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     input.onEvent?.({ type: "summary", summary });
     return summary;
   } finally {
-    await context.storageState({ path: SESSION_PATH }).catch(() => {});
+    // 세션 파일은 여기서 다시 쓰지 않는다 — 컨텍스트마다 쿠키를 덮어쓰면 발행·하트 컨텍스트가 이 실행의
+    // 쿠키를 물려받아 지문 교차가 생겼다(2026-09-03). 갱신은 로그인·발행 경로에만 맡긴다.
     await browser.close().catch(() => {});
   }
 }
@@ -693,8 +689,28 @@ async function clickConfirmButton(page: Page) {
   if (!clicked) throw new Error("확인 버튼을 찾지 못했습니다.");
 }
 
+// 버튼을 텍스트로 찾아 누른다. 실제 마우스 클릭(isTrusted=true)을 우선하고, 좌표를 못 잡는 경우에만
+// DOM .click()으로 물러난다(2026-09-03 — evaluate 안 el.click()은 isTrusted=false로 남아 봇 단서가 된다).
 async function clickButtonByText(page: Page, texts: string[]): Promise<boolean> {
-  return page.evaluate((needles) => {
+  const plan = await locateButtonByText(page, texts);
+  if (!plan) return false;
+  if (plan === true) return true;
+  await page.mouse.move(plan.x, plan.y).catch(() => {});
+  await page.waitForTimeout(120);
+  await page.mouse.click(plan.x, plan.y).catch(() => {});
+  return true;
+}
+
+type ClickPlan = { x: number; y: number } | boolean;
+
+async function locateButtonByText(page: Page, texts: string[]): Promise<ClickPlan> {
+  return page.evaluate((needles): { x: number; y: number } | boolean => {
+    const plan = (el: HTMLElement): { x: number; y: number } | boolean => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      el.click();
+      return true;
+    };
     const visible = (el: HTMLElement) => {
       const style = window.getComputedStyle(el);
       const rect = el.getBoundingClientRect();
@@ -718,10 +734,7 @@ async function clickButtonByText(page: Page, texts: string[]): Promise<boolean> 
       const text = textOf(el);
       return needles.some((needle) => text === needle || text.includes(needle));
     });
-    if (target) {
-      target.click();
-      return true;
-    }
+    if (target) return plan(target);
 
     // 버튼 내부 span/div에만 텍스트가 있는 경우: 텍스트 요소의 클릭 가능한 조상을 누른다.
     const all = Array.from(document.querySelectorAll<HTMLElement>("body *"));
@@ -731,10 +744,7 @@ async function clickButtonByText(page: Page, texts: string[]): Promise<boolean> 
       return needles.some((needle) => text === needle);
     });
     const clickable = textNode?.closest<HTMLElement>("button, a, [role='button'], input[type='button'], input[type='submit'], .btn_next, .button_next, [class*='next'], [class*='Next']") ?? textNode;
-    if (clickable && visible(clickable) && !isDisabled(clickable)) {
-      clickable.click();
-      return true;
-    }
+    if (clickable && visible(clickable) && !isDisabled(clickable)) return plan(clickable);
     return false;
   }, texts).catch(() => false);
 }
@@ -744,7 +754,8 @@ function throwIfAborted(signal?: AbortSignal) {
 }
 
 async function waitWithJitter(seconds: number, signal?: AbortSignal) {
-  const jitter = Math.floor(Math.random() * 5_000);
+  // 0~20초 지터(2026-09-03, 종전 0~5초). 신청 사이 간격이 일정하면 그 자체가 봇 시그니처다.
+  const jitter = Math.floor(Math.random() * 20_000);
   const ms = Math.max(0, seconds * 1000 + jitter);
   await new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {

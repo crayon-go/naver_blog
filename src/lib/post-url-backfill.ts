@@ -22,6 +22,7 @@
 //   - 소요: 218글이 호출 8회로 끝난다(스크롤 40회 × 1.2초 대기 = 최소 48초였다).
 
 import { chromium, type Browser, type BrowserContext } from "playwright";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
 import { db } from "./db";
@@ -111,20 +112,9 @@ async function runBackfill(opts?: {
     if (!wanted.has(key)) wanted.set(key, row);
   }
 
-  const browser: Browser = await chromium.launch({
-    headless: true,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
-  // 목록 API는 공개글 데이터라 세션 없이 익명 컨텍스트로 충분하다.
-  const context: BrowserContext = await browser.newContext({
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    viewport: { width: 430, height: 900 },
-    isMobile: true,
-    userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
-      "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-  });
+  const browser: Browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
+  // 목록 API는 공개글 데이터라 세션 없이 익명 컨텍스트로 충분하다. 지문은 다른 자동화와 동일(데스크톱).
+  const context: BrowserContext = await browser.newContext(desktopContextOptions(browser));
 
   try {
     const blogId = requireBlogId();

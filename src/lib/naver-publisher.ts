@@ -334,18 +334,19 @@ async function dismissResumeModal(page: Page) {
 
     if (!modalVisible) return;
 
-    // '취소' 텍스트 버튼만 골라 클릭.
-    const clicked = await page.evaluate(() => {
+    // '취소' 텍스트 버튼만 골라 클릭(실제 마우스 클릭 우선).
+    const cancelPlan = await page.evaluate((): ClickPlan => {
       const buttons = Array.from(
         document.querySelectorAll(".se-popup button, .se-popup-alert button")
       ) as HTMLButtonElement[];
       const cancel = buttons.find((b) => (b.textContent || "").trim() === "취소");
-      if (cancel) {
-        cancel.click();
-        return true;
-      }
-      return false;
+      if (!cancel) return false;
+      const r = cancel.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      cancel.click();
+      return true;
     });
+    const clicked = await applyClickPlan(page, cancelPlan);
 
     if (!clicked) {
       // 마지막 수단: ESC
@@ -353,6 +354,21 @@ async function dismissResumeModal(page: Page) {
     }
     await page.waitForTimeout(300);
   }
+}
+
+// evaluate 안에서 요소를 찾은 뒤 "어디를 누를지"만 돌려받는 계획. 좌표가 있으면 실제 마우스 클릭
+// (isTrusted=true), 크기가 0이라 좌표를 못 잡으면 evaluate가 이미 DOM .click()으로 눌렀다는 뜻(true).
+// (2026-09-03) 발행 라디오·카테고리·달력·팝업 취소가 전부 el.click()이었다 — isTrusted=false 클릭만
+// 반복되는 세션은 클라이언트 봇 탐지의 단서가 된다. 실패 시엔 기존 DOM 클릭으로 물러나 발행은 지킨다.
+type ClickPlan = { x: number; y: number } | boolean;
+
+async function applyClickPlan(page: Page, plan: ClickPlan): Promise<boolean> {
+  if (plan === true) return true;
+  if (!plan) return false;
+  await page.mouse.move(plan.x, plan.y).catch(() => {});
+  await page.waitForTimeout(80 + Math.floor(Math.random() * 120));
+  await page.mouse.click(plan.x, plan.y).catch(() => {});
+  return true;
 }
 
 // pointer가 가려져도 작동하는 안전 클릭. 일반 click 한 번 시도 → 실패 시 DOM .click() 직접 호출.
@@ -484,7 +500,7 @@ async function applyCenterAlignAtCaret(page: Page) {
 }
 
 async function clickVisibleButtonByKeyword(page: Page, pattern: RegExp): Promise<boolean> {
-  return page.evaluate(({ source, flags }: { source: string; flags: string }) => {
+  const plan: ClickPlan = await page.evaluate(({ source, flags }: { source: string; flags: string }) => {
     const pattern = new RegExp(source, flags);
     const isVisible = (el: HTMLElement) => {
       const style = window.getComputedStyle(el);
@@ -501,12 +517,15 @@ async function clickVisibleButtonByKeyword(page: Page, pattern: RegExp): Promise
         button.className?.toString() ?? "",
       ].join(" ").toLowerCase();
       if (pattern.test(text)) {
+        const r = button.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         button.click();
         return true;
       }
     }
     return false;
-  }, { source: pattern.source, flags: pattern.flags }).catch(() => false);
+  }, { source: pattern.source, flags: pattern.flags }).catch((): ClickPlan => false);
+  return applyClickPlan(page, plan);
 }
 
 // 본문을 블록 단위로 paste하면서, imageFilePath가 있는 블록 뒤에 본문 이미지를 삽입한다.
@@ -720,7 +739,7 @@ async function triggerImageUpload(
 }
 
 async function clickVisibleElementByText(page: Page, pattern: RegExp): Promise<boolean> {
-  return page.evaluate(({ source, flags }: { source: string; flags: string }) => {
+  const plan: ClickPlan = await page.evaluate(({ source, flags }: { source: string; flags: string }): ClickPlan => {
     const pattern = new RegExp(source, flags);
     const isVisible = (el: HTMLElement) => {
       const style = window.getComputedStyle(el);
@@ -738,12 +757,15 @@ async function clickVisibleElementByText(page: Page, pattern: RegExp): Promise<b
         el.getAttribute("title") ?? "",
       ].join(" ").replace(/\s+/g, " ").trim();
       if (pattern.test(text)) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         el.click();
         return true;
       }
     }
     return false;
-  }, { source: pattern.source, flags: pattern.flags }).catch(() => false);
+  }, { source: pattern.source, flags: pattern.flags }).catch((): ClickPlan => false);
+  return applyClickPlan(page, plan);
 }
 
 async function openPublishPanel(page: Page) {
@@ -791,14 +813,17 @@ async function setCategory(page: Page, categoryNo: number) {
   }
 
   // span 자체보다 부모 label/li를 클릭하는 게 라디오 toggle에 더 안전.
-  // evaluate로 가장 가까운 label을 찾아 .click().
-  const clicked = await page.evaluate((sel: string) => {
+  // evaluate로 가장 가까운 label을 찾아 좌표를 얻고 실제 마우스로 누른다(좌표 없으면 DOM click).
+  const categoryPlan = await page.evaluate((sel: string): ClickPlan => {
     const span = document.querySelector(sel) as HTMLElement | null;
     if (!span) return false;
-    const label = span.closest('label.radio_label__mB6ia') as HTMLElement | null;
-    (label ?? span).click();
+    const target = (span.closest('label.radio_label__mB6ia') as HTMLElement | null) ?? span;
+    const r = target.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    target.click();
     return true;
   }, itemSel);
+  const clicked = await applyClickPlan(page, categoryPlan);
 
   if (!clicked) {
     throw new Error(
@@ -818,7 +843,7 @@ async function setVisibility(
 async function selectRadioByText(page: Page, label: string) {
   // label.radio_label__mB6ia 중 카테고리 wrapper(option_category___kpJc) 외부에 있는 것만 매칭.
   // 카테고리 항목들도 같은 클래스를 쓰기 때문에 wrapper 필터 없으면 잘못된 라디오를 누를 수 있음.
-  const clicked = await page.evaluate((targetText: string) => {
+  const radioPlan = await page.evaluate((targetText: string): ClickPlan => {
     const labels = Array.from(
       document.querySelectorAll<HTMLElement>("label.radio_label__mB6ia")
     );
@@ -826,11 +851,24 @@ async function selectRadioByText(page: Page, label: string) {
       if ((el.textContent || "").trim() !== targetText) continue;
       // 카테고리 항목이면 skip
       if (el.closest(".option_category___kpJc")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       el.click();
       return true;
     }
     return false;
   }, label);
+  const clicked = await applyClickPlan(page, radioPlan);
+  if (clicked && radioPlan !== true) {
+    // 마우스 클릭이 다른 요소에 가려져 먹지 않았으면 DOM click으로 보정한다.
+    await page.waitForTimeout(250);
+    await page.evaluate((targetText: string) => {
+      const labels = Array.from(document.querySelectorAll<HTMLElement>("label.radio_label__mB6ia"));
+      const el = labels.find((l) => (l.textContent || "").trim() === targetText && !l.closest(".option_category___kpJc"));
+      const input = el?.querySelector<HTMLInputElement>("input[type='radio']");
+      if (el && input && !input.checked) el.click();
+    }, label).catch(() => {});
+  }
   if (!clicked) {
     throw new Error(`라디오 라벨 '${label}'을 찾지 못했습니다.`);
   }
@@ -891,7 +929,7 @@ async function pickDateViaCalendar(page: Page, target: Date) {
 
   // 목표 일자 클릭. ui-state-default 중 텍스트가 일치하는 첫 번째.
   // 다른 달에 노출되는 회색 날짜는 ui-state-default가 안 붙거나 disabled — 그래서 간단히 텍스트 매칭으로 충분.
-  const dayClicked = await page.evaluate((day: number) => {
+  const dayPlan = await page.evaluate((day: number): ClickPlan => {
     const buttons = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
         ".ui-datepicker button.ui-state-default"
@@ -899,12 +937,15 @@ async function pickDateViaCalendar(page: Page, target: Date) {
     );
     for (const b of buttons) {
       if ((b.textContent || "").trim() === String(day)) {
+        const r = b.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         b.click();
         return true;
       }
     }
     return false;
   }, targetDay);
+  const dayClicked = await applyClickPlan(page, dayPlan);
 
   if (!dayClicked) {
     throw new Error(`목표 일자 ${targetDay} 클릭 실패.`);
@@ -959,14 +1000,25 @@ async function setReserveTime(page: Page, when: Date) {
   // 1) '예약' 라디오를 input.checked로 직접 클릭 (data-testid="preTimeRadioBtn").
   //    selectRadioByText는 label 텍스트 매칭인데, 일부 케이스에서 label 클릭 직후
   //    React가 패널을 reflow하며 visibility가 짧게 깨지는 듯. 직접 input click이 더 안정.
-  const reserved = await page.evaluate(() => {
-    const radio = document.querySelector(
-      'input.radio_item__PIBr7[data-testid="preTimeRadioBtn"]'
-    ) as HTMLInputElement | null;
-    if (!radio) return { ok: false, reason: "radio not found" };
+  // 실제 클릭 우선: 라디오 input은 숨겨진 경우가 많아 label 좌표를 누른다. 안 먹으면 DOM click.
+  const preTimeRadio = 'input.radio_item__PIBr7[data-testid="preTimeRadioBtn"]';
+  const reservedPlan = await page.evaluate((sel: string): ClickPlan => {
+    const radio = document.querySelector(sel) as HTMLInputElement | null;
+    if (!radio) return false;
+    const target = (radio.closest("label") as HTMLElement | null) ?? radio;
+    const r = target.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     radio.click();
+    return true;
+  }, preTimeRadio);
+  await applyClickPlan(page, reservedPlan);
+  await page.waitForTimeout(250);
+  const reserved = await page.evaluate((sel: string) => {
+    const radio = document.querySelector(sel) as HTMLInputElement | null;
+    if (!radio) return { ok: false, reason: "radio not found" };
+    if (!radio.checked) radio.click(); // 마우스 클릭이 먹지 않은 경우의 보정
     return { ok: true, checked: radio.checked };
-  });
+  }, preTimeRadio);
   if (!reserved.ok) {
     throw new Error(`예약 라디오 클릭 실패: ${reserved.reason}`);
   }

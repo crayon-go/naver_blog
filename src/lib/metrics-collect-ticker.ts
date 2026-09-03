@@ -101,7 +101,7 @@ async function collectDailyMetrics(): Promise<void> {
   // "매일 같은 시각 로그인 시도"가 되지 않는다 — 살아 있으면 브라우저를 띄우지도 않는다.
   const { ensureNaverSession } = await import("./ensure-naver-session");
   const session = await ensureNaverSession();
-  if (!session.ok) throw new Error(`세션 확인 실패: ${session.message}`);
+  if (!session.ok) throw new SessionUnavailableError(`세션 확인 실패: ${session.message}`);
 
   const {
     ADVISOR_ARTICLE_LIMIT,
@@ -160,6 +160,10 @@ async function collectDailyMetrics(): Promise<void> {
   });
 }
 
+// 세션이 없어 수집을 시작조차 못한 경우 — 10분마다 재시도해도 사람이 로그인하기 전엔 결과가 같다.
+class SessionUnavailableError extends Error {}
+const SESSION_SKIP_KEY = "metrics_collect_session_skip_date";
+
 export function startMetricsCollectTicker() {
   if (globalThis.__metricsCollectTimer__) return;
 
@@ -169,6 +173,8 @@ export function startMetricsCollectTicker() {
     if (now.getHours() < RUN_AFTER_HOUR || (now.getHours() === RUN_AFTER_HOUR && now.getMinutes() < RUN_AFTER_MINUTE)) return;
     const today = todayLocal();
     if (getSetting(LAST_SUCCESS_KEY) === today) return;
+    // 오늘 세션 문제로 포기했으면 다음 날까지 쉰다(잠긴 계정을 10분마다 두드리지 않는다).
+    if (getSetting(SESSION_SKIP_KEY) === today) return;
     if (running) return;
     running = true;
     runDailyCollection()
@@ -178,8 +184,13 @@ export function startMetricsCollectTicker() {
         console.log("[metrics-collect] 일일 성과 수집 완료");
       })
       .catch((err) => {
-        // 실패 시 last_success 미기록 → 다음 tick에서 자동 재시도
-        console.warn("[metrics-collect] 수집 실패, 다음 tick 재시도", err instanceof Error ? err.message : err);
+        if (err instanceof SessionUnavailableError) {
+          setSetting(SESSION_SKIP_KEY, today);
+          console.warn("[metrics-collect] 세션 없음 — 오늘 수집은 건너뜁니다(수동 로그인 후 내일 재개)", err.message);
+        } else {
+          // 실패 시 last_success 미기록 → 다음 tick에서 자동 재시도
+          console.warn("[metrics-collect] 수집 실패, 다음 tick 재시도", err instanceof Error ? err.message : err);
+        }
         logOperation({
           kind: "publish",
           status: "failed",

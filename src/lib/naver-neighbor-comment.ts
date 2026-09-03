@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { db } from "./db";
 import { NAVER_SESSION_PATH } from "./naver-session";
@@ -79,19 +80,11 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
 
   const summary: NeighborCommentSummary = { visited: 0, commented: 0, noNewPost: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
-  const browser: Browser = await chromium.launch({
-    headless: !input.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser: Browser = await chromium.launch({ headless: !input.headed, args: CHROMIUM_LAUNCH_ARGS });
+  // 데스크톱 단일 지문(2026-09-03) — 모든 자동화가 같은 UA·뷰포트를 쓴다. 자세한 배경은 browser-ua.ts.
   const context: BrowserContext = await browser.newContext({
     storageState: NAVER_SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    viewport: input.headed ? { width: 520, height: 900 } : { width: 430, height: 900 },
-    isMobile: true,
-    userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
-      "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    ...desktopContextOptions(browser),
   });
 
   try {
@@ -181,13 +174,23 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         stoppedEarly = true;
         break;
       }
+      // 실패율 회로 차단기(2026-09-03): 09-01 검색 댓글은 86방문 중 31건이 거부됐는데도 목표까지 밀었다.
+      // 거부가 많다는 건 네이버가 이 계정의 댓글을 걸러내고 있다는 뜻 — 계속 밀면 제재로 이어진다.
+      if (commentFailureRateExceeded(summary.commented, summary.failed)) {
+        input.onEvent?.({
+          type: "step",
+          message: `댓글 거부율이 높아 중단합니다(성공 ${summary.commented}, 실패 ${summary.failed}) — 계정이 스팸 필터에 걸린 신호일 수 있습니다.`,
+        });
+        stoppedEarly = true;
+        break;
+      }
       // 댓글은 스팸 판정 위험이 커서 이웃 사이 간격을 UI 설정값 + 랜덤 지터로 둔다.
       // 댓글을 실제로 남기지 않고 지나간 이웃(새 글 없음 등)은 글 읽기만 한 것이므로
       // 짧게 쉰다. 그러지 않으면 순회 모드에서 헛도는 대기가 실행 시간을 몇 배로 늘린다.
       if (summary.commented < commentTarget && summary.visited < maxVisits && i < buddies.length - 1) {
         await waitInterval({
-          seconds: posted ? intervalSeconds : Math.min(intervalSeconds, 2),
-          jitterMs: posted ? COMMENT_JITTER_MS : 3_000,
+          seconds: posted ? intervalSeconds : Math.min(intervalSeconds, 6),
+          jitterMs: posted ? COMMENT_JITTER_MS : 6_000,
           signal: input.signal,
           abortMessage: "댓글 자동화 작업이 취소되었습니다.",
         });
@@ -282,17 +285,11 @@ async function readBuddyTotal(page: Page): Promise<number | null> {
 // 자체 브라우저를 띄우므로 다른 자동화와 동시 실행하지 말 것 (호출부에서 가드).
 export async function collectMyBuddyIds(): Promise<string[]> {
   if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
     const context = await browser.newContext({
       storageState: NAVER_SESSION_PATH,
-      locale: "ko-KR",
-      timezoneId: "Asia/Seoul",
-      viewport: { width: 430, height: 900 },
-      isMobile: true,
-      userAgent:
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
-        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+      ...desktopContextOptions(browser),
     });
     const page = await context.newPage();
     const buddies = await collectBuddyBlogIds(page, "added", ROSTER_MAX);
@@ -617,6 +614,13 @@ function normalizeComment(value: string): string {
 // 댓글을 달 수 없는 글(댓글 비허용 등) — 호출부에서 실패가 아닌 '건너뜀'으로 분류한다.
 export class CommentUnavailableError extends Error {}
 
+// 실패율 회로 차단기 — 5건 이상 실패했고 (성공+실패) 중 40% 이상이 실패면 중단.
+// 검색 댓글·이웃 댓글이 공유한다.
+export function commentFailureRateExceeded(commented: number, failed: number): boolean {
+  if (failed < 5) return false;
+  return failed >= (commented + failed) * 0.4;
+}
+
 // 계정 단위로 댓글이 막힌 상태 — 이 글만의 문제가 아니라 더 시도해봐야 전부 거부된다.
 // 2026-07-31 사고: "이미 제한된 개수의 글을 등록하여..." 응답 후에도 루프가 계속 돌아
 // 4분간 15회를 더 시도했고, 그게 어뷰징 경고의 직접 원인이 됐다. 첫 감지에 즉시 중단한다.
@@ -658,13 +662,12 @@ export async function writeComment(page: Page, comment: string) {
     if ((await commentBtn.count().catch(() => 0)) > 0) {
       await commentBtn.click({ timeout: 5000 }).catch(() => {});
     } else {
-      // 구형/다른 스킨 fallback: 텍스트가 "댓글" 또는 "댓글N"인 버튼만
-      const clicked = await page.evaluate(() => {
-        const elements = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role='button']"));
-        const target = elements.find((el) => /^댓글\s*\d*$/.test((el.textContent ?? "").replace(/\s+/g, " ").trim()));
-        target?.click();
-        return Boolean(target);
-      }).catch(() => false);
+      // 구형/다른 스킨 fallback: 텍스트가 "댓글" 또는 "댓글N"인 버튼만. 실제 클릭(isTrusted) 우선.
+      const fallbackBtn = page.locator("button, a, [role='button']").filter({ hasText: /^\s*댓글\s*\d*\s*$/ }).first();
+      const clicked = await fallbackBtn
+        .click({ timeout: 3000 })
+        .then(() => true)
+        .catch(() => false);
       if (!clicked) {
         const bodyText = await page.evaluate(() => document.body.innerText).catch(() => "");
         if (/댓글.*(허용하지 않|금지|제한)/.test(bodyText)) {
@@ -701,12 +704,14 @@ export async function writeComment(page: Page, comment: string) {
     if ((await uploadBtn.count().catch(() => 0)) > 0) {
       await uploadBtn.click({ timeout: 5000 });
     } else {
-      const submitted = await page.evaluate(() => {
-        const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button"));
-        const target = buttons.find((el) => (el.textContent ?? "").replace(/\s+/g, "").trim() === "등록");
-        target?.click();
-        return Boolean(target);
-      }).catch(() => false);
+      // fallback도 실제 클릭으로 — button 태그 + 정확히 "등록"인 것만(광고 링크 오클릭 방지 규칙 유지).
+      const submitted = await page
+        .locator("button")
+        .filter({ hasText: /^\s*등\s*록\s*$/ })
+        .first()
+        .click({ timeout: 3000 })
+        .then(() => true)
+        .catch(() => false);
       if (!submitted) throw new Error("댓글 등록 버튼을 찾지 못했습니다.");
     }
     await page.waitForTimeout(2000);

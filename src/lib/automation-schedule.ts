@@ -4,8 +4,12 @@
 // 실행 모델:
 //   - instrumentation.ts의 register()가 1분 간격 tick을 시작한다 (서버 프로세스당 1개).
 //   - tick마다 enabled 스케줄 중 실행 시각이 지났고 오늘 아직 안 돈 것을 전부 시작한다.
-//   - 자동화끼리는 겹쳐 돈다(2026-08-30 사용자 결정): 9시 이웃새글 하트가 아직 진행 중이어도
-//     10시 검색 하트는 제시간에 시작한다. 같은 kind만 1개(진행 중이면 다음 tick 재시도).
+//   - (2026-09-03 보호조치 잠금 후) 자동화는 한 번에 하나만 돈다. 다른 자동화가 진행 중이면 시각이
+//     지났어도 끝날 때까지 기다린다 — 겹치면 계정 활동 밀도가 두 배가 된다. (08-30의 "겹침 허용"을 되돌림.)
+//   - 시작 시각은 매일 0~50분 랜덤 지연(day plan) — 정각 :00:30에 출발하는 패턴이 09/10/12/15/17시
+//     다섯 번 반복되는 것이 09-03 잠금 전 4일간의 실제 모양이었다.
+//   - 자동화별로 매일 1/7 확률로 쉰다(휴식일). 매일 빠짐없이 도는 것도 사람 패턴이 아니다.
+//   - 실행 간격은 automation-interval의 최소값 아래로 내려가지 않는다(UI 설정이 더 짧아도 올린다).
 //   - 실행은 startNeighborJob을 그대로 사용 — 수동 실행과 동일한 이력·로그·락 규칙을 탄다.
 //   - last_run_date는 job이 실제로 만들어진 시점에 기록 — 못 돌면 오늘 다시 시도한다.
 //
@@ -29,8 +33,15 @@ import { runSearchComments } from "./naver-search-comment";
 import {
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   DEFAULT_LIKE_INTERVAL_SECONDS,
+  MIN_COMMENT_INTERVAL_SECONDS,
+  MIN_LIKE_INTERVAL_SECONDS,
+  MIN_REQUEST_INTERVAL_SECONDS,
   parseIntervalSeconds,
 } from "./automation-interval";
+
+// 하루 시작 지연 상한(분)과 휴식일 확률.
+const START_OFFSET_MAX_MIN = 50;
+const REST_DAY_PROBABILITY = 1 / 7;
 
 export const SCHEDULE_KINDS: NeighborJobKind[] = [
   "neighbor-feed-like",
@@ -58,6 +69,10 @@ export interface AutomationSchedule {
   // 검색 kind에서 마지막으로 자동 선정된 키워드 (UI 표시용).
   lastKeyword: string | null;
   lastKeywordAt: string | null;
+  // 오늘의 실행 계획 — 날짜가 바뀌면 다시 뽑는다. offset은 설정 시각 뒤 랜덤 지연(분), rest는 휴식일.
+  dayPlanDate: string | null;
+  dayPlanOffsetMin: number;
+  dayPlanRest: boolean;
 }
 
 const DEFAULT_HOUR: Record<NeighborJobKind, number> = {
@@ -86,6 +101,9 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
     lastRunDate: null,
     lastKeyword: null,
     lastKeywordAt: null,
+    dayPlanDate: null,
+    dayPlanOffsetMin: 0,
+    dayPlanRest: false,
   };
   if (!row) return defaults;
   try {
@@ -99,6 +117,9 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
       lastRunDate: parsed.lastRunDate ?? null,
       lastKeyword: parsed.lastKeyword ?? null,
       lastKeywordAt: parsed.lastKeywordAt ?? null,
+      dayPlanDate: parsed.dayPlanDate ?? null,
+      dayPlanOffsetMin: clampInt(parsed.dayPlanOffsetMin, 0, START_OFFSET_MAX_MIN, 0),
+      dayPlanRest: parsed.dayPlanRest === true,
     };
   } catch {
     return defaults;
@@ -178,22 +199,51 @@ async function tickSchedules() {
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const today = todayLocal();
 
+  // 이웃 자동화가 하나라도 돌고 있으면(자동·수동 불문) 이번 tick은 아무것도 시작하지 않는다.
+  if (inFlightKinds().size > 0) return;
+  if (SCHEDULE_KINDS.some((k) => getJob(neighborJobKey(k))?.status === "running")) return;
+
   for (const kind of SCHEDULE_KINDS) {
-    if (inFlightKinds().has(kind)) continue;
-    const schedule = getSchedule(kind);
+    let schedule = getSchedule(kind);
     if (!schedule.enabled) continue;
     if (schedule.lastRunDate === today) continue;
-    if (nowMinutes < schedule.hour * 60 + schedule.minute) continue;
-    // 같은 kind가 이미 돌고 있으면(수동 실행 등) 다음 tick에 재시도 — last_run_date를 안 썼다.
-    if (getJob(neighborJobKey(kind))?.status === "running") continue;
 
-    // 다른 자동화가 진행 중이어도 기다리지 않는다 — 각 스케줄은 제시간에 시작(겹침 허용).
-    // await하지 않아 시간이 된 스케줄 여러 개가 같은 tick에 함께 출발할 수 있다.
+    // 오늘의 계획(랜덤 지연·휴식일)이 없으면 지금 뽑는다 — 하루 한 번, 날짜 단위로 고정.
+    if (schedule.dayPlanDate !== today) {
+      schedule = planToday(schedule, today);
+      if (schedule.dayPlanRest) continue;
+    }
+    if (schedule.dayPlanRest) continue;
+    if (nowMinutes < schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin) continue;
+
+    // 한 tick에 하나만 출발 — 다음 자동화는 이 실행이 끝난 뒤 tick에서 시작한다.
     inFlightKinds().add(kind);
     void runScheduledAutomation(schedule, today)
       .catch((err) => console.warn(`[automation-schedule] ${kind} 실행 오류`, err))
       .finally(() => inFlightKinds().delete(kind));
+    return;
   }
+}
+
+// 오늘의 실행 계획 — 시작 지연(0~50분)과 휴식 여부를 뽑아 저장한다.
+function planToday(schedule: AutomationSchedule, today: string): AutomationSchedule {
+  const rest = Math.random() < REST_DAY_PROBABILITY;
+  const offset = Math.floor(Math.random() * (START_OFFSET_MAX_MIN + 1));
+  const next = saveSchedule(schedule.kind, {
+    dayPlanDate: today,
+    dayPlanOffsetMin: offset,
+    dayPlanRest: rest,
+    // 휴식일은 오늘 소진으로 기록해 tick마다 다시 판단하지 않는다.
+    ...(rest ? { lastRunDate: today } : {}),
+  });
+  if (rest) {
+    logOperation({
+      kind: "neighbor",
+      status: "progress",
+      message: `자동실행(${kindLabel(schedule.kind)}) 오늘은 휴식일 — 매일 빠짐없이 도는 패턴을 피하기 위해 건너뜁니다.`,
+    });
+  }
+  return next;
 }
 
 async function runScheduledAutomation(schedule: AutomationSchedule, today: string) {
@@ -278,9 +328,8 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
           return runNeighborRequests({
             keyword: String(params.keyword ?? ""),
             limit: Number(params.limit ?? 30),
-            // UI에서 설정한 신청 간격을 그대로 사용한다(하한 없음). 봇 시그니처 완화는
-            // waitWithJitter의 0~5초 지터 + 사용자 설정값 판단에 맡긴다.
-            intervalSeconds: Number(params.intervalSeconds ?? 60),
+            // 2026-09-03: 하한 도입. UI 설정이 더 짧아도 최소 간격 아래로는 내려가지 않는다.
+            intervalSeconds: Math.max(MIN_REQUEST_INTERVAL_SECONDS, Number(params.intervalSeconds ?? 60)),
             groupName: String(params.groupName ?? "그룹1"),
             messages: Array.isArray(params.messages) ? (params.messages as string[]) : [],
             signal,
@@ -289,7 +338,10 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
         case "neighbor-feed-like":
           return runNeighborFeedLikes({
             targetCount: Number(params.targetCount ?? 20),
-            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS),
+            intervalSeconds: Math.max(
+              MIN_LIKE_INTERVAL_SECONDS,
+              parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS)
+            ),
             signal,
             onEvent,
           });
@@ -297,7 +349,10 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
           return runSearchLikes({
             keyword: String(params.keyword ?? ""),
             targetCount: Number(params.targetCount ?? 20),
-            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS),
+            intervalSeconds: Math.max(
+              MIN_LIKE_INTERVAL_SECONDS,
+              parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS)
+            ),
             signal,
             onEvent,
           });
@@ -316,7 +371,10 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
             // AI 댓글이 기본 — 템플릿 재사용은 유니크 문구 27개/550건 사고의 원인(2026-07 감사).
             aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
-            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS),
+            intervalSeconds: Math.max(
+              MIN_COMMENT_INTERVAL_SECONDS,
+              parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS)
+            ),
             signal,
             onEvent,
           });
@@ -327,7 +385,10 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
             visitCount: Number(params.visitCount ?? 5),
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
             aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
-            intervalSeconds: parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS),
+            intervalSeconds: Math.max(
+              MIN_COMMENT_INTERVAL_SECONDS,
+              parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS)
+            ),
             signal,
             onEvent,
           });
@@ -350,7 +411,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
     logOperation({
       kind: "neighbor",
       status: "started",
-      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄, 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개`,
+      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄(오늘 지연 ${getSchedule(kind).dayPlanOffsetMin}분), 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개`,
       // 문구 배열(messages·commentTemplates)은 로그에 담지 않는다 — 스칼라 설정만.
       detail: Object.fromEntries(Object.entries(params).filter(([, v]) => !Array.isArray(v))),
     });

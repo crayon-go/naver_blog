@@ -15,6 +15,7 @@
 import { chromium } from "playwright";
 import path from "node:path";
 import fs from "node:fs/promises";
+import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "../src/lib/browser-ua";
 
 const SESSION_DIR = path.join(process.cwd(), ".playwright-session");
 const SESSION_PATH = path.join(SESSION_DIR, "naver.json");
@@ -31,17 +32,12 @@ async function main() {
   const browser = await chromium.launch({
     headless: false,
     // 일부 자동화 시그니처 완화. (완전한 우회 ❌ — 사람 손이 결합돼야 안전)
-    args: ["--disable-blink-features=AutomationControlled"],
+    args: CHROMIUM_LAUNCH_ARGS,
   });
 
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 900 },
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    userAgent:
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
-      "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-  });
+  // 자동화와 같은 데스크톱 지문으로 로그인해야 "로그인한 기기"와 "활동하는 기기"가 일치한다.
+  // (예전 Chrome/130 하드코딩은 번들 Chromium 실버전 sec-ch-ua와 어긋났다 — browser-ua.ts 참고)
+  const context = await browser.newContext(desktopContextOptions(browser));
 
   const page = await context.newPage();
   await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded" });
