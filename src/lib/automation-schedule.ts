@@ -134,7 +134,20 @@ export function saveSchedule(
   kind: NeighborJobKind,
   patch: Partial<Omit<AutomationSchedule, "kind">>
 ): AutomationSchedule {
-  const next = { ...getSchedule(kind), ...patch, kind };
+  const current = getSchedule(kind);
+  const next = { ...current, ...patch, kind };
+  // 켠 날은 건너뛴다 — tick 가드가 "설정 시각이 지났고 오늘 아직 안 돌았으면 실행"이라
+  // 시각이 지난 뒤에 켜면 밀린 몫으로 보고 즉시 돌아버린다(2026-09-04 사용자 요청).
+  // 켜는 순간 오늘을 소진 처리해 다음날 설정 시각부터 돌게 한다. 수동 '지금 실행'은 이 가드와 무관.
+  const justEnabled = patch.enabled === true && !current.enabled && patch.lastRunDate === undefined;
+  if (justEnabled) {
+    next.lastRunDate = todayLocal();
+    logOperation({
+      kind: "neighbor",
+      status: "progress",
+      message: `자동실행(${kindLabel(kind)}) 켜짐 — 오늘은 건너뛰고 내일 ${String(next.hour).padStart(2, "0")}:${String(next.minute).padStart(2, "0")}부터 돕니다.`,
+    });
+  }
   setSetting(scheduleKey(kind), JSON.stringify(next));
   return next;
 }
