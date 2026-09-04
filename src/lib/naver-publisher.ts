@@ -875,6 +875,16 @@ async function selectRadioByText(page: Page, label: string) {
   await page.waitForTimeout(200);
 }
 
+// 예약 시간 위젯이 실제로 렌더됐는지 — 날짜 input의 존재로만 판정한다.
+// (.option_time__ft1tA는 '현재' 선택 상태에서도 항상 보이므로 신호로 쓸 수 없다.)
+async function reserveWidgetReady(page: Page): Promise<boolean> {
+  return await page
+    .locator(".option_time__ft1tA input.input_date__QmA0s")
+    .first()
+    .isVisible()
+    .catch(() => false);
+}
+
 // jQuery UI datepicker로 목표 날짜를 클릭한다.
 // 목표 월까지 prev/next 버튼으로 이동 → 해당 일자 button.ui-state-default 클릭.
 async function pickDateViaCalendar(page: Page, target: Date) {
@@ -885,9 +895,11 @@ async function pickDateViaCalendar(page: Page, target: Date) {
     .scrollIntoViewIfNeeded({ timeout: 3_000 })
     .catch(() => {});
 
-  // 캘린더가 이미 떠 있으면 먼저 닫고 다시 연다 (현재 표시 월 일관성 위해).
-  await page.keyboard.press("Escape").catch(() => {});
-  await page.waitForTimeout(200);
+  // ⚠️ 여기서 Escape를 누르면 안 된다. 예약 라디오를 실제 마우스로 클릭하면 포커스가 발행
+  // 레이어 안(input#radio_time2)으로 들어가고, 그 상태의 Escape는 캘린더가 아니라 발행 레이어를
+  // 통째로 닫아 date input을 unmount 시킨다 → 이 아래 page.click이 30초 타임아웃.
+  // (2026-09-03 b655635가 DOM click을 실제 클릭으로 바꾼 뒤 발행 6회 전멸한 원인. 09-04 실측 재현.)
+  // 캘린더가 이미 떠 있어도 표시 월은 아래 루프가 헤더를 읽어 보정하므로 닫을 필요가 없다.
   await page.click(dateInput, { force: true });
   await page.waitForSelector(".ui-datepicker", { timeout: 5_000 });
   await page.waitForTimeout(200);
@@ -1024,15 +1036,14 @@ async function setReserveTime(page: Page, when: Date) {
   }
   await page.waitForTimeout(600);
 
-  // 2) 시간 위젯이 보일 때까지 대기. 안 보이면 패널이 닫힌 것 → 다시 열고 라디오 다시.
-  let optionVisible = await page
-    .locator(".option_time__ft1tA")
-    .first()
-    .isVisible()
-    .catch(() => false);
+  // 2) 날짜 위젯이 뜰 때까지 대기. 안 뜨면 패널이 닫힌 것 → 다시 열고 라디오 다시.
+  //    ⚠️ .option_time__ft1tA를 신호로 쓰면 안 된다 — '발행 시간' 행 전체를 감싸는 wrapper라
+  //    '현재'가 선택된 상태에서도 항상 보인다(2026-09-04 DOM 실측). 예약이 실제로 선택됐는지는
+  //    input.input_date__QmA0s의 존재로만 판정된다.
+  let optionVisible = await reserveWidgetReady(page);
 
   if (!optionVisible) {
-    // 패널이 닫혔거나 .option_time이 아직 mount 안 됨 → 재오픈 후 한 번 더 시도.
+    // 패널이 닫혔거나 아직 mount 안 됨 → 재오픈 후 한 번 더 시도.
     await ensurePublishPanelOpen(page);
     await page.evaluate(() => {
       const r = document.querySelector(
@@ -1041,11 +1052,7 @@ async function setReserveTime(page: Page, when: Date) {
       r?.click();
     });
     await page.waitForTimeout(800);
-    optionVisible = await page
-      .locator(".option_time__ft1tA")
-      .first()
-      .isVisible()
-      .catch(() => false);
+    optionVisible = await reserveWidgetReady(page);
   }
 
   if (!optionVisible) {
@@ -1064,7 +1071,7 @@ async function setReserveTime(page: Page, when: Date) {
       .isVisible()
       .catch(() => false);
     throw new Error(
-      `.option_time__ft1tA가 안 보임. layerVisible=${layerVisible}, radios=${JSON.stringify(radios)}`
+      `예약 날짜 입력칸이 안 보임. layerVisible=${layerVisible}, radios=${JSON.stringify(radios)}`
     );
   }
 

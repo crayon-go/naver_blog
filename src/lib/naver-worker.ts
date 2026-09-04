@@ -114,6 +114,7 @@ export async function runScheduledRegistrations(
   const restoreTopicForRetry = conn.prepare(
     `UPDATE topics SET status='review_done' WHERE id=?`
   );
+  const dropStaleSchedule = conn.prepare(`DELETE FROM publish_schedules WHERE id=?`);
 
   const summary: WorkerSummary = {
     total: items.length,
@@ -128,14 +129,40 @@ export async function runScheduledRegistrations(
   const SESSION_ERROR_RE = /(nidlogin|로그인 만료|세션|Target page, context or browser has been closed|browser has been closed)/i;
   let consecutiveFailures = 0;
 
+  // 지나간 예약 슬롯은 네이버가 받지 않는다 — 등록을 시도해도 100% 실패하고,
+  // 정렬이 scheduled_at ASC라 배치 맨 앞에서 3연속 실패 서킷브레이커를 태워 뒤의 정상 예약까지
+  // 막는다. (2026-09-04 실측: 발행이 며칠 막히면 어제 계획한 '내일' 슬롯이 오늘 과거가 된다.)
+  // 그래서 시도하지 않고 슬롯을 버리고 토픽을 review_done으로 돌린다 → 다음 실행의
+  // planAndPersistSchedules가 내일 이후로 다시 잡는다.
+  const PAST_DUE_MARGIN_MS = 20 * 60 * 1000;
+  const dueCutoff = Date.now() + PAST_DUE_MARGIN_MS;
+  const registrable: PendingItem[] = [];
+  for (const it of items) {
+    if (new Date(it.scheduled_at).getTime() > dueCutoff) {
+      registrable.push(it);
+      continue;
+    }
+    dropStaleSchedule.run(it.schedule_id);
+    restoreTopicForRetry.run(it.topic_id);
+    logOperation({
+      kind: "publish",
+      status: "warn",
+      message: `예약 시각이 이미 지나 건너뜀(다음 실행에서 재배치): ${it.draft_title}`,
+      topicId: it.topic_id,
+      draftId: it.draft_id,
+      detail: { scheduledAt: it.scheduled_at },
+    });
+  }
+  summary.total = registrable.length;
+
   // 관련글 링크를 붙이기 전에, 이미 발행된 예약글들의 URL을 먼저 채운다.
   // (예약 발행은 URL이 비어 저장되므로, 백필해야 관련글 후보로 잡힌다.)
   // 대상이 0개면 브라우저를 안 띄우므로 비용이 없다. 실패해도 발행은 계속 진행.
-  if (items.length > 0) {
+  if (registrable.length > 0) {
     await backfillPostUrls().catch(() => {});
   }
 
-  for (const it of items) {
+  for (const it of registrable) {
     // 취소 요청을 받았으면 다음 항목을 시작하지 않는다(진행 중 1건은 이미 끝난 상태).
     if (options.signal?.aborted) break;
     const claimed = claim.run(it.schedule_id);
