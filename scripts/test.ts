@@ -177,11 +177,11 @@ import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 type TestFn = () => void | Promise<void>;
 
 const tests: { name: string; fn: TestFn }[] = [
-  { name: "migrations: creates v1, v2, and v3 in a new file", fn: testMigrationFreshDatabase },
+  { name: "migrations: creates v1 through v4 in a new file", fn: testMigrationFreshDatabase },
   { name: "migrations: enforces v3 generation choices JSON constraints", fn: testMigrationVersion3Schema },
   { name: "migrations: creates the v2 schema and JSON constraints", fn: testMigrationVersion2Schema },
   { name: "migrations: enforces v2 entity and blueprint relationships", fn: testMigrationVersion2Relationships },
-  { name: "migrations: upgrades an unversioned partial database through v3 without data loss", fn: testMigrationLegacyDatabase },
+  { name: "migrations: upgrades an unversioned partial database through v4 without data loss", fn: testMigrationLegacyDatabase },
   { name: "migrations: upgrades v2 through v3 without data loss", fn: testMigrationVersion2Upgrade },
   { name: "migrations: is idempotent", fn: testMigrationIdempotence },
   { name: "migrations: rolls back all v1 changes on failure", fn: testMigrationRollback },
@@ -333,6 +333,8 @@ async function main() {
 }
 
 const MIGRATION_TABLES = [
+  "naver_activity_log",
+  "naver_incidents",
   "topics",
   "drafts",
   "draft_body_images",
@@ -396,11 +398,12 @@ async function testMigrationFreshDatabase() {
     migrateDatabase(conn, { beforeRecordVersion: (version) => recordedVersions.push(version) });
 
     const versions = conn.prepare("SELECT version, name FROM schema_migrations ORDER BY version").all();
-    assert.deepEqual(recordedVersions, [1, 2, 3]);
+    assert.deepEqual(recordedVersions, [1, 2, 3, 4]);
     assert.deepEqual(versions, [
       { version: 1, name: "baseline" },
       { version: 2, name: "content-blueprints" },
       { version: 3, name: "draft-generation-choices" },
+      { version: 4, name: "naver-activity-and-incidents" },
     ]);
     const tables = conn
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -416,7 +419,7 @@ async function testMigrationFreshDatabase() {
     const indexes = conn
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'idx_%'")
       .all() as { name: string }[];
-    assert.equal(indexes.length, 17);
+    assert.equal(indexes.length, 20);
     const setting = conn.prepare("SELECT value FROM settings WHERE key = 'daily_publish_count'").get() as { value: string };
     assert.equal(setting.value, "3");
     assert.ok(tables.some((row) => row.name === "search_exposure_checks"));
@@ -615,9 +618,12 @@ function testMigrationLegacyDatabase() {
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 1").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 2").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 3").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 4").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT generation_choices FROM drafts WHERE id = 1").get() as { generation_choices: string | null }).generation_choices, null);
     assert.equal(tableExistsForTest(conn, "content_entities"), true);
     assert.equal(tableExistsForTest(conn, "topic_blueprints"), true);
+    assert.equal(tableExistsForTest(conn, "naver_activity_log"), true);
+    assert.equal(tableExistsForTest(conn, "naver_incidents"), true);
   } finally {
     conn.close();
   }
@@ -644,7 +650,7 @@ function testMigrationVersion2Upgrade() {
     assert.deepEqual(draft, { title: "v2 draft", generation_choices: null });
     assert.deepEqual(
       conn.prepare("SELECT version FROM schema_migrations ORDER BY version").all(),
-      [{ version: 1 }, { version: 2 }, { version: 3 }]
+      [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]
     );
   } finally {
     conn.close();
@@ -657,7 +663,7 @@ function testMigrationIdempotence() {
     conn.pragma("foreign_keys = ON");
     migrateDatabase(conn);
     migrateDatabase(conn);
-    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 3);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 4);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM settings WHERE key = 'daily_publish_count'").get() as { count: number }).count, 1);
   } finally {
     conn.close();
@@ -758,9 +764,9 @@ function testMigrationFutureVersion() {
         name TEXT NOT NULL,
         applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      INSERT INTO schema_migrations (version, name) VALUES (4, 'future');
+      INSERT INTO schema_migrations (version, name) VALUES (5, 'future');
     `);
-    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*4/);
+    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*5/);
     assert.equal(tableExistsForTest(conn, "topics"), false);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 1);
   } finally {
@@ -863,7 +869,9 @@ function testMigrationVersion3Contract() {
 function downgradeTestDatabaseToVersion2(conn: Database.Database): void {
   conn.exec(`
     ALTER TABLE drafts DROP COLUMN generation_choices;
-    DELETE FROM schema_migrations WHERE version = 3;
+    DROP TABLE IF EXISTS naver_activity_log;
+    DROP TABLE IF EXISTS naver_incidents;
+    DELETE FROM schema_migrations WHERE version IN (3, 4);
   `);
 }
 
@@ -4416,8 +4424,9 @@ async function testAutomationIntervalContract() {
   assert.equal(parseIntervalSeconds(undefined, 2), 2);
 
   // 표시 라벨은 설정값 + 지터 상한 범위 — 화면 문구와 진행 로그가 같은 계산을 쓴다.
-  assert.equal(intervalRangeLabel(DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS), "2~5초");
-  assert.equal(intervalRangeLabel(DEFAULT_COMMENT_INTERVAL_SECONDS, COMMENT_JITTER_MS), "4~9초");
+  // 2026-09-03 보호조치 후 기본 간격 상향(2/4초 → 20/40초). 사람이 글을 읽는 속도를 흉내 내는 값이다.
+  assert.equal(intervalRangeLabel(DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS), "20~35초");
+  assert.equal(intervalRangeLabel(DEFAULT_COMMENT_INTERVAL_SECONDS, COMMENT_JITTER_MS), "40~60초");
   assert.equal(intervalRangeLabel(0, 0), "0~0초");
 
   // 지터 없는 0초는 즉시 통과해야 한다(간격 0 설정이 무한 대기로 오해되면 안 됨).

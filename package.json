@@ -17,7 +17,8 @@
     "content:backfill": "tsx scripts/backfill-topic-universe.ts",
     "naver:login": "tsx --env-file=.env.local scripts/naver-login.ts",
     "naver:categories": "tsx --env-file=.env.local scripts/naver-collect-categories.ts",
-    "naver:publish": "tsx --env-file=.env.local scripts/naver-publish.ts"
+    "naver:publish": "tsx --env-file=.env.local scripts/naver-publish.ts",
+    "naver:incident": "tsx --env-file=.env.local scripts/naver-incident-report.ts"
   },
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^0.29.1",

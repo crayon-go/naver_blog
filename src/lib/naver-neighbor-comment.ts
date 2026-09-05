@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { db } from "./db";
@@ -86,6 +87,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     storageState: NAVER_SESSION_PATH,
     ...desktopContextOptions(browser),
   });
+  attachNaverActivityLog(context, { module: "neighbor-comment" });
 
   try {
     const page = await context.newPage();
@@ -291,6 +293,7 @@ export async function collectMyBuddyIds(): Promise<string[]> {
       storageState: NAVER_SESSION_PATH,
       ...desktopContextOptions(browser),
     });
+    attachNaverActivityLog(context, { module: "neighbor-comment" });
     const page = await context.newPage();
     const buddies = await collectBuddyBlogIds(page, "added", ROSTER_MAX);
     return buddies.map((b) => b.blogId);

@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import path from "node:path";
@@ -101,6 +102,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     storageState: SESSION_PATH,
     ...desktopContextOptions(browser),
   });
+  attachNaverActivityLog(context, { module: "neighbor-request" });
 
   try {
     const page = await context.newPage();

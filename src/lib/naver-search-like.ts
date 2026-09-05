@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Frame } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { desktopUserAgent } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
@@ -62,6 +63,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
     viewport: { width: 1440, height: 1100 },
     userAgent: desktopUserAgent(browser),
   });
+  attachNaverActivityLog(context, { module: "neighbor-search-like" });
 
   try {
     const page = await context.newPage();

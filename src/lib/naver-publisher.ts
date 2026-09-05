@@ -21,6 +21,7 @@
 //   - 최종 발행: "button.confirm_btn__WEaBq"
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { desktopUserAgent } from "./browser-ua";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -101,6 +102,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     viewport: { width: 1440, height: 1100 },
     userAgent: desktopUserAgent(browser),
   });
+  attachNaverActivityLog(context, { module: "publisher" });
 
   const page = await context.newPage();
   let lastStep = "navigate";
@@ -1170,6 +1172,7 @@ export async function appendToExistingPost(
     viewport: { width: 1440, height: 1100 },
     userAgent: desktopUserAgent(browser),
   });
+  attachNaverActivityLog(context, { module: "publisher" });
 
   const page = await context.newPage();
   let lastStep = "navigate";

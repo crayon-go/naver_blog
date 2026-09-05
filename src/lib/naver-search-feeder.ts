@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { recordNaverFetch } from "./naver-activity-log";
 import { DESKTOP_UA_FALLBACK } from "./browser-ua";
 
 // 모바일 블로그 검색 결과를 점진적으로 스크롤하며 후보를 공급하는 공용 feeder.
@@ -147,9 +148,10 @@ export async function fetchLatestPostDate(blogId: string): Promise<number | null
 }
 
 async function fetchLatestPostDateUncached(blogId: string): Promise<number | null> {
+  const url = `https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/post-list?categoryNo=0&itemCount=3&page=1`;
   try {
     const res = await fetch(
-      `https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/post-list?categoryNo=0&itemCount=3&page=1`,
+      url,
       {
         headers: {
           "User-Agent": DESKTOP_UA_FALLBACK,
@@ -160,6 +162,7 @@ async function fetchLatestPostDateUncached(blogId: string): Promise<number | nul
         signal: AbortSignal.timeout(7_000),
       }
     );
+    recordNaverFetch("search-feeder", url, res.status);
     if (!res.ok) return null;
     const data = (await res.json()) as { result?: { items?: { addDate?: number }[] } };
     const dates = (data.result?.items ?? [])

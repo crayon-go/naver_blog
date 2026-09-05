@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import {
@@ -79,6 +80,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     storageState: NAVER_SESSION_PATH,
     ...desktopContextOptions(browser),
   });
+  attachNaverActivityLog(context, { module: "neighbor-search-comment" });
 
   try {
     const page = await context.newPage();

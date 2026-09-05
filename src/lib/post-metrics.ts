@@ -30,6 +30,7 @@
 //   readCount를 먼저 넣고 어드바이저 데이터가 있는 행만 덮어쓴다 — upsertReadCount 주석 참조.
 
 import { chromium, type Browser, type BrowserContext } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { desktopUserAgent } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { extractLogNo, fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
@@ -172,6 +173,7 @@ export async function collectPublishedMetrics(opts?: {
     viewport: { width: 1440, height: 1100 },
     userAgent: desktopUserAgent(browser),
   });
+  attachNaverActivityLog(context, { module: "post-metrics" });
 
   try {
     const blogId = requireBlogId();

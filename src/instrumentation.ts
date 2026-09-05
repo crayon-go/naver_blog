@@ -21,6 +21,10 @@ export async function register() {
     // 성과 자동 수집 — 매일 05:30 이후 Creator Advisor + 공감/댓글 + 조회수 백필
     const { startMetricsCollectTicker } = await import("./lib/metrics-collect-ticker");
     startMetricsCollectTicker();
+    // 접촉 로그 정리 — 하루 수천 행이라 무한 보관할 이유가 없다. 기동 시 1회 30일 이전만 삭제.
+    const { pruneNaverActivity } = await import("./lib/naver-activity-log");
+    const pruned = pruneNaverActivity(30);
+    if (pruned > 0) console.log(`[naver-activity-log] 30일 이전 접촉 로그 ${pruned}행 삭제`);
     // 기동 시각 기록 — ticker는 hot reload로 갱신되지 않으므로, 이 시각 이후 lib를 고쳤다면
     // 자동 실행은 여전히 낡은 코드로 돈다. 자동 실행 패널이 이 값으로 재시작 필요를 알린다.
     const { recordTickerBoot } = await import("./lib/ticker-boot");

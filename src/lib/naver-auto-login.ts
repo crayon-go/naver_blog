@@ -17,6 +17,8 @@ import { chromium } from "playwright";
 import { DESKTOP_VIEWPORT, desktopUserAgent } from "./browser-ua";
 import fs from "node:fs";
 import path from "node:path";
+import { recordNaverIncident } from "./naver-incident";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { getCredentials } from "./naver-credentials";
 import { NAVER_SESSION_PATH } from "./naver-session";
 
@@ -164,6 +166,7 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       timezoneId: "Asia/Seoul",
       userAgent: desktopUserAgent(browser),
     });
+    attachNaverActivityLog(context, { module: "auto-login" });
     const page = await context.newPage();
     await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.waitForTimeout(800);
@@ -193,6 +196,14 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       } else {
         recordFailure(opts.nowMs);
       }
+      // 화면을 닫기 전에 증거를 남긴다 — 네이버가 실제로 띄운 문구·URL·캡처가 여기서만 잡힌다.
+      // (2026-09-05까지 여섯 번의 보호조치에서 남은 건 실패 메시지 한 줄뿐이었다.)
+      await recordNaverIncident({
+        code: verdict.code === "captcha" ? "captcha" : verdict.code === "protected" ? "protected" : "bad-credentials",
+        detector: "auto-login/classifyPostLogin",
+        message: verdict.message,
+        page,
+      });
       await context.close().catch(() => {});
       return verdict;
     }
@@ -215,6 +226,12 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
         ? `로그인 직후 네이버 보호조치/이용 제한 화면으로 이동했습니다. ${MANUAL_UNLOCK_HINT}`
         : `로그인 후 내 블로그 접근에 실패했습니다(보호조치 또는 자격증명 문제). ${MANUAL_UNLOCK_HINT}`;
       lockAutoLogin(message, opts.nowMs);
+      await recordNaverIncident({
+        code: protectedAfter ? "protected" : "bad-credentials",
+        detector: "auto-login/verifyAfterLogin",
+        message,
+        page,
+      });
       await context.close().catch(() => {});
       return { ok: false, code: protectedAfter ? "protected" : "bad-credentials", message };
     }

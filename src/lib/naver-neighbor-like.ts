@@ -1,4 +1,5 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { desktopUserAgent } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
@@ -46,6 +47,7 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
     viewport: { width: 1440, height: 1100 },
     userAgent: desktopUserAgent(browser),
   });
+  attachNaverActivityLog(context, { module: "neighbor-feed-like" });
 
   try {
     const page = await context.newPage();

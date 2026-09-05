@@ -10,6 +10,7 @@
 // 안 잡히면 일반 키워드에서는 더더욱 노출이 없다고 봐야 하므로 경보 지표로는 충분.
 
 import { db } from "./db";
+import { recordNaverFetch } from "./naver-activity-log";
 import { DESKTOP_UA_FALLBACK } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { logOperation } from "./operation-log";
@@ -81,6 +82,8 @@ async function checkOne(target: ExposureTarget): Promise<boolean | null> {
       },
       signal: AbortSignal.timeout(SEARCH_TIMEOUT),
     });
+    // 브라우저 없이 나가는 요청도 같은 IP·같은 계정 활동으로 집계된다 — 접촉 로그에 남긴다.
+    recordNaverFetch("search-exposure", url, res.status);
     if (!res.ok) return null; // 요청 실패는 "누락"이 아니라 "측정 불가" — 기록하지 않는다
     const html = await res.text();
     if (target.logNo && html.includes(`${requireBlogId()}/${target.logNo}`)) return true;

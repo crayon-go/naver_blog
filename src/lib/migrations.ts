@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
 
-const LATEST_VERSION = 3;
+const LATEST_VERSION = 4;
 
 const VERSION_2_TABLES = new Set(["content_entities", "topic_blueprints"]);
+const VERSION_4_TABLES = new Set(["naver_activity_log", "naver_incidents"]);
 
 const VERSION_2_NOT_NULL_COLUMNS: Record<string, string[]> = {
   content_entities: ["entity_type", "canonical_name", "normalized_name", "aliases", "source", "first_seen_at", "last_seen_at"],
@@ -82,6 +83,12 @@ const REQUIRED_COLUMNS: Record<string, string[]> = {
   related_link_usage: ["draft_id", "used_count", "last_used_at"],
   search_exposure_checks: ["id", "draft_id", "naver_post_url", "query", "exposed", "checked_date", "checked_at"],
   keyword_volume_cache: ["keyword", "monthly_pc", "monthly_mobile", "comp_idx", "fetched_at"],
+  naver_activity_log: [
+    "id", "touched_at", "module", "job_kind", "kind", "method", "host", "path", "url", "status", "note",
+  ],
+  naver_incidents: [
+    "id", "occurred_at", "code", "detector", "job_kind", "message", "url", "evidence_dir", "snapshot",
+  ],
   content_entities: [
     "id", "entity_type", "canonical_name", "normalized_name", "aliases", "source", "first_seen_at", "last_seen_at",
   ],
@@ -174,6 +181,9 @@ export function migrateDatabase(d: Database.Database, options: MigrationOptions 
     if (recordedVersions.has(3) && (!recordedVersions.has(1) || !recordedVersions.has(2))) {
       throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 3이 있지만 version 1 또는 version 2가 없습니다.");
     }
+    if (recordedVersions.has(4) && ![1, 2, 3].every((v) => recordedVersions.has(v))) {
+      throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 4가 있지만 이전 버전이 없습니다.");
+    }
 
     if (!hasMigrationTable) {
       d.exec(`
@@ -209,11 +219,60 @@ export function migrateDatabase(d: Database.Database, options: MigrationOptions 
       d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(3, "draft-generation-choices");
     }
 
+    if (!versions.some((row) => row.version === 4)) {
+      applyVersion4(d);
+      validateSchema(d, 4);
+      validateForeignKeys(d);
+      options.beforeRecordVersion?.(4);
+      d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(4, "naver-activity-and-incidents");
+    }
+
     validateSchema(d, LATEST_VERSION);
     validateForeignKeys(d);
   });
 
   migrate.immediate();
+}
+
+// 네이버 접촉 로그 + 이상 사건 기록(2026-09-05).
+//
+// 왜 필요했나: 보호조치가 3일 연속 걸렸는데 operation_logs에는 자동화의 시작/완료만 있어서
+// "05:40 성과 수집 성공 → 11:15 보호조치 발견" 사이 5시간이 통째로 공백이었다. 그 사이에
+// 네이버를 두드린 게 있었는지조차 확인할 수 없어 활동량 가설을 검증할 방법이 없었다.
+// naver_activity_log는 접촉 단위(문서 네비게이션·xhr/fetch)로, naver_incidents는 사건 시점의
+// 화면 증거 + 활동 스냅샷으로 그 공백을 메운다.
+function applyVersion4(d: Database.Database): void {
+  d.exec(`
+    CREATE TABLE naver_activity_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      touched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      module TEXT NOT NULL CHECK (trim(module) <> ''),
+      job_kind TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('doc', 'api', 'write', 'login', 'other')),
+      method TEXT,
+      host TEXT NOT NULL,
+      path TEXT NOT NULL,
+      url TEXT NOT NULL,
+      status INTEGER,
+      note TEXT
+    );
+
+    CREATE TABLE naver_incidents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      code TEXT NOT NULL CHECK (trim(code) <> ''),
+      detector TEXT NOT NULL CHECK (trim(detector) <> ''),
+      job_kind TEXT,
+      message TEXT NOT NULL,
+      url TEXT,
+      evidence_dir TEXT,
+      snapshot TEXT CHECK (snapshot IS NULL OR (json_valid(snapshot) AND json_type(snapshot) = 'object'))
+    );
+
+    CREATE INDEX idx_naver_activity_touched ON naver_activity_log(touched_at);
+    CREATE INDEX idx_naver_activity_module ON naver_activity_log(module, touched_at);
+    CREATE INDEX idx_naver_incidents_at ON naver_incidents(occurred_at);
+  `);
 }
 
 function applyVersion3(d: Database.Database): void {
@@ -536,6 +595,7 @@ function ensureColumn(d: Database.Database, table: string, column: string, type:
 function validateSchema(d: Database.Database, version: number): void {
   for (const [table, required] of Object.entries(REQUIRED_COLUMNS)) {
     if (version < 2 && VERSION_2_TABLES.has(table)) continue;
+    if (version < 4 && VERSION_4_TABLES.has(table)) continue;
     if (!tableExists(d, table)) throw new Error(`마이그레이션 검증 실패: 필수 테이블 ${table}이(가) 없습니다.`);
     const actual = new Set((d.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((row) => row.name));
     const missing = required.filter((column) => !actual.has(column));

@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { attachNaverActivityLog } from "./naver-activity-log";
 import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 import { creatorAdvisorUrl, requireBlogId } from "./blog-identity";
 import fs from "node:fs";
@@ -110,6 +111,7 @@ export async function fetchCreatorAdvisorSnapshot(): Promise<CreatorAdvisorSnaps
   const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
     const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, ...desktopContextOptions(browser) });
+    attachNaverActivityLog(context, { module: "creator-advisor" });
     const page = await context.newPage();
     await page.goto("https://creator-advisor.naver.com/", { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(3500);
@@ -433,6 +435,7 @@ export async function fetchCreatorAdvisorArticleMetrics(
   const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
     const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, ...desktopContextOptions(browser) });
+    attachNaverActivityLog(context, { module: "creator-advisor" });
     const page = await context.newPage();
     await page.goto(creatorAdvisorUrl(), { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(1500);
@@ -501,6 +504,7 @@ export async function fetchCreatorAdvisorDetailSnapshot(days = 15): Promise<Crea
   const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
   try {
     const context = await browser.newContext({ storageState: NAVER_SESSION_PATH, ...desktopContextOptions(browser) });
+    attachNaverActivityLog(context, { module: "creator-advisor" });
     const page = await context.newPage();
 
     // 일별 지표 4종: "통합 데이터" 화면을 열고 앱이 서명해서 보낸 응답을 가로챈다
