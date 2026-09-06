@@ -11,7 +11,8 @@
 import type Database from "better-sqlite3";
 import { db } from "./db";
 
-export type RewriteReason = "fallback-title" | "exposed-low-views" | "never-exposed";
+// "노출은 되는데 조회가 없다"(exposed-low-views) 사유는 2026-09-06 제거 — 조회수 소스였던 성과 수집을 걷어냈다.
+export type RewriteReason = "fallback-title" | "never-exposed";
 
 export interface RewriteCandidate {
   draftId: number;
@@ -21,7 +22,6 @@ export interface RewriteCandidate {
   category: string;
   url: string | null;
   publishedAt: string;
-  views: number | null;
   monthlyTotal: number | null;
   compIdx: string | null;
   exposureChecks: number;
@@ -36,8 +36,6 @@ export interface RewriteCandidate {
 const MIN_AGE_DAYS = 14;
 // 이 검색량 미만 키워드는 고쳐도 유입 상한이 없다시피 하다 — 백로그에서 제외.
 const MIN_VOLUME = 500;
-// "노출은 되는데 유입이 없다" 판정선 — 누적 조회가 이보다 낮으면 제목·도입 CTR 문제로 본다.
-const LOW_VIEWS = 30;
 // 노출 체크가 이만큼 쌓였는데 한 번도 안 잡히면 순위 밖 — 본문 보강 대상.
 const NEVER_EXPOSED_MIN_CHECKS = 3;
 const NEVER_EXPOSED_MIN_VOLUME = 2_000;
@@ -46,13 +44,11 @@ const DEFAULT_LIMIT = 30;
 const REASON_RANK: Record<RewriteReason, number> = {
   // fallback 제목 교체가 최우선 — 원인(깡통 제목)과 효과(노출률 17pp)가 둘 다 실측된 확실한 단타.
   "fallback-title": 0,
-  "exposed-low-views": 1,
-  "never-exposed": 2,
+  "never-exposed": 1,
 };
 
 const REASON_ACTION: Record<RewriteReason, string> = {
   "fallback-title": "고정 접미사 fallback 제목을 저장된 LLM 후보로 교체",
-  "exposed-low-views": "노출은 되는데 클릭이 없음 — 제목·도입(첫 화면) CTR 개선",
   "never-exposed": "체크 누적에도 노출 0 — 본문 보강 또는 각도 재작성",
 };
 
@@ -64,7 +60,6 @@ interface BacklogRow {
   category: string;
   url: string | null;
   publishedAt: string;
-  views: number | null;
   monthlyTotal: number | null;
   compIdx: string | null;
   exposureChecks: number;
@@ -134,8 +129,6 @@ export function classifyRewriteCandidate(row: BacklogRow): RewriteCandidate | nu
   let reason: RewriteReason | null = null;
   if (choices?.fallback === true) {
     reason = "fallback-title";
-  } else if (row.exposedChecks > 0 && row.views != null && row.views < LOW_VIEWS && volumeKnown) {
-    reason = "exposed-low-views";
   } else if (
     row.exposureChecks >= NEVER_EXPOSED_MIN_CHECKS && row.exposedChecks === 0 &&
     volumeKnown && row.monthlyTotal! >= NEVER_EXPOSED_MIN_VOLUME
@@ -152,7 +145,6 @@ export function classifyRewriteCandidate(row: BacklogRow): RewriteCandidate | nu
     category: row.category,
     url: row.url,
     publishedAt: row.publishedAt,
-    views: row.views,
     monthlyTotal: row.monthlyTotal,
     compIdx: row.compIdx,
     exposureChecks: row.exposureChecks,
@@ -177,7 +169,6 @@ export function listRewriteCandidates(
               t.category AS category,
               ps.naver_post_url AS url,
               ps.scheduled_at AS publishedAt,
-              lm.view_count AS views,
               CASE WHEN kv.keyword IS NULL THEN NULL ELSE COALESCE(kv.monthly_pc, 0) + COALESCE(kv.monthly_mobile, 0) END AS monthlyTotal,
               kv.comp_idx AS compIdx,
               COALESCE(sec.checks, 0) AS exposureChecks,
@@ -187,12 +178,6 @@ export function listRewriteCandidates(
        FROM publish_schedules ps
        JOIN drafts d ON d.id = ps.draft_id
        JOIN topics t ON t.id = d.topic_id
-       LEFT JOIN (
-         SELECT pm.draft_id, pm.view_count FROM post_metrics pm
-         JOIN (
-           SELECT draft_id, MAX(measured_date) AS measured_date FROM post_metrics GROUP BY draft_id
-         ) latest ON latest.draft_id = pm.draft_id AND latest.measured_date = pm.measured_date
-       ) lm ON lm.draft_id = d.id
        LEFT JOIN keyword_volume_cache kv ON kv.keyword = REPLACE(COALESCE(t.keyword, d.title), ' ', '')
        LEFT JOIN (
          SELECT draft_id, COUNT(*) AS checks, SUM(exposed) AS exposed
@@ -216,7 +201,7 @@ export function listRewriteCandidates(
 }
 
 export function summarizeRewriteBacklog(candidates: readonly RewriteCandidate[]): Record<RewriteReason, number> {
-  const out: Record<RewriteReason, number> = { "fallback-title": 0, "exposed-low-views": 0, "never-exposed": 0 };
+  const out: Record<RewriteReason, number> = { "fallback-title": 0, "never-exposed": 0 };
   for (const candidate of candidates) out[candidate.reason]++;
   return out;
 }

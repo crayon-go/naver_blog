@@ -32,11 +32,6 @@ export function requireBlogId(): string {
   return id;
 }
 
-/** 크리에이터 어드바이저 채널 URL. */
-export function creatorAdvisorUrl(path = ""): string {
-  return `https://creator-advisor.naver.com/naver_blog/${requireBlogId()}${path}`;
-}
-
 /**
  * 블로그 필명(한글). 미설정이면 중립 기본값.
  *

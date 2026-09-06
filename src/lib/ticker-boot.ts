@@ -2,7 +2,7 @@ import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { db, setSetting } from "./db";
 
-// 백그라운드 ticker(자동 운전·자동실행 스케줄·상태 동기화·성과 수집)가 마지막으로 기동한 시각.
+// 백그라운드 ticker(자동 운전·자동실행 스케줄·상태 동기화)가 마지막으로 기동한 시각.
 //
 // 왜 필요한가: dev에서 lib 모듈을 고치면 라우트 핸들러는 새로 컴파일된 코드를 쓰지만
 // ticker는 기동 시점에 import한 모듈을 setInterval 콜백으로 붙들고 있어 계속 낡은 코드로 돈다.

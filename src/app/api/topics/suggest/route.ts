@@ -12,8 +12,6 @@ import {
 import { blogName } from "@/lib/blog-identity";
 import { getTrends, filterTrends, type TrendItem } from "@/lib/trends";
 import { expandSeeds, sampleRandom } from "@/lib/naver-autocomplete";
-import { getMetricsSummary } from "@/lib/post-metrics";
-import { getLatestCreatorAdvisorSnapshot, getRecentCreatorAdvisorHealthKeywords } from "@/lib/creator-advisor";
 import { backfillPostUrls } from "@/lib/post-url-backfill";
 import { runningPublishJob } from "@/lib/publish-job";
 import { runningNeighborJob } from "@/lib/neighbor-job";
@@ -163,17 +161,9 @@ export async function POST(req: Request) {
   // 검색 의도 편중 교정 — 최근 how_to 51 + cause 24 = 62%로 쏠려 있었다(실측).
   const intentBalance = getIntentBalance();
 
-  // 성과 좋은 키워드 — 공감·댓글이 붙은 소재를 더 발굴하도록 프롬프트에 주입.
-  const topKeywords = getMetricsSummary()
-    .byKeyword.filter((k) => k.totalSympathy > 0 || k.totalComment > 0)
-    .slice(0, 10)
-    .map((k) => ({ keyword: k.keyword, posts: k.posts, avgSympathy: k.avgSympathy, avgComment: k.avgComment }));
-  const creatorTopContents = (getLatestCreatorAdvisorSnapshot()?.topContents ?? []).slice(0, 5);
-  const creatorHealthKeywords = getRecentCreatorAdvisorHealthKeywords(12);
-  const strategySignals: TrendItem[] = [
-    ...(trends?.items ?? []),
-    ...creatorHealthKeywords.map((text) => ({ source: "creator-health" as TrendItem["source"], text, meta: "Creator Advisor 건강·의학 유입검색어" })),
-  ];
+  // 성과 신호(공감·댓글 상위 키워드, Creator Advisor 급상승/유입검색어)는 2026-09-06 제거 —
+  // 공감·댓글은 이웃 품앗이 지표라 검색 유입과 무관했고, 어드바이저 수집은 보호조치 위험이 컸다.
+  const strategySignals: TrendItem[] = trends?.items ?? [];
 
   // 2. LLM 호출
   try {
@@ -187,9 +177,6 @@ export async function POST(req: Request) {
       discoveredByCategory,
       intentBalance,
       priorityGroupsByCategory,
-      topKeywords,
-      creatorTopContents,
-      creatorHealthKeywords,
     });
 
     const stream = anthropic().messages.stream({
@@ -244,7 +231,7 @@ export async function POST(req: Request) {
     for (const s of deduped) {
       const competition = competitionByTitle.get(s.title);
       const volume = volumes.get(normalizeAdKeyword(s.keyword || s.title));
-      const isTrend = hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, topKeywords, existing);
+      const isTrend = hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, existing);
       if (competition && competition.opportunityScore < 40 && !isTrend) {
         rejected.push({ title: s.title, against: "(경쟁도)", reason: `경쟁 과열 ${competition.opportunityScore}점: ${competition.summary}` });
         continue;
@@ -265,7 +252,6 @@ export async function POST(req: Request) {
       targetCategories,
       strategySignals,
       longtailByCategory,
-      topKeywords,
       existing,
       competitionByTitle.get(s.title),
       intentBalance,
@@ -318,7 +304,6 @@ export async function POST(req: Request) {
       targetCategories,
       strategySignals,
       longtailByCategory,
-      topKeywords,
       existing,
       competitionByTitle.get(s.title),
       intentBalance,
@@ -354,8 +339,6 @@ export async function POST(req: Request) {
         source: "autocomplete",
         category: cat,
       }))),
-      ...creatorHealthKeywords.map((text) => ({ text, source: "creator-health" })),
-      ...topKeywords.map((item) => ({ text: item.keyword, source: "performance", meta: item })),
       ...enriched.map((item) => ({
         text: item.suggestion.keyword || item.suggestion.title,
         source: "suggestion",
@@ -479,7 +462,6 @@ function hasMatchedTrendSignal(
   targetCategories: string[],
   trends: TrendItem[],
   longtailByCategory: Record<string, string[]>,
-  topKeywords: { keyword: string; posts: number; avgSympathy: number; avgComment: number }[],
   existing: { title: string; category: string; keyword: string | null }[]
 ): boolean {
   const result = enrichSuggestion(
@@ -487,12 +469,11 @@ function hasMatchedTrendSignal(
     targetCategories,
     trends,
     longtailByCategory,
-    topKeywords,
     existing
   ).strategyResult;
   return result.source
     .split(",")
-    .some((source) => !["autocomplete", "performance", "llm"].includes(source));
+    .some((source) => !["autocomplete", "llm"].includes(source));
 }
 
 interface EnrichedSuggestion {
@@ -512,7 +493,6 @@ function enrichSuggestion(
   targetCategories: string[],
   trends: TrendItem[],
   longtailByCategory: Record<string, string[]>,
-  topKeywords: { keyword: string; posts: number; avgSympathy: number; avgComment: number }[],
   existing: { title: string; category: string; keyword: string | null }[],
   competition?: Awaited<ReturnType<typeof fetchBlogCompetition>>,
   intentBalance: IntentBalance[] = [],
@@ -526,7 +506,6 @@ function enrichSuggestion(
     rationale: suggestion.rationale,
     trends,
     longtails: longtailByCategory[category] ?? [],
-    topKeywords,
     existing,
     competition,
     volume,
@@ -654,9 +633,6 @@ interface PromptInput {
   discoveredByCategory: Record<string, DiscoveredKeyword[]>;
   intentBalance: IntentBalance[];
   priorityGroupsByCategory: Record<string, string[]>;
-  topKeywords: { keyword: string; posts: number; avgSympathy: number; avgComment: number }[];
-  creatorTopContents: { rank: number; title: string; views: number | null }[];
-  creatorHealthKeywords: string[];
 }
 
 // 카테고리별로 다른 실데이터 신호를 보여준다.
@@ -777,27 +753,6 @@ function buildPrompt(input: PromptInput): string {
     }
   }
 
-  // 성과가 좋았던 키워드 — 공감·댓글이 실제로 붙은 소재군을 우선 발굴하도록 유도.
-  // (애드포스트 수익 = 유입이므로, 반응 좋은 소재를 더 파는 게 곧 수익 전략)
-  if (input.topKeywords.length > 0) {
-    lines.push("", "---", "## 성과가 좋았던 키워드 (반응이 많았음 — 비슷한 각도로 더 발굴)");
-    for (const k of input.topKeywords) {
-      lines.push(`- ${k.keyword} (글 ${k.posts}개, 평균 공감 ${k.avgSympathy}, 평균 댓글 ${k.avgComment})`);
-    }
-  }
-
-  if (input.creatorTopContents.length > 0) {
-    lines.push("", "---", "## Creator Advisor 급상승 콘텐츠 (조회가 붙은 실제 글 — 같은 소재를 다른 각도로 확장)");
-    for (const item of input.creatorTopContents) {
-      lines.push(`- ${item.rank}위 ${item.title}${item.views != null ? ` (조회 ${item.views})` : ""}`);
-    }
-  }
-
-  if (input.creatorHealthKeywords.length > 0) {
-    lines.push("", "---", "## Creator Advisor 건강·의학 인기 유입검색어 (실제 네이버 유입 트렌드)");
-    lines.push(input.creatorHealthKeywords.join(", "));
-  }
-
   // 최근 다룬 소재 — 완전 차단이 아니라 "각도 바꿔서" 신호.
   lines.push("", "---", "## 최근 다룬 글 (똑같이 ❌, 각도 바꾸면 ⭕)");
   if (input.existing.length === 0) {
@@ -833,18 +788,6 @@ function buildAutocompleteSeeds(
   // 2) 같은 카테고리 최근 글 키워드도 시드(자동완성으로 다른 각도 발굴)
   for (const e of existing) {
     if (e.category === cat && e.keyword) seeds.add(e.keyword);
-  }
-
-  // 3) Creator Advisor에서 실제 조회가 붙은 제목의 앞부분을 seed로 재활용한다.
-  //    꿈 심리는 유입검색어가 전부 건강·의학 계열이라 소재가 오염되므로 건너뛴다.
-  if (cat !== "생활건강::꿈 심리") {
-    for (const item of getLatestCreatorAdvisorSnapshot()?.topContents ?? []) {
-      const seed = item.title.split(/[,，]|\s+(효능|원인|방법|고르는|먹는|추천|정리|알아봐요)/)[0]?.trim();
-      if (seed && seed.length >= 2) seeds.add(seed);
-    }
-    if (cat.includes("몸 건강정보") || cat.includes("생활건강")) {
-      for (const keyword of getRecentCreatorAdvisorHealthKeywords(8)) seeds.add(keyword);
-    }
   }
 
   // 시드가 너무 많으면 랜덤 12개로 (자동완성 호출 수 제한)

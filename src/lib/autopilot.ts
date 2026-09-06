@@ -30,7 +30,6 @@ import { runningNeighborJob, type NeighborRunEntry } from "./neighbor-job";
 import { startPublishJob, runningPublishJob } from "./publish-job";
 import { waitForJobFinal } from "./job-registry";
 import { SUGGEST_CATEGORIES, categorySuggestWeight } from "./anthropic";
-import { getMetricsSummary } from "./post-metrics";
 import { reviewCompletionIssues } from "./topic-state";
 import { startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
@@ -54,16 +53,13 @@ export interface AutopilotPreview {
   reviewDone: number;
   scheduled: number;
   lowQualityReview: number;
-  metricsCoverage: number;
-  measuredPosts: number;
-  publishedWithUrl: number;
   warnings: string[];
   nextSteps: string[];
   plan: AutopilotPlanStep[];
 }
 
 export interface AutopilotPlanStep {
-  type: "suggest" | "draft-images" | "promote-review" | "publish" | "metrics";
+  type: "suggest" | "draft-images" | "promote-review" | "publish";
   label: string;
   count: number;
   enabled: boolean;
@@ -222,10 +218,6 @@ export function getAutopilotPreview(): AutopilotPreview {
     )
     .all() as { qualityReport: string | null }[];
   const lowQualityReview = qualityRows.filter((row) => isLowQualityReport(row.qualityReport)).length;
-  const metrics = getMetricsSummary();
-  const publishedWithUrl = metrics.collectionStatus.publishedWithUrl;
-  const measuredPosts = metrics.measuredPosts;
-  const metricsCoverage = publishedWithUrl > 0 ? Math.round((measuredPosts / publishedWithUrl) * 100) : 0;
   const warnings: string[] = [];
   const plan: AutopilotPlanStep[] = [];
 
@@ -234,16 +226,7 @@ export function getAutopilotPreview(): AutopilotPreview {
   // 이웃 자동화와 예약발행은 같은 네이버 세션 락을 쓴다 — 겹치면 발행이 양보·대기한다.
   if (runningNeighborJob()) warnings.push("이웃 자동화가 실행 중입니다.");
   if (lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다(품질 게이트가 보류시킵니다).`);
-  if (publishedWithUrl > 0 && metricsCoverage < 30) warnings.push(`성과 수집 커버리지가 낮습니다(${metricsCoverage}%).`);
 
-  plan.push({
-    type: "metrics",
-    label: "성과 상태 확인",
-    count: measuredPosts,
-    enabled: false,
-    detail: `성과 커버리지 ${metricsCoverage}% (${measuredPosts}/${publishedWithUrl})`,
-    warnings: metricsCoverage < 80 ? ["성과 수집 커버리지가 낮으면 주제 추천 정확도가 떨어집니다."] : [],
-  });
   plan.push({
     type: "suggest",
     label: "주제 추천 보충",
@@ -294,9 +277,6 @@ export function getAutopilotPreview(): AutopilotPreview {
     reviewDone: count("review_done"),
     scheduled: count("scheduled"),
     lowQualityReview,
-    metricsCoverage,
-    measuredPosts,
-    publishedWithUrl,
     warnings,
     nextSteps,
     plan,

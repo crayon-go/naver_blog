@@ -36,9 +36,6 @@ interface AutopilotPreview {
   reviewDone: number;
   scheduled: number;
   lowQualityReview: number;
-  metricsCoverage: number;
-  measuredPosts: number;
-  publishedWithUrl: number;
   warnings: string[];
   nextSteps: string[];
   plan: AutopilotPlanStep[];
@@ -286,7 +283,6 @@ function AutopilotPreviewBox({ preview }: { preview: AutopilotPreview }) {
         <PreviewStat label="검토" value={preview.review} />
         <PreviewStat label="예약대기" value={preview.reviewDone} />
         <PreviewStat label="예약됨" value={preview.scheduled} />
-        <PreviewStat label="성과" value={`${preview.metricsCoverage}%`} />
       </div>
       {preview.plan?.length > 0 ? (
         <div className="mt-2 space-y-1.5">

@@ -24,9 +24,6 @@ interface PublishedPost {
   url: string;
   usedCount: number; // 관련글로 노출된 횟수(분배용)
   topicCluster: string | null;
-  sympathyCount: number | null;
-  commentCount: number | null;
-  articleViews: number | null;
 }
 
 interface CurrentPostContext {
@@ -54,25 +51,11 @@ function fetchPublishedInCategory(
               d.title AS title,
               ps.naver_post_url AS url,
               COALESCE(u.used_count, 0) AS usedCount,
-              t.topic_cluster AS topicCluster,
-              lm.sympathy_count AS sympathyCount,
-              lm.comment_count AS commentCount,
-              ars.articleViews AS articleViews
+              t.topic_cluster AS topicCluster
        FROM publish_schedules ps
        JOIN drafts d ON d.id = ps.draft_id
        JOIN topics t ON t.id = d.topic_id
        LEFT JOIN related_link_usage u ON u.draft_id = d.id
-       LEFT JOIN (
-         SELECT pm.* FROM post_metrics pm
-         JOIN (
-           SELECT draft_id, MAX(measured_date) AS measured_date FROM post_metrics GROUP BY draft_id
-         ) latest ON latest.draft_id = pm.draft_id AND latest.measured_date = pm.measured_date
-       ) lm ON lm.draft_id = d.id
-       LEFT JOIN (
-         SELECT draft_id, SUM(COALESCE(views, 0)) AS articleViews
-         FROM creator_advisor_article_metrics
-         GROUP BY draft_id
-       ) ars ON ars.draft_id = d.id
         WHERE ps.status IN ('submitted', 'submitted_unverified')
           AND ps.naver_post_url IS NOT NULL
          AND ps.naver_post_url <> ''
@@ -95,17 +78,11 @@ function normalizePostUrl(raw: string): string {
   return raw; // logNo를 못 찾으면 원본 그대로(드묾).
 }
 
-export function scoreRelatedPost(input: {
-  sameCluster: boolean;
-  usedCount: number;
-  sympathyCount: number | null;
-  commentCount: number | null;
-  articleViews: number | null;
-}): number {
+// 점수 = 같은 클러스터 가점 − 노출 횟수 감점. 공감·댓글·조회수 가점은 2026-09-06 제거 —
+// 성과 수집을 걷어냈고, 그 가점은 오래된 글(누적치 큼)에만 유리해 분배 취지와도 어긋났다.
+export function scoreRelatedPost(input: { sameCluster: boolean; usedCount: number }): number {
   let score = 50;
   if (input.sameCluster) score += 28;
-  score += Math.min(18, (input.sympathyCount ?? 0) * 1.2 + (input.commentCount ?? 0) * 4);
-  score += Math.min(12, (input.articleViews ?? 0) * 2);
   score -= Math.min(24, input.usedCount * 6);
   return Math.round(score);
 }
@@ -117,9 +94,6 @@ function pickBalanced(posts: PublishedPost[], n: number, current: CurrentPostCon
       score: scoreRelatedPost({
         sameCluster: Boolean(current.topicCluster && post.topicCluster && current.topicCluster === post.topicCluster),
         usedCount: post.usedCount,
-        sympathyCount: post.sympathyCount,
-        commentCount: post.commentCount,
-        articleViews: post.articleViews,
       }),
     }))
     .sort((a, b) => b.score - a.score || a.post.usedCount - b.post.usedCount || a.post.draftId - b.post.draftId)

@@ -31,12 +31,8 @@ import {
   parseIntervalSeconds,
   waitInterval,
 } from "../src/lib/automation-interval";
-import { getLatestCreatorAdvisorSnapshot, parseCreatorAdvisorText, saveCreatorAdvisorArticleMetrics, saveCreatorAdvisorDetailSnapshot, saveCreatorAdvisorSnapshot } from "../src/lib/creator-advisor";
 import { getAutopilotPreview, listAutopilotRuns } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
-import { publishedTargetOrderSql } from "../src/lib/post-metrics";
-import { classifyCluster } from "../src/lib/topic-clusters";
-import { scoreInflowKeyword } from "../src/lib/inflow-keyword-opportunities";
 import { listRewriteCandidates, suggestReplacementTitles, summarizeRewriteBacklog } from "../src/lib/rewrite-backlog";
 import { scoreRelatedPost } from "../src/lib/related-posts";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
@@ -237,18 +233,10 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
   { name: "neighbor-activity-summary: aggregates recent activity", fn: testNeighborActivitySummary },
   { name: "naver-neighbor: separates group-full errors from per-blog skips", fn: testBuddyAddClassification },
-  { name: "creator-advisor: parses snapshot text", fn: testCreatorAdvisorParser },
-  { name: "creator-advisor: stores latest snapshot", fn: testCreatorAdvisorStorage },
-  { name: "creator-advisor: stores detail snapshot", fn: testCreatorAdvisorDetailStorage },
-  { name: "creator-advisor: stores article metrics", fn: testCreatorAdvisorArticleMetricsStorage },
   { name: "autopilot: builds preview", fn: testAutopilotPreview },
-  { name: "post-metrics: prioritizes unmeasured targets", fn: testPostMetricsTargetOrder },
-  { name: "autopilot: preview exposes metrics coverage", fn: testAutopilotPreviewMetrics },
   { name: "autopilot: always promotes review without a skip toggle", fn: testAutopilotAlwaysPromotes },
   { name: "ticker-boot: flags modules changed after boot", fn: testStaleTickerModules },
-  { name: "topic-clusters: classifies cluster recommendation", fn: testTopicClusterClassification },
-  { name: "inflow-keywords: scores keyword opportunity", fn: testInflowKeywordScoring },
-  { name: "rewrite-backlog: classifies fallback, low-CTR, and unexposed posts", fn: testRewriteBacklog },
+  { name: "rewrite-backlog: classifies fallback and unexposed posts", fn: testRewriteBacklog },
   { name: "related-posts: scores internal link candidates", fn: testRelatedPostScoring },
   { name: "topic-dedupe: blocks near duplicates, allows adjacent topics", fn: testTopicDedupe },
   { name: "image-quality: scores image slots", fn: testImageQuality },
@@ -1820,7 +1808,6 @@ function testTopicStrategyScoring() {
     rationale: "자동완성에서 보관 의도가 확인됨",
     trends: [{ text: "바나나", source: "datalab-food", meta: "식품 인기 3위" }],
     longtails: ["바나나 효능", "바나나 보관방법", "바나나 칼로리"],
-    topKeywords: [{ keyword: "바나나 효능", posts: 1, avgSympathy: 5, avgComment: 1 }],
     existing: [
       { title: "바나나 효능 부작용 정리", keyword: "바나나 효능", category: "생활건강::몸 건강정보" },
     ],
@@ -1841,7 +1828,6 @@ function testTopicStrategyScoring() {
     category: "생활건강::몸 건강정보",
     trends: [] as { text: string }[],
     longtails: [] as string[],
-    topKeywords: [] as { keyword: string; posts: number; avgSympathy: number; avgComment: number }[],
     existing: [] as { title: string; keyword: string | null; category: string }[],
   };
   const sweetSpot = scoreTopicSuggestion({ ...base, volume: { monthlyTotal: 5_400, compIdx: "낮음" } });
@@ -2373,97 +2359,9 @@ function testBuddyAddClassification() {
   assert.equal(classifyBuddyAddText("서로이웃 신청 완료\n닫기\n서로이웃을 신청하였습니다."), null);
 }
 
-function testCreatorAdvisorParser() {
-  const parsed = parseCreatorAdvisorText([
-    "오늘의 주요 현황 실시간 2026. 06. 28. 조회수 2 검색 유입수 2",
-    "실시간 조회수 순위 1위 다른 실시간 글 1",
-    "어제의 주요 데이터 2026. 06. 27. 조회수 19 방문횟수 17 순방문자수 16 예상수익 0 0 원",
-    "어제 급상승 콘텐츠",
-    "1위 블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유 2026. 06. 08. 15:20 조회 3",
-  ].join(" "));
-  assert.equal(parsed.todayViews, 2);
-  assert.equal(parsed.todaySearchInflow, 2);
-  assert.equal(parsed.yesterdayViews, 19);
-  assert.equal(parsed.yesterdayVisitors, 16);
-  assert.equal(parsed.yesterdayEstimatedRevenue, 0);
-  assert.equal(parsed.topContents[0].title, "블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유");
-  assert.equal(parsed.topContents[0].views, 3);
 
-  // 2026-07 실측 사고 케이스: 실시간 순위(날짜 없는 "N위 제목 숫자")가 급상승 섹션보다
-  // 앞에 있고 라벨이 "지난 달 급상승 콘텐츠"였다. 실시간 1위부터 급상승 1위의 날짜까지가
-  // 통째로 제목으로 파싱되어 UI가 깨졌다 — 섹션 분리와 제목 경계 제한을 검증한다.
-  const monthly = parseCreatorAdvisorText([
-    "실시간 조회수 순위 1위 샤워기 헤드 청소법과 물때 없애는 관리 팁 1 2위 손톱 갈라짐 원인 5가지 1",
-    "어제의 주요 데이터 2026. 07. 02. 조회수 40 방문횟수 40 순방문자수 40 예상수익 - - 원",
-    "지난 달 급상승 콘텐츠",
-    "1위 블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유 2026. 06. 08. 15:20 조회 34 new",
-    "2위 닭가슴살 삶는 법과 하루 적정 섭취량 알아봐요 2026. 06. 10. 11:20 조회 17 new",
-  ].join(" "));
-  assert.equal(monthly.topContents[0].title, "블루베리 효능과 하루 적정량, 눈 건강에 좋은 이유");
-  assert.equal(monthly.topContents[0].views, 34);
-  assert.equal(monthly.topContents[1].title, "닭가슴살 삶는 법과 하루 적정 섭취량 알아봐요");
-  assert.equal(monthly.yesterdayViews, 40);
-}
 
-function testCreatorAdvisorStorage() {
-  const conn = db();
-  const id = saveCreatorAdvisorSnapshot({
-    ok: true,
-    fetchedAt: new Date().toISOString(),
-    finalUrl: "https://creator-advisor.naver.com/naver_blog/test-blog",
-    todayViews: 11,
-    todaySearchInflow: 7,
-    yesterdayViews: 20,
-    yesterdayVisitors: 18,
-    yesterdayEstimatedRevenue: 3,
-    topContents: [{ rank: 1, title: "테스트 콘텐츠", views: 5 }],
-  });
-  assert.ok(id);
-  const latest = getLatestCreatorAdvisorSnapshot();
-  assert.equal(latest?.id, id);
-  assert.equal(latest?.todayViews, 11);
-  assert.equal(latest?.topContents[0]?.title, "테스트 콘텐츠");
-  conn.prepare("DELETE FROM creator_advisor_snapshots WHERE id = ?").run(id);
-}
 
-function testCreatorAdvisorDetailStorage() {
-  const conn = db();
-  const day = "2099-01-01";
-  conn.prepare("DELETE FROM creator_advisor_daily_metrics WHERE measured_date = ?").run(day);
-  conn.prepare("DELETE FROM creator_advisor_referrer_domains WHERE measured_date = ?").run(day);
-  conn.prepare("DELETE FROM creator_advisor_trend_keywords WHERE measured_date = ?").run(day);
-  saveCreatorAdvisorDetailSnapshot({
-    ok: true,
-    fetchedAt: new Date().toISOString(),
-    startDate: day,
-    endDate: day,
-    dailyMetrics: [{ date: day, views: 19, visits: 17, visitors: 16, avgDuration: 100 }],
-    referrers: [{ measuredDate: day, referrerDomain: "Daum_모바일", isSearchEngine: false, ratio: 0.5 }],
-    trendKeywords: [{ measuredDate: day, category: "건강·의학", query: "마그네슘", rank: 1, rankChange: null, ratio: 0.1 }],
-  });
-  const daily = conn.prepare("SELECT views FROM creator_advisor_daily_metrics WHERE measured_date = ?").get(day) as { views: number };
-  const ref = conn.prepare("SELECT ratio FROM creator_advisor_referrer_domains WHERE measured_date = ? AND referrer_domain = ?").get(day, "Daum_모바일") as { ratio: number };
-  const trend = conn.prepare("SELECT rank FROM creator_advisor_trend_keywords WHERE measured_date = ? AND category = ? AND query = ?").get(day, "건강·의학", "마그네슘") as { rank: number };
-  assert.equal(daily.views, 19);
-  assert.equal(ref.ratio, 0.5);
-  assert.equal(trend.rank, 1);
-  conn.prepare("DELETE FROM creator_advisor_daily_metrics WHERE measured_date = ?").run(day);
-  conn.prepare("DELETE FROM creator_advisor_referrer_domains WHERE measured_date = ?").run(day);
-  conn.prepare("DELETE FROM creator_advisor_trend_keywords WHERE measured_date = ?").run(day);
-}
-
-function testCreatorAdvisorArticleMetricsStorage() {
-  const conn = db();
-  const url = "http://blog.naver.com/test-blog/9999999999";
-  conn.prepare("DELETE FROM creator_advisor_article_metrics WHERE post_url = ?").run(url);
-  saveCreatorAdvisorArticleMetrics([
-    { draftId: 999999, postUrl: url, measuredDate: "2099-01-02", views: 3, averageDuration: 42, likeCount: 1 },
-  ], new Date().toISOString());
-  const row = conn.prepare("SELECT views, average_duration AS averageDuration FROM creator_advisor_article_metrics WHERE post_url = ? AND measured_date = ?").get(url, "2099-01-02") as { views: number; averageDuration: number };
-  assert.equal(row.views, 3);
-  assert.equal(row.averageDuration, 42);
-  conn.prepare("DELETE FROM creator_advisor_article_metrics WHERE post_url = ?").run(url);
-}
 
 function testAutopilotPreview() {
   const preview = getAutopilotPreview();
@@ -2478,11 +2376,6 @@ function testAutopilotPreview() {
   assert.ok(preview.nextSteps.length > 0);
 }
 
-function testPostMetricsTargetOrder() {
-  const sql = publishedTargetOrderSql();
-  assert.match(sql, /lastMeasuredAt IS NULL/);
-  assert.match(sql, /julianday\(COALESCE\(lastMeasuredAt/);
-}
 
 // 자동 발행은 사람 검수를 거치지 않는 것이 기본 — '검토 없이 예약 등록' 옵션은 없앴다(2026-08-30).
 // 승격은 항상 돌고, 품질 게이트 미달 글만 review에 남는다.
@@ -2497,24 +2390,8 @@ async function testAutopilotAlwaysPromotes() {
   assert.equal(step.enabled, step.count > 0);
 }
 
-function testAutopilotPreviewMetrics() {
-  const preview = getAutopilotPreview();
-  assert.equal(typeof preview.metricsCoverage, "number");
-  assert.equal(typeof preview.measuredPosts, "number");
-  assert.equal(typeof preview.publishedWithUrl, "number");
-}
 
-function testTopicClusterClassification() {
-  assert.equal(classifyCluster({ published: 1, scheduled: 0, queued: 0, avgSympathy: 6, avgComment: 0 }), "expand");
-  assert.equal(classifyCluster({ published: 0, scheduled: 2, queued: 1, avgSympathy: 0, avgComment: 0 }), "watch");
-  assert.equal(classifyCluster({ published: 2, scheduled: 0, queued: 0, avgSympathy: 1, avgComment: 0 }), "maintain");
-}
 
-function testInflowKeywordScoring() {
-  const high = scoreInflowKeyword({ rank: 2, rankChange: 10, ratio: 0.001, existingTopics: 0, publishedTopics: 0 });
-  const low = scoreInflowKeyword({ rank: 18, rankChange: -5, ratio: 0.0001, existingTopics: 4, publishedTopics: 3 });
-  assert.ok(high > low);
-}
 
 function testTopicDedupe() {
   const existing = [
@@ -2539,8 +2416,8 @@ function testTopicDedupe() {
 }
 
 function testRelatedPostScoring() {
-  const strong = scoreRelatedPost({ sameCluster: true, usedCount: 0, sympathyCount: 10, commentCount: 2, articleViews: 4 });
-  const weak = scoreRelatedPost({ sameCluster: false, usedCount: 5, sympathyCount: 0, commentCount: 0, articleViews: 0 });
+  const strong = scoreRelatedPost({ sameCluster: true, usedCount: 0 });
+  const weak = scoreRelatedPost({ sameCluster: false, usedCount: 5 });
   assert.ok(strong > weak);
 }
 
@@ -3477,7 +3354,7 @@ function testTopicDiversityScoring() {
 
 function testTopicDiversityPortfolio() {
   const candidates: DiversityCandidate<string>[] = [];
-  const strategies = ["trend", "evergreen", "longtail", "performance", "experiment"] as const;
+  const strategies = ["trend", "evergreen", "longtail", "experiment"] as const;
   let index = 0;
   for (const category of ["health", "living"]) {
     for (const strategy of strategies) {
@@ -3536,7 +3413,7 @@ function testTopicDiversityDeterminism() {
 }
 
 function testTopicDiversitySyntheticPool() {
-  const strategies = ["trend", "evergreen", "longtail", "performance", "experiment"] as const;
+  const strategies = ["trend", "evergreen", "longtail", "experiment"] as const;
   const candidates = Array.from({ length: 70 }, (_, index) => {
     const category = `category-${index % 5}`;
     return diversityCandidate(index, 100 - (index % 11), index, {
@@ -4733,7 +4610,6 @@ function testRewriteBacklog() {
       CREATE TABLE publish_schedules (
         id INTEGER PRIMARY KEY, draft_id INTEGER, scheduled_at TEXT, status TEXT, naver_post_url TEXT
       );
-      CREATE TABLE post_metrics (draft_id INTEGER, view_count INTEGER, measured_date TEXT);
       CREATE TABLE keyword_volume_cache (keyword TEXT PRIMARY KEY, monthly_pc INTEGER, monthly_mobile INTEGER, comp_idx TEXT);
       CREATE TABLE search_exposure_checks (draft_id INTEGER, exposed INTEGER, checked_date TEXT);
     `);
@@ -4773,9 +4649,6 @@ function testRewriteBacklog() {
         (7, 7, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/7');
       INSERT INTO publish_schedules VALUES
         (8, 8, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/8');
-      INSERT INTO post_metrics VALUES
-        (1, 12, '2026-08-20'), (2, 3, '2026-08-10'), (2, 5, '2026-08-20'),
-        (3, 8, '2026-08-20'), (6, 120, '2026-08-20'), (7, 4, '2026-08-20');
       INSERT INTO keyword_volume_cache VALUES
         ('사과식초먹는법', 1000, 2000, '높음'), ('수건냄새제거', 3000, 5000, '중간'),
         ('무릎보호대고르는법', 2000, 3000, '낮음'), ('새글키워드', 4000, 4000, '중간'),
@@ -4787,13 +4660,12 @@ function testRewriteBacklog() {
     `);
 
     const candidates = listRewriteCandidates({}, conn);
-    // fallback 2건(검색량 있는 쪽 우선) → CTR 개선 → 미노출 순.
+    // fallback 2건(검색량 있는 쪽 우선) → 미노출 순.
     assert.deepEqual(
       candidates.map((item) => [item.draftId, item.reason]),
       [
         [1, "fallback-title"],
         [8, "fallback-title"],
-        [2, "exposed-low-views"],
         [3, "never-exposed"],
       ]
     );
@@ -4805,14 +4677,12 @@ function testRewriteBacklog() {
       "사과식초 한 달 마셔보니 부작용이 먼저 왔어요",
       "사과식초 먹는법, 위가 약해도 되는 기준",
     ]);
-    assert.equal(candidates[2].views, 5); // 최신 측정값 기준
-    assert.match(candidates[2].action, /CTR/);
-    // 제외 확인: 너무 어린 글(4), 저수요(5), 건강한 글(6), 검색량 미상 저조회(7).
+    // 제외 확인: 노출된 글(2), 너무 어린 글(4), 저수요(5), 건강한 글(6), 검색량 미상(7).
     const ids = new Set(candidates.map((item) => item.draftId));
-    for (const excluded of [4, 5, 6, 7]) assert.ok(!ids.has(excluded), `draft ${excluded}는 제외돼야 한다`);
+    for (const excluded of [2, 4, 5, 6, 7]) assert.ok(!ids.has(excluded), `draft ${excluded}는 제외돼야 한다`);
 
     assert.deepEqual(summarizeRewriteBacklog(candidates), {
-      "fallback-title": 2, "exposed-low-views": 1, "never-exposed": 1,
+      "fallback-title": 2, "never-exposed": 1,
     });
     assert.equal(listRewriteCandidates({ limit: 2 }, conn).length, 2);
     // minAgeDays를 낮추면 어린 fallback 글도 잡힌다 — 나이 게이트가 실제로 동작한다는 확인.

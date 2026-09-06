@@ -14,7 +14,7 @@ import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
 const FETCH_TIMEOUT = 10_000;
 
 export interface TrendItem {
-  source: "datalab-food" | "datalab-living" | "datalab-trend" | "google" | "creator-health";
+  source: "datalab-food" | "datalab-living" | "datalab-trend" | "google";
   text: string; // 검색어/키워드
   meta?: string; // 부가 정보 (순위·추세 등)
 }

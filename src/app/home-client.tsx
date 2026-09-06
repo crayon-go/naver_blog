@@ -4,14 +4,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { AutopilotControl } from "./autopilot-control";
-import { MetricsPanel } from "./metrics-panel";
 import { AutomationStatusPanel } from "./automation-status-panel";
 import { NaverSessionControl } from "./naver-session-control";
 import {
   buildDashboardStats,
   DashboardSummary,
-  InflowOpportunityPanel,
-  TopicClusterMap,
 } from "./home/dashboard-panels";
 import { BatchDraftButton } from "./home/batch-draft-button";
 import { TopicFilterBar } from "./home/topic-filter-bar";
@@ -28,10 +25,8 @@ import {
 import { TopicSections } from "./home/topic-sections";
 import type {
   CreatingState,
-  InflowKeywordOpportunity,
   PublishCardProgress,
   Status,
-  TopicClusterSummary,
   TopicRow,
   TopicStatus,
 } from "./home/types";
@@ -86,8 +81,6 @@ export default function HomeClient({
   const [topicQuery, setTopicQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<Status | "all">("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [clusters, setClusters] = useState<TopicClusterSummary[]>([]);
-  const [inflowOpportunities, setInflowOpportunities] = useState<InflowKeywordOpportunity[]>([]);
   const [publishProgressMap, setPublishProgressMap] = useState<Map<number, PublishCardProgress>>(
     () => new Map()
   );
@@ -100,28 +93,6 @@ export default function HomeClient({
       if (Array.isArray(data)) setTopics(data);
     } catch {
       // 네트워크 오류 — 기존 목록 유지
-    }
-  }
-
-  async function fetchClusters() {
-    try {
-      const res = await fetch("/api/topics/clusters", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as { clusters?: TopicClusterSummary[] };
-      setClusters(Array.isArray(data.clusters) ? data.clusters : []);
-    } catch {
-      // ignore
-    }
-  }
-
-  async function fetchInflowOpportunities() {
-    try {
-      const res = await fetch("/api/topics/inflow-opportunities", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as { opportunities?: InflowKeywordOpportunity[] };
-      setInflowOpportunities(Array.isArray(data.opportunities) ? data.opportunities : []);
-    } catch {
-      // ignore
     }
   }
 
@@ -378,8 +349,6 @@ export default function HomeClient({
       const { ids } = (await res.json()) as { ids?: number[] };
       if (ids?.length) markIdsAsNew(ids);
       await fetchTopics();
-      await fetchClusters();
-      await fetchInflowOpportunities();
     } catch (err) {
       setSuggestError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -401,8 +370,6 @@ export default function HomeClient({
     setTopics((prev) => prev.filter((t) => t.id !== topicId));
     clearNewMark(topicId);
     await fetch(`/api/topics/${topicId}`, { method: "DELETE" });
-    await fetchClusters();
-    await fetchInflowOpportunities();
   }
 
   async function revertScheduled(topicId: number) {
@@ -417,17 +384,7 @@ export default function HomeClient({
       return;
     }
     await fetchTopics();
-    await fetchClusters();
-    await fetchInflowOpportunities();
   }
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void fetchClusters();
-      void fetchInflowOpportunities();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   // 진행 중인 토픽이 1개 이상 있으면 1초 ticker를 돌려 elapsed UI 갱신.
   useEffect(() => {
@@ -716,8 +673,6 @@ export default function HomeClient({
       <main className="mx-auto max-w-7xl space-y-8 px-6 py-7">
         <DashboardSummary stats={dashboardStats} />
         <AutomationStatusPanel />
-        <TopicClusterMap clusters={clusters} />
-        <InflowOpportunityPanel opportunities={inflowOpportunities} />
         <TopicFilterBar
           query={topicQuery}
           status={statusFilter}
@@ -760,7 +715,6 @@ export default function HomeClient({
           onRevertScheduled={revertScheduled}
           onDelete={deleteTopic}
         />
-        <MetricsPanel />
       </main>
     </div>
   );

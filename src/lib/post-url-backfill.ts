@@ -1,8 +1,8 @@
 // 예약 발행 글의 naver_post_url 백필.
 //
 // 문제: 예약 발행(mode:"reserve")은 발행 시점에 글 URL로 이동하지 않아
-//       publish_schedules.naver_post_url이 비어 있다. 그래서 관련글 링크(related-posts)와
-//       성과 수집(post-metrics)이 후보를 못 찾는다.
+//       publish_schedules.naver_post_url이 비어 있다. 그래서 관련글 링크(related-posts)가
+//       후보를 못 찾는다.
 //
 // 해결: 모바일 목록 API로 "제목 → logNo" 맵을 만들고(blog-post-list.ts),
 //       url이 비어 있는 발행글의 제목과 매칭해 naver_post_url을 채운다.
@@ -10,7 +10,7 @@
 // 호출 시점(주기적 ticker ❌ — 필요할 때만 on-demand):
 //   1) 주제 추천(/api/topics/suggest, "전체 새로고침" 포함) 시작 시
 //   2) 발행 워커가 관련글을 붙이기 직전
-//   3) 성과 수집(/api/metrics/collect POST) 가장 먼저
+//   (성과 수집 직전 호출은 2026-09-06 성과 수집 제거와 함께 사라졌다.)
 //
 // url이 빈 발행글이 0개면 브라우저를 띄우지 않고 즉시 반환한다(불필요한 반복 방지).
 //
