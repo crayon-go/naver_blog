@@ -18,9 +18,8 @@ export async function register() {
     // 자동 운전 (autopilot) — 매일 설정 시각에 추천→생성→예약발행 (글 업로드 전용, 1분 간격 체크)
     const { startAutopilotTicker } = await import("./lib/autopilot");
     startAutopilotTicker();
-    // 성과 자동 수집 — 매일 05:30 이후 Creator Advisor + 공감/댓글 + 조회수 백필
-    const { startMetricsCollectTicker } = await import("./lib/metrics-collect-ticker");
-    startMetricsCollectTicker();
+    // 성과 자동 수집 ticker는 2026-09-06 제거 — 매일 05:30 어드바이저 글별 API 120건 + 목록 스윕이
+    // 3일 연속 보호조치 직전의 마지막 접촉이었고, 수집된 성과는 대시보드에서 보지 않는다(사용자 결정).
     // 접촉 로그 정리 — 하루 수천 행이라 무한 보관할 이유가 없다. 기동 시 1회 30일 이전만 삭제.
     const { pruneNaverActivity } = await import("./lib/naver-activity-log");
     const pruned = pruneNaverActivity(30);
@@ -28,7 +27,7 @@ export async function register() {
     // 기동 시각 기록 — ticker는 hot reload로 갱신되지 않으므로, 이 시각 이후 lib를 고쳤다면
     // 자동 실행은 여전히 낡은 코드로 돈다. 자동 실행 패널이 이 값으로 재시작 필요를 알린다.
     const { recordTickerBoot } = await import("./lib/ticker-boot");
-    const tickers = ["automation-schedule", "status-sync", "autopilot", "metrics-collect"];
+    const tickers = ["automation-schedule", "status-sync", "autopilot"];
     recordTickerBoot(tickers);
     console.log(`[instrumentation] ticker 기동: ${tickers.join(", ")}`);
   }
