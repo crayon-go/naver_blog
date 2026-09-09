@@ -1,4 +1,5 @@
 import { chromium, type Page } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -23,7 +24,7 @@ async function main() {
   if (!url) throw new Error("--url 필수");
   if (!fs.existsSync(SESSION_PATH)) throw new Error(`세션 없음: ${SESSION_PATH}`);
 
-  const browser = await chromium.launch({ headless: !headed, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(!headed));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

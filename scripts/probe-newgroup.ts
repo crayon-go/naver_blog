@@ -2,13 +2,14 @@
 // 확인/신청 버튼은 절대 누르지 않는다. (그룹 포화 자동 이월의 새그룹 생성 셀렉터 검증용)
 // 실행: npx tsx scripts/probe-newgroup.ts [keyword]
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 const keyword = process.argv[2] ?? "중년 건강";
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

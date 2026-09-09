@@ -4,13 +4,14 @@
 // 포화 기준을 추측하지 말고 이 값을 신뢰한다.
 // 실행: npx tsx scripts/probe-group-capacity.ts <타인_blogId>
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

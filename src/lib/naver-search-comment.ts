@@ -1,6 +1,6 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import {
   CommentBlockedError,
@@ -74,7 +74,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
 
   const summary: SearchCommentSummary = { visited: 0, commented: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
-  const browser: Browser = await chromium.launch({ headless: !input.headed, args: CHROMIUM_LAUNCH_ARGS });
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   // 데스크톱 단일 지문(2026-09-03) — browser-ua.ts 참고.
   const context: BrowserContext = await browser.newContext({
     storageState: NAVER_SESSION_PATH,

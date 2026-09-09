@@ -9,7 +9,7 @@
 
 import { db } from "./db";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 
 const FETCH_TIMEOUT = 10_000;
 
@@ -92,7 +92,7 @@ const DATALAB_CATEGORIES: { source: TrendItem["source"]; name: string; cid: stri
 
 async function fetchDatalabCategoryRanks(): Promise<TrendItem[]> {
   const { chromium } = await import("playwright");
-  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   try {
     const ctx = await browser.newContext(desktopContextOptions(browser));
     attachNaverActivityLog(ctx, { module: "trends" });

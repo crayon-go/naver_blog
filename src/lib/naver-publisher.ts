@@ -22,7 +22,7 @@
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { desktopUserAgent } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { normalizeNaverTags } from "./tags";
@@ -90,17 +90,11 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     };
   }
 
-  const browser: Browser = await chromium.launch({
-    headless: !input.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
     storageState: SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    // 날짜 캘린더 팝오버가 화면 하단으로 잘리지 않도록 충분한 높이 확보.
-    viewport: { width: 1440, height: 1100 },
-    userAgent: desktopUserAgent(browser),
+    // 공통 데스크톱 지문(1440×1100 — 날짜 캘린더 팝오버가 하단으로 잘리지 않을 높이).
+    ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "publisher" });
 
@@ -1161,16 +1155,10 @@ export async function appendToExistingPost(
     return { ok: false, lastStep: "preflight", error: `세션 없음: ${SESSION_PATH}. npm run naver:login 실행 필요.` };
   }
 
-  const browser: Browser = await chromium.launch({
-    headless: !input.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
     storageState: SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    viewport: { width: 1440, height: 1100 },
-    userAgent: desktopUserAgent(browser),
+    ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "publisher" });
 

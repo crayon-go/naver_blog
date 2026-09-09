@@ -1,12 +1,13 @@
 // 이웃새글 피드(BlogHome) 공감 위젯 구조 확인 (읽기 전용 — 클릭 안 함).
 // 실행: npx tsx scripts/probe-feed-like.ts
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

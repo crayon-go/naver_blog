@@ -1,6 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -94,7 +94,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     });
   }
 
-  const browser: Browser = await chromium.launch({ headless: !input.headed, args: CHROMIUM_LAUNCH_ARGS });
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   // 데스크톱 단일 지문(2026-09-03). m.blog 페이지는 데스크톱 UA로도 그대로 렌더된다 — 검색 하트가 이미
   // 이 조합(1440 데스크톱 + m.blog 검색)으로 동작해 왔다. iPhone UA·isMobile 조합은 sec-ch-ua와
   // 어긋나는 가짜 지문이었다.

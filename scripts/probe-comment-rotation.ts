@@ -7,6 +7,7 @@
 //      (= 새 글이 없으면 같은 글에 또 달지 않고 넘어가는지)
 // 실행: npx tsx --env-file=.env.local scripts/probe-comment-rotation.ts
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 import { db } from "../src/lib/db";
 import { collectMyBuddyIds, findLatestPost } from "../src/lib/naver-neighbor-comment";
@@ -64,7 +65,7 @@ async function main() {
     )
     .all() as { blog_id: string; log_no: string; at: string }[];
 
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

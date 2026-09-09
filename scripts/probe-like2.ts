@@ -1,13 +1,14 @@
 // 공감 위젯 심층 probe: 프레임별 위젯 분포, 클릭 차단 요소, hover→레이어 동작 확인.
 // 실행: npx tsx scripts/probe-like2.ts [keyword]
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 const keyword = process.argv[2] ?? "갱년기 건강";
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

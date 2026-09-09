@@ -12,9 +12,20 @@
 //        3번 비밀번호를 더 넣었다 — 이미 걸린 계정에 자동 로그인을 반복하는 것 자체가 제재를 굳힌다.
 //        백오프 재시도는 네트워크·타임아웃 같은 일시 오류(code=error)에만 쓴다.
 //   selector는 probe(2026-06-13)로 확정: #id, #pw, .btn_login(id=log.login).
+//
+// (2026-09-09) 보호조치 7건이 전부 이 모듈의 로그인 직후였다. 원인 세 가지와 대응:
+//   a) 번들 Chromium headless는 sec-ch-ua 헤더에 "HeadlessChrome"을 실어 보냈다(browser-ua.ts 참고)
+//      → 설치된 실제 Chrome(channel:"chrome")으로 실행.
+//   b) 컨텍스트를 백지로 만들어 매 로그인이 '처음 보는 기기'였다. 저장된 세션에는 기기 식별 쿠키
+//      (NNB·BA_DEVICE, 만기 2027)가 있는데 그걸 버렸다 → 기존 storageState를 얹은 채 로그인.
+//   c) '로그인 상태 유지'를 안 켜서 NID_AUT/NID_SES가 세션 쿠키(만기 -1)로 저장됐고, 밤새 죽어
+//      매일 아침 자격증명 로그인이 강제됐다 → #loginStay(name=nvlong)를 체크.
+//   그리고 네이버는 로그인을 일단 받아준 뒤 몇 초 후 세션을 회수하는 방식이었다(09-08: MyBlog 200
+//   → 8초 뒤 PostWriteForm이 nidlogin으로 4회 튕김). 첫 검증만 보고 성공 처리하면 백오프가
+//   풀리고 죽은 세션이 저장된다 → 15초 뒤 2차 검증까지 통과해야 성공.
 
 import { chromium } from "playwright";
-import { DESKTOP_VIEWPORT, desktopUserAgent } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import fs from "node:fs";
 import path from "node:path";
 import { recordNaverIncident } from "./naver-incident";
@@ -29,6 +40,9 @@ const LOGIN_URL = "https://nid.naver.com/nidlogin.login";
 // PostWriteForm.naver는 세션이 죽어도 리다이렉트 없이 에러 페이지를 보여줘 검증이 새기 때문에
 // 미인증 시 nidlogin으로 확실히 튕기는 MyBlog.naver로 검증한다(verifyNaverLogin과 동일 기준).
 const VERIFY_URL = "https://blog.naver.com/MyBlog.naver";
+
+// 로그인 직후 세션 회수 감지 — 1차 검증 뒤 이만큼 기다려 2차 검증한다. 09-08 실측은 회수까지 8초.
+const REVOKE_WATCH_MS = 15_000;
 
 // 연속 실패가 이 횟수에 도달하면 자동 로그인을 잠근다(계정 잠금 방지). 수동 로그인 성공 시 해제.
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -138,6 +152,28 @@ async function clickLoginButton(page: import("playwright").Page): Promise<void> 
   await page.locator("#pw").press("Enter").catch(() => {});
 }
 
+// '로그인 상태 유지' 체크. 마크업은 09-08 증거 캡처(data/incidents/…/page.html)에서 확인:
+//   <input id="loginStay" type="checkbox" name="nvlong" aria-checked="false" value="off">
+//   <label for="loginStay">로그인 상태 유지</label>
+// 켜면 NID_AUT/NID_SES가 만기 있는 쿠키로 발급돼 세션이 며칠 유지된다(꺼진 채로는 만기 -1 세션 쿠키).
+// 못 찾거나 실패해도 로그인은 계속한다 — 이 체크는 보너스지 전제가 아니다.
+export type KeepLoginState = "checked" | "missing" | "failed";
+export async function ensureKeepLoginChecked(page: import("playwright").Page): Promise<KeepLoginState> {
+  const box = page.locator('#loginStay, input[name="nvlong"]').first();
+  if (!(await box.count())) return "missing";
+  const isOn = async () =>
+    (await box.isChecked().catch(() => false)) ||
+    (await box.getAttribute("aria-checked").catch(() => null)) === "true";
+  if (await isOn()) return "checked";
+  // 네이버는 input을 숨기고 label을 클릭 대상으로 쓴다. label → input 순서로 시도.
+  for (const target of [page.locator('label[for="loginStay"]').first(), box]) {
+    await target.click({ timeout: 3_000, force: true }).catch(() => {});
+    await page.waitForTimeout(250);
+    if (await isOn()) return "checked";
+  }
+  return "failed";
+}
+
 // 자동 로그인 수행. nowMs는 호출부에서 Date.now()를 받아 넘긴다(백오프 계산·타이핑 흔들림용).
 export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): Promise<AutoLoginResult> {
   const creds = getCredentials();
@@ -154,22 +190,22 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
     return { ok: false, code: "backoff", message: `최근 로그인 실패로 대기 중입니다. ${Math.ceil(cooldown / 60_000)}분 후 다시 시도하세요.` };
   }
 
-  const browser = await chromium.launch({
-    headless: !opts.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser = await chromium.launch(chromiumLaunchOptions(!opts.headed));
   try {
     const context = await browser.newContext({
+      // 기존 세션을 얹은 채 로그인한다 — NID_*는 죽었어도 NNB·BA_DEVICE(기기 식별)는 살아 있어,
+      // 네이버가 '등록된 기기의 재로그인'으로 본다. 백지 컨텍스트는 매번 신규 기기였다.
+      ...(fs.existsSync(NAVER_SESSION_PATH) ? { storageState: NAVER_SESSION_PATH } : {}),
       // 다른 자동화(발행·하트·댓글)와 같은 지문 — 한 세션이 여러 기기로 보이지 않게(2026-09-03).
-      viewport: DESKTOP_VIEWPORT,
-      locale: "ko-KR",
-      timezoneId: "Asia/Seoul",
-      userAgent: desktopUserAgent(browser),
+      ...desktopContextOptions(browser),
     });
     attachNaverActivityLog(context, { module: "auto-login" });
     const page = await context.newPage();
     await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await page.waitForTimeout(800);
+
+    // '로그인 상태 유지' — 세션 쿠키가 며칠 살아야 아침마다 자격증명 로그인을 반복하지 않는다.
+    const keepLogin = await ensureKeepLoginChecked(page);
 
     // 입력 — 사람처럼 타이핑.
     await humanType(page, "#id", creds.id, opts.nowMs);
@@ -236,10 +272,36 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       return { ok: false, code: protectedAfter ? "protected" : "bad-credentials", message };
     }
 
+    // 2차 검증 — 네이버는 로그인을 받아준 뒤 몇 초 후 세션을 회수했다(09-08·09-09). 그 창을
+    // 지나서도 내 블로그에 들어가야 성공이다. 여기서 튕기면 세션을 저장하지 않고 즉시 잠근다:
+    // 저장하면 죽은 쿠키가 남고, 백오프가 풀리면 잠긴 계정에 로그인을 또 넣게 된다.
+    await page.waitForTimeout(REVOKE_WATCH_MS);
+    await page.goto(VERIFY_URL, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    await page.waitForTimeout(2000);
+    const recheckUrl = page.url();
+    const recheckBody = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
+    if (
+      /nid\.naver\.com\/nidlogin/.test(recheckUrl) ||
+      !/naver\.com/.test(recheckUrl) ||
+      /유효하지 않은 요청|로그인이 필요|페이지를 찾을 수 없/.test(recheckBody)
+    ) {
+      const message = `로그인은 통과했지만 ${Math.round(REVOKE_WATCH_MS / 1000)}초 뒤 세션이 회수됐습니다(보호조치 패턴). ${MANUAL_UNLOCK_HINT}`;
+      lockAutoLogin(message, opts.nowMs);
+      await recordNaverIncident({
+        code: "protected",
+        detector: "auto-login/verifyAfterLogin(delayed)",
+        message,
+        page,
+      });
+      await context.close().catch(() => {});
+      return { ok: false, code: "protected", message };
+    }
+
     await context.storageState({ path: NAVER_SESSION_PATH });
     clearLoginBackoff(); // 성공 — 실패 카운터 리셋.
     await context.close().catch(() => {});
-    return { ok: true, code: "ok", message: "자동 로그인 성공. 세션을 저장했습니다." };
+    const keepNote = keepLogin === "checked" ? "로그인 상태 유지 켬" : keepLogin === "missing" ? "로그인 상태 유지 체크박스 못 찾음" : "로그인 상태 유지 체크 실패";
+    return { ok: true, code: "ok", message: `자동 로그인 성공(${Math.round(REVOKE_WATCH_MS / 1000)}초 뒤 재검증 통과, ${keepNote}). 세션을 저장했습니다.` };
   } catch (err) {
     recordFailure(opts.nowMs);
     return { ok: false, code: "error", message: err instanceof Error ? err.message : String(err) };

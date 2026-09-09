@@ -4,6 +4,7 @@
 // 무한 스크롤 비용과 페이징 파라미터 지원 여부를 먼저 확인해야 한다.
 // 실행: npx tsx scripts/probe-buddy-roster.ts
 import { chromium, type Page } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";
 
@@ -31,7 +32,7 @@ function extractIds(page: Page, myBlogId: string) {
 
 async function main() {
   const blogId = requireBlogId();
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

@@ -1,6 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Frame } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { desktopUserAgent } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
@@ -52,16 +52,10 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
 
   const summary: SearchLikeSummary = { visited: 0, liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
-  const browser: Browser = await chromium.launch({
-    headless: !input.headed,
-    args: ["--disable-blink-features=AutomationControlled"],
-  });
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
     storageState: NAVER_SESSION_PATH,
-    locale: "ko-KR",
-    timezoneId: "Asia/Seoul",
-    viewport: { width: 1440, height: 1100 },
-    userAgent: desktopUserAgent(browser),
+    ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "neighbor-search-like" });
 

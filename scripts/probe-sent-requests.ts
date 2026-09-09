@@ -2,6 +2,7 @@
 // 목적: 그룹 maxCount 판정의 근거를 사용자가 직접 확인할 수 있는 URL을 특정한다.
 // 실행: npx tsx scripts/probe-sent-requests.ts
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";
 
@@ -18,7 +19,7 @@ async function main() {
     `https://m.blog.naver.com/BuddyInviteList.naver?blogId=${requireBlogId()}`,
   ];
 
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

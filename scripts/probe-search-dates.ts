@@ -2,13 +2,14 @@
 // 활동 필터(유령 블로그 제외) 설계 근거: 카드에서 날짜를 못 뽑으면 PostList 재방문 방식이 필요.
 // 실행: npx tsx scripts/probe-search-dates.ts [keyword]
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 const keyword = process.argv[2] ?? "갱년기 건강";
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

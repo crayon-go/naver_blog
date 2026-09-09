@@ -2,6 +2,7 @@
 // 저장/발행 버튼은 절대 누르지 않는다.
 // 실행: npx tsx --env-file=.env.local scripts/probe-postedit.ts --logno 224303102062 [--headed]
 import { chromium, type Page } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,7 +15,7 @@ async function main() {
   if (!logNo) throw new Error("--logno 필수");
   if (!fs.existsSync(SESSION_PATH)) throw new Error(`세션 없음: ${SESSION_PATH}`);
 
-  const browser = await chromium.launch({ headless: !headed, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(!headed));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

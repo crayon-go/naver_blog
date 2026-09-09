@@ -7,6 +7,7 @@
 //   BENCHMARK_BLOG_ID=<blogId> BENCHMARK_CATEGORIES='건강 리뷰:23,리빙 정보:33' \
 //     npx tsx scripts/_benchmark-blog.ts
 import { chromium, type BrowserContext } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -181,7 +182,7 @@ async function analyzePost(
 }
 
 async function main() {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const ctx = await browser.newContext({ locale: "ko-KR", timezoneId: "Asia/Seoul" });
 
   const all: PostMetrics[] = [];

@@ -5,6 +5,7 @@
 // tsx(esbuild)의 keepNames 변환이 __name 헬퍼를 주입해 브라우저에서 ReferenceError가 난다.
 // evaluate 본문은 전부 인라인 표현식으로 작성한다.
 import { chromium, type Page } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
@@ -30,7 +31,7 @@ async function dumpCommentButtons(page: Page) {
 }
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

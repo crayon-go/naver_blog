@@ -3,6 +3,7 @@
 // 없습니다"가 떠서 전 후보 신청이 실패한다(2026-08-09 실측, 그룹5).
 // 실행: npx tsx scripts/probe-group-list.ts
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";
 
@@ -17,7 +18,7 @@ async function main() {
     `https://blog.naver.com/BuddyGroupManage.naver?blogId=${requireBlogId()}`,
   ];
 
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",

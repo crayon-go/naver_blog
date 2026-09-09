@@ -1,5 +1,5 @@
 import { chromium } from "playwright";
-import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { recordNaverIncident } from "./naver-incident";
 import fs from "node:fs";
@@ -12,7 +12,7 @@ export async function verifyNaverLogin(): Promise<{ ok: boolean; detail: string 
     return { ok: false, detail: "세션 없음. npm run naver:login 실행 필요" };
   }
 
-  const browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   try {
     const context = await browser.newContext({
       storageState: NAVER_SESSION_PATH,

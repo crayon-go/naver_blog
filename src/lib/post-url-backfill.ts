@@ -23,7 +23,7 @@
 
 import { chromium, type Browser, type BrowserContext } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { CHROMIUM_LAUNCH_ARGS, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
 import { db } from "./db";
@@ -113,7 +113,7 @@ async function runBackfill(opts?: {
     if (!wanted.has(key)) wanted.set(key, row);
   }
 
-  const browser: Browser = await chromium.launch({ headless: true, args: CHROMIUM_LAUNCH_ARGS });
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(true));
   // 목록 API는 공개글 데이터라 세션 없이 익명 컨텍스트로 충분하다. 지문은 다른 자동화와 동일(데스크톱).
   const context: BrowserContext = await browser.newContext(desktopContextOptions(browser));
   attachNaverActivityLog(context, { module: "post-url-backfill" });

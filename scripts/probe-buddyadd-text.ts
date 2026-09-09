@@ -3,6 +3,7 @@
 // 신청/확인 버튼은 절대 누르지 않는다.
 // 실행: npx tsx scripts/probe-buddyadd-text.ts [keyword] [개수]
 import { chromium } from "playwright";
+import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import path from "node:path";
 import { db } from "../src/lib/db";
 
@@ -28,7 +29,7 @@ const PATTERNS: [string, RegExp][] = [
 ];
 
 async function main() {
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const browser = await chromium.launch(chromiumLaunchOptions(true));
   const context = await browser.newContext({
     storageState: SESSION_PATH,
     locale: "ko-KR",
