@@ -82,6 +82,10 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
   const summary: NeighborCommentSummary = { visited: 0, commented: 0, noNewPost: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
+  let browserGone = false;
+  browser.on("disconnected", () => {
+    browserGone = true;
+  });
   // 데스크톱 단일 지문(2026-09-03) — 모든 자동화가 같은 UA·뷰포트를 쓴다. 자세한 배경은 browser-ua.ts.
   const context: BrowserContext = await browser.newContext({
     storageState: NAVER_SESSION_PATH,
@@ -170,6 +174,11 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
           break;
         }
         consecutiveFailures++;
+      }
+      // 브라우저가 죽었으면 남은 이웃은 전부 같은 오류로 실패한다. 차단기가 계정 탓으로
+      // 오진하기 전에 인프라 실패로 끊는다.
+      if (browserGone || !browser.isConnected()) {
+        throw new Error(`브라우저가 예기치 않게 종료됐습니다(댓글 ${summary.commented}건까지 반영). 계정 문제가 아니며 다시 실행하면 이어집니다.`);
       }
       if (consecutiveFailures >= 8) {
         input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
@@ -622,6 +631,13 @@ export class CommentUnavailableError extends Error {}
 export function commentFailureRateExceeded(commented: number, failed: number): boolean {
   if (failed < 5) return false;
   return failed >= (commented + failed) * 0.4;
+}
+
+// 브라우저 프로세스가 스스로 사라진 뒤의 오류 — 계정 문제가 아니다.
+// 2026-09-09 검색 댓글 실행에서 6건 성공 직후 Chrome이 흔적(크래시 덤프·jetsam·OS 로그) 없이
+// 종료돼 남은 후보가 전부 이 오류로 실패했고, 거부율 차단기가 "스팸 필터" 오진을 냈다.
+export function isBrowserGoneError(message: string): boolean {
+  return /Target page, context or browser has been closed|Target closed|Browser has been closed|Connection closed/i.test(message);
 }
 
 // 계정 단위로 댓글이 막힌 상태 — 이 글만의 문제가 아니라 더 시도해봐야 전부 거부된다.

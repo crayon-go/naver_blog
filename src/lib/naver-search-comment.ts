@@ -6,6 +6,7 @@ import {
   CommentBlockedError,
   CommentUnavailableError,
   commentFailureRateExceeded,
+  isBrowserGoneError,
   pickCommentTemplate,
   writeComment,
 } from "./naver-neighbor-comment";
@@ -75,6 +76,10 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
   const summary: SearchCommentSummary = { visited: 0, commented: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
+  let browserGone = false;
+  browser.on("disconnected", () => {
+    browserGone = true;
+  });
   // 데스크톱 단일 지문(2026-09-03) — browser-ua.ts 참고.
   const context: BrowserContext = await browser.newContext({
     storageState: NAVER_SESSION_PATH,
@@ -178,6 +183,11 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
           message: `네이버가 댓글 등록을 거부했습니다(계정 한도·차단 추정) — 더 시도하면 제재 위험이 커져 즉시 중단합니다. 사유: ${result.message}`,
         });
         break;
+      }
+      // 브라우저가 죽었으면 남은 후보는 전부 같은 오류로 실패한다(후보 버퍼가 이미 채워져 있어
+      // 루프는 태연히 계속 돈다). 차단기가 계정 탓으로 오진하기 전에 인프라 실패로 끊는다.
+      if (result.status === "failed" && (browserGone || !browser.isConnected() || isBrowserGoneError(result.message))) {
+        throw new Error(`브라우저가 예기치 않게 종료됐습니다(댓글 ${summary.commented}건까지 반영). 계정 문제가 아니며 다시 실행하면 이어집니다.`);
       }
       if (result.status === "failed") {
         consecutiveFailures++;
