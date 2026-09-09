@@ -28,6 +28,22 @@ interface LoginResult {
   message: string;
 }
 
+// GET /api/naver-session 응답 — 세션 파일 메타(쿠키 값 ❌, 이름·만기만).
+interface SessionFileStatus {
+  exists: boolean;
+  savedAt: string | null;
+  nidAutExpires: string | "session" | null;
+  lockReason: string | null;
+}
+
+// POST /api/naver-session 응답 — verifyNaverLogin 결과 + 갱신된 파일 메타.
+interface SessionVerifyResult {
+  ok: boolean;
+  detail: string;
+  checkedAt?: string;
+  file?: SessionFileStatus;
+}
+
 // 점 색깔로 한눈에 상태 표시: 초록(준비됨), 주황(대기/문제), 회색(미저장).
 type Tone = "ok" | "warn" | "idle";
 
@@ -36,6 +52,21 @@ function cooldownLabel(ms: number | null): string | null {
   if (ms == null || !Number.isFinite(ms)) return "연속 실패로 잠김 — 수동 로그인 필요";
   if (ms <= 0) return null;
   return `최근 실패로 대기 중 — ${Math.ceil(ms / 60_000)}분 후 가능`;
+}
+
+// 세션 파일 한 줄 요약. '로그인 상태 유지'가 꺼진 세션 쿠키는 브라우저를 닫으면 죽으니 경고한다.
+function sessionFileLabel(f: SessionFileStatus | null): { tone: Tone; text: string } {
+  if (!f || !f.exists) return { tone: "idle", text: "저장된 세션 없음" };
+  const saved = f.savedAt ? new Date(f.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "?";
+  if (f.nidAutExpires === "session") return { tone: "warn", text: `세션 저장 ${saved} — 만기 없는 세션 쿠키('로그인 상태 유지' 꺼짐)` };
+  if (!f.nidAutExpires) return { tone: "warn", text: `세션 저장 ${saved} — 로그인 쿠키 없음` };
+  const exp = new Date(f.nidAutExpires);
+  const daysLeft = Math.floor((exp.getTime() - Date.now()) / 86_400_000);
+  const expTxt = exp.toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
+  return {
+    tone: daysLeft <= 2 ? "warn" : "ok",
+    text: `세션 저장 ${saved} — 쿠키 만기 ${expTxt}${daysLeft >= 0 ? ` (${daysLeft}일 남음)` : " (지남)"}`,
+  };
 }
 
 // 네이버 세션/자격증명 헤더 컨트롤.
@@ -52,17 +83,21 @@ export function NaverSessionControl() {
   const [pwInput, setPwInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [relogging, setRelogging] = useState(false);
+  const [sessionFile, setSessionFile] = useState<SessionFileStatus | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
 
   // 상태 두 가지를 한 번에 갱신. 무거운 세션 verify는 일부러 생략(GET 두 개로 가벼운 표시만).
   async function refresh() {
     try {
-      const [cRes, lRes] = await Promise.all([
+      const [cRes, lRes, sRes] = await Promise.all([
         fetch("/api/naver-credentials", { cache: "no-store" }),
         fetch("/api/naver-login", { cache: "no-store" }),
+        fetch("/api/naver-session", { cache: "no-store" }),
       ]);
       if (cRes.ok) setCred((await cRes.json()) as CredentialStatus);
       if (lRes.ok) setLogin((await lRes.json()) as LoginStatus);
+      if (sRes.ok) setSessionFile((await sRes.json()) as SessionFileStatus);
     } catch {
       // 무시 — 상태 표시는 실패해도 치명적이지 않다.
     }
@@ -140,6 +175,25 @@ export function NaverSessionControl() {
       setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
     } finally {
       setRelogging(false);
+    }
+  }
+
+  // 세션 확인 — 저장된 쿠키로 내 블로그에 들어가 보는 접촉 1회. 재로그인은 하지 않는다.
+  async function verifyNow() {
+    if (verifying) return;
+    setVerifying(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/naver-session", { method: "POST" });
+      const data = (await res.json()) as SessionVerifyResult;
+      const at = data.checkedAt ? new Date(data.checkedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
+      setNotice({ tone: data.ok ? "ok" : "warn", text: `세션 확인(${at}): ${data.detail}` });
+      if (data.file) setSessionFile(data.file);
+      await refresh();
+    } catch (err) {
+      setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -265,6 +319,34 @@ export function NaverSessionControl() {
               <p className="text-[10px] leading-snug text-zinc-400">
                 비밀번호는 암호화되어 로컬에만 저장되며, 저장 후 화면·로그에 다시 표시되지 않습니다.
               </p>
+            </div>
+
+            {/* 세션 확인 — 브라우저 1회로 지금 세션이 살아 있는지만 본다(재로그인 ❌). */}
+            <div className="space-y-1.5 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+              {(() => {
+                const f = sessionFileLabel(sessionFile);
+                return (
+                  <p
+                    className={cn(
+                      "text-[10px] leading-snug",
+                      f.tone === "ok" ? "text-zinc-500" : f.tone === "warn" ? "text-amber-600 dark:text-amber-400" : "text-zinc-400"
+                    )}
+                  >
+                    {f.text}
+                  </p>
+                );
+              })()}
+              <button
+                onClick={verifyNow}
+                disabled={verifying || !(sessionFile?.exists ?? false) || (login?.running ?? false) || Boolean(blockedBy)}
+                className="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                title="저장된 세션으로 내 블로그에 들어가 봅니다. 재로그인은 하지 않습니다."
+              >
+                {verifying ? "확인 중..." : "세션 확인"}
+              </button>
+              {sessionFile?.lockReason && (
+                <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">자동 로그인 잠김: {sessionFile.lockReason}</p>
+              )}
             </div>
 
             {/* 지금 재로그인 */}
