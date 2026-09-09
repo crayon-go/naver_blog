@@ -11,6 +11,7 @@ import {
 } from "@/lib/anthropic";
 import { blogName } from "@/lib/blog-identity";
 import { getTrends, filterTrends, type TrendItem } from "@/lib/trends";
+import { activeSeasonEvents, matchesActiveSeason, seasonPromptLines, type ActiveSeason } from "@/lib/season-calendar";
 import { expandSeeds, sampleRandom } from "@/lib/naver-autocomplete";
 import { backfillPostUrls } from "@/lib/post-url-backfill";
 import { runningPublishJob } from "@/lib/publish-job";
@@ -128,6 +129,8 @@ export async function POST(req: Request) {
   // 1. 컨텍스트 수집
   const existing = collectExistingTopics();
   const trends = await getTrends(false).catch(() => null);
+  // 시즌 캘린더 — 다가오는 명절·시즌을 프롬프트에 알리고, 걸린 후보는 게이트를 우회시킨다(season-calendar.ts).
+  const activeSeasons = activeSeasonEvents();
 
   // 커버리지 로테이션 — 최근 안 다룬 소재 분류를 카테고리별로 뽑아
   // ① 프롬프트 "우선 분류" 지시 ② 자동완성 탐험 시드에 쓴다.
@@ -177,6 +180,7 @@ export async function POST(req: Request) {
       discoveredByCategory,
       intentBalance,
       priorityGroupsByCategory,
+      activeSeasons,
     });
 
     const stream = anthropic().messages.stream({
@@ -231,7 +235,10 @@ export async function POST(req: Request) {
     for (const s of deduped) {
       const competition = competitionByTitle.get(s.title);
       const volume = volumes.get(normalizeAdKeyword(s.keyword || s.title));
-      const isTrend = hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, existing);
+      // 시즌 이벤트에 걸린 후보는 트렌드와 같은 예외 — 지난 30일 검색량·경쟁도가 아직 시즌을 반영하지 못한다.
+      const season = matchesActiveSeason(`${s.title} ${s.keyword ?? ""}`, activeSeasons);
+      const isTrend =
+        hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, existing) || season !== null;
       if (competition && competition.opportunityScore < 40 && !isTrend) {
         rejected.push({ title: s.title, against: "(경쟁도)", reason: `경쟁 과열 ${competition.opportunityScore}점: ${competition.summary}` });
         continue;
@@ -633,6 +640,8 @@ interface PromptInput {
   discoveredByCategory: Record<string, DiscoveredKeyword[]>;
   intentBalance: IntentBalance[];
   priorityGroupsByCategory: Record<string, string[]>;
+  // 리드 기간에 들어온 시즌 이벤트(없으면 빈 배열 — 날짜 한 줄만 들어간다).
+  activeSeasons: ActiveSeason[];
 }
 
 // 카테고리별로 다른 실데이터 신호를 보여준다.
@@ -683,6 +692,9 @@ function buildPrompt(input: PromptInput): string {
     lines.push(`- ${item.label}: 약 ${Math.round(item.weight * 100)}%`);
   }
   lines.push("- 같은 소재라도 효능/주의/보관/먹는법/원인처럼 검색 의도가 다르면 별도 후보로 허용합니다.");
+
+  // 시의성 — 오늘 날짜와 다가오는 이벤트. 종전엔 날짜가 없어 모델이 지금이 몇 월인지도 몰랐다.
+  lines.push(...seasonPromptLines(new Date(), input.activeSeasons));
 
   // 검색 의도 균형 — 최근 발행분이 "○○법"(how_to)·"원인"에 쏠려 있으면 그 사실을 알려주고
   // 부족한 의도를 채우게 한다. 제목 틀이 굳는 것을 막는 가장 직접적인 지시.

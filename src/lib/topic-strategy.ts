@@ -71,7 +71,7 @@ const INTENT_PATTERNS: { intent: TopicIntent; re: RegExp }[] = [
   { intent: "cause", re: /(원인|이유|왜|증상|통증|어지러움|가려움|붓기)/ },
   { intent: "review", re: /(후기|내돈내산|리뷰|써보니|먹어보니|사용해보니)/ },
   { intent: "comparison", re: /(비교|추천|차이|순위|대신|고르)/ },
-  { intent: "seasonal", re: /(여름|겨울|봄|가을|장마|환절기|제철|폭염|한파)/ },
+  { intent: "seasonal", re: /(여름|겨울|봄|가을|장마|환절기|제철|폭염|한파|명절|추석|설날|연휴|귀성|성묘|김장|수능|예방접종)/ },
   { intent: "psychology", re: /(마음|심리|번아웃|우울|불안|관계|나르시스트|가스라이팅|무기력)/ },
   { intent: "benefit", re: /(효능|효과|좋은|도움|칼로리|영양|혈당|혈압|콜레스테롤)/ },
 ];
