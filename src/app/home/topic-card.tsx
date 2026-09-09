@@ -178,6 +178,8 @@ export function TopicCard({
               : "text-amber-600 dark:text-amber-400"
           )}>
             🕒 {formatScheduledAt(topic.scheduled_at)}
+            {/* pending = 슬롯만 배정됨, 네이버에는 아직 안 올라감. 09-09 배치 중단 때 9건이 이 상태였는데 '예약됨'으로 보였다. */}
+            {topic.schedule_status === "pending" && " · 네이버 미등록(재개 필요)"}
             {topic.schedule_status === "processing" && " · 등록 중"}
             {topic.schedule_status === "submitted" && " · 등록됨"}
             {topic.schedule_status === "submitted_unverified" && " · 확인 필요"}
