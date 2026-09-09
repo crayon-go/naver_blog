@@ -143,7 +143,18 @@ export async function generateOneImage(
     const prompt = isRepresentative
       ? buildRepresentativePrompt(ctx)
       : buildBodyImagePrompt(ctx, heading, sectionSummary);
-    const generated = await generateRawWithFallback(prompt);
+    let generated: Awaited<ReturnType<typeof generateRawWithFallback>>;
+    try {
+      generated = await generateRawWithFallback(prompt);
+    } catch (e) {
+      // Azure 안전 필터 거절(HTTP 400 "rejected by the safety system") — 같은 프롬프트를 다시 보내면
+      // 같은 답이 온다(2026-09-09 '과식 소화불량' 대표 이미지: 원본·재시도 모두 거절). 제목·본문 요약을
+      // 뺀 중립 장면 프롬프트로 1회 더 시도한다. 대표 이미지 제목은 코드 오버레이라 프롬프트에 없어도 된다.
+      if (!isSafetyRejection(e)) throw e;
+      console.warn("[thumbnails] 안전 필터 거절 → 중립 프롬프트로 재시도:", e instanceof Error ? e.message.slice(0, 120) : e);
+      generated = await generateRawWithFallback(buildSafeFallbackPrompt(ctx, isRepresentative ? undefined : heading));
+      if (generated) generated = { ...generated, fallbackFrom: [generated.fallbackFrom, "safety-prompt"].filter(Boolean).join("+") };
+    }
     if (!generated) {
       return { sectionIndex, heading, status: "failed", error: "Azure 자격증명 없음 또는 생성 실패" };
     }
@@ -172,6 +183,33 @@ export async function generateOneImage(
       error: e instanceof Error ? e.message : String(e),
     };
   }
+}
+
+// Azure 이미지 안전 필터 거절 판정. 400 + 문구로 본다(정책 위반 코드 문자열은 배포마다 달라 문구 매칭).
+function isSafetyRejection(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /HTTP 400/.test(msg) && /safety system|content_policy|content policy|moderation|rejected/i.test(msg);
+}
+
+// 안전 필터에 걸렸을 때 쓰는 중립 프롬프트 — 제목·본문 요약·증상 어휘를 전부 빼고 카테고리 시각 방향과
+// 편안한 생활 장면만 남긴다. 소제목은 증상어가 들어 있을 수 있어 "분야" 힌트로만 짧게 언급한다.
+export function buildSafeFallbackPrompt(ctx: ImageContext, heading?: string): string {
+  const field = ctx.category.split("::").pop() ?? ctx.category;
+  return [
+    `한국어 생활건강 블로그에 들어갈 사진형 이미지를 만들어줘.`,
+    `분야: ${field}${heading ? ` (소제목 분위기: 일상 속 ${compactPromptText(heading, 40)})` : ""}`,
+    ``,
+    `시각 방향: ${categoryVisualGuide(ctx.category)}`,
+    ``,
+    `장면: 건강한 성인이 집이나 동네에서 편안히 지내는 밝은 일상 한 컷 — 정돈된 식탁을 치우는 손, 따뜻한 차 한 잔,`,
+    `창가에서 쉬는 모습, 가벼운 산책 중 하나를 고른다.`,
+    ``,
+    `요구사항:`,
+    `- 실제 촬영한 블로그 사진 느낌, 따뜻하고 정돈된 분위기.`,
+    `- 의료 장면, 약, 통증 표현, 신체 부위 클로즈업, 음식 과식 묘사는 넣지 않는다.`,
+    `- 글자·로고·워터마크·도표는 절대 넣지 마.`,
+    `- 이미지 전체를 자연스러운 사진으로 채우고 빈 단색 여백을 만들지 마.`,
+  ].join("\n");
 }
 
 // 대표 이미지를 먼저 생성해 편집 화면에 빠르게 보여준 뒤,
