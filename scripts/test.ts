@@ -189,6 +189,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "migrations: validates recorded v2 CHECK and NOT NULL contracts", fn: testMigrationVersion2Contracts },
   { name: "migrations: validates the recorded v3 CHECK contract", fn: testMigrationVersion3Contract },
   { name: "scheduler: skips past slots and keeps 10-minute grid", fn: testSchedulerSlots },
+  { name: "scheduler: spreads 6 posts across windows with a 60-minute floor", fn: testSchedulerSixPerDay },
+  { name: "scheduler: fills gaps left by existing late reservations", fn: testSchedulerRespectsExistingTimes },
   { name: "markdown: extracts headings and splits intro/body blocks", fn: testMarkdownBlocks },
   { name: "markdown: renders naver-friendly HTML", fn: testMarkdownHtml },
   { name: "markdown: normalizes generated draft markdown", fn: testMarkdownNormalize },
@@ -881,7 +883,7 @@ function tableExistsForTest(conn: Database.Database, table: string): boolean {
 function testSchedulerSlots() {
   const day = new Date(2026, 0, 1, 0, 0, 0, 0);
   const early = new Date(2026, 0, 1, 6, 0, 0, 0);
-  const all = __testPickSlotsForDay(day, early, 3, 0, 3);
+  const all = __testPickSlotsForDay(day, early, 3, [], 3);
   assert.equal(all.length, 3);
   for (const slot of all) {
     const d = slot.scheduledAt;
@@ -890,9 +892,48 @@ function testSchedulerSlots() {
   }
 
   const afternoon = new Date(2026, 0, 1, 13, 0, 0, 0);
-  const remaining = __testPickSlotsForDay(day, afternoon, 3, 0, 3);
+  const remaining = __testPickSlotsForDay(day, afternoon, 3, [], 3);
   assert.equal(remaining.length, 1);
   assert.ok(remaining[0].scheduledAt.getHours() >= 16);
+}
+
+// 하루 6건: 출근2·점심1·낮1·저녁2로 퍼지고 두 글 사이가 60분 이상이어야 한다.
+function testSchedulerSixPerDay() {
+  const day = new Date(2026, 0, 2, 0, 0, 0, 0);
+  const early = new Date(2026, 0, 1, 6, 0, 0, 0);
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const slots = __testPickSlotsForDay(day, early, 6, [], 6);
+    assert.equal(slots.length, 6);
+    const minutes = slots.map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
+    for (let i = 1; i < minutes.length; i++) {
+      assert.ok(minutes[i] - minutes[i - 1] >= 60, `간격 ${minutes[i] - minutes[i - 1]}분: ${minutes.join(",")}`);
+    }
+    const inWindow = (m: number, from: number, to: number) => m >= from && m < to;
+    assert.equal(minutes.filter((m) => inWindow(m, 7 * 60, 9 * 60 + 30)).length, 2);
+    assert.equal(minutes.filter((m) => inWindow(m, 11 * 60, 13 * 60)).length, 1);
+    assert.equal(minutes.filter((m) => inWindow(m, 14 * 60, 17 * 60)).length, 1);
+    assert.equal(minutes.filter((m) => inWindow(m, 18 * 60, 22 * 60)).length, 2);
+  }
+}
+
+// 기존 예약이 늦은 시간에 몰려 있으면 남은 건은 비어 있는 앞 시간대로 가야 한다.
+// 2026-09-10 회귀: 개수만 세어 앞 구간을 버리는 바람에 6건이 14:50~20:20에 겹쳐 쌓였다.
+function testSchedulerRespectsExistingTimes() {
+  const day = new Date(2026, 0, 2, 0, 0, 0, 0);
+  const early = new Date(2026, 0, 1, 6, 0, 0, 0);
+  const existing = [16 * 60 + 10, 19 * 60 + 20, 19 * 60 + 50]; // 16:10, 19:20, 19:50
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const slots = __testPickSlotsForDay(day, early, 6, existing, 3);
+    const minutes = slots.map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
+    assert.ok(minutes.length >= 2, `채운 슬롯 ${minutes.length}개`);
+    // 오전 창(07:00~09:30)이 비어 있으니 반드시 거기부터 채운다.
+    assert.ok(minutes.some((m) => m < 12 * 60), `오전 배치 없음: ${minutes.join(",")}`);
+    for (const m of minutes) {
+      for (const e of existing) {
+        assert.ok(Math.abs(m - e) >= 60, `기존 ${e}분과 ${m}분이 ${Math.abs(m - e)}분 간격`);
+      }
+    }
+  }
 }
 
 function testMarkdownBlocks() {

@@ -2,14 +2,16 @@
 //
 // 설계:
 //   - 매일 capacity N = daily_publish_count (고정)
-//   - 골든타임 창(출근 07:00~09:30 / 점심 11:00~13:00 / 저녁 18:00~22:00)에 우선 배치,
-//     각 창 안에서 랜덤 시각 1개 (10분 그리드). capacity가 창 수를 넘으면 N등분 폴백.
-//     — 2026-07 감사: 기계적 N등분은 성과와 무관한 낮 시간대에도 균등 배치했다.
+//   - 시간 창(출근 07:00~09:30 / 점심 11:00~13:00 / 낮 14:00~17:00 / 저녁 18:00~22:00)에
+//     WINDOW_FILL_ORDER 순서로 배정하고, 같은 창에 2건 이상이면 창을 등분해 벌린다.
+//     각 구간에서 10분 그리드 랜덤 1개. 하루 6건 = 출근2·점심1·낮1·저녁2.
+//   - 같은 날 두 글은 최소 MIN_GAP_MIN 떨어진다.
 //   - 주 1일 휴무: 주차 해시로 정해지는 요일은 발행을 건너뛴다(매일 정속 발행의
 //     기계 패턴 완화 — 네이버 AI 양산 탐지 대응). 결정적이라 재실행에도 같은 날이 쉰다.
 //   - 예약은 항상 다음날부터 잡는다. 오늘 슬롯은 사용하지 않는다.
-//   - "마지막 업로드 이후부터" 채운다: 그날 이미 잡힌 슬롯이 k개면 앞 k개 구간은 건너뛰고
-//     k+1번째 구간부터 사용.
+//   - 그날 이미 잡힌 예약은 '실제 시각'을 점유로 보고 그 근처를 비운다.
+//     2026-09-10까지는 개수만 세어 앞 k개 구간을 버렸는데, 기존 예약이 늦은 시간에
+//     있으면 남은 건을 그 위에 겹쳐 쌓았다(9/10 예약 6건이 14:50~20:20에 몰린 원인).
 //   - 그날 capacity를 다 채우면 나머지는 다음날 capacity로 이월
 //
 // 분배 흐름:
@@ -55,19 +57,25 @@ export interface SchedulePreviewResult {
   startedFrom: string;
 }
 
-// 발행 가능 시간 — 7:00 ~ 22:00 (22:00 미포함)
-const DAY_START_MIN = 7 * 60; // 420
-const DAY_END_MIN = 22 * 60; // 1320
 const MINUTE_GRID = 10; // 네이버 예약 10분 단위
 const MAX_LOOKAHEAD_DAYS = 30;
 
-// 골든타임 창 — 출근/점심/저녁. 타깃(40~50대)의 모바일 사용이 몰리는 시간대에
-// 우선 배치한다. capacity가 창 수를 넘으면 pickSlotsForDay가 N등분으로 폴백.
-const GOLDEN_WINDOWS: { startMin: number; endMin: number }[] = [
-  { startMin: 7 * 60, endMin: 9 * 60 + 30 },   // 07:00~09:30 출근
-  { startMin: 11 * 60, endMin: 13 * 60 },      // 11:00~13:00 점심
-  { startMin: 18 * 60, endMin: 22 * 60 },      // 18:00~22:00 저녁
+// 발행 시간 창 — 타깃(40~50대)의 모바일 사용이 몰리는 시간대.
+// 창끼리 60분 이상 벌어져 있어 창을 넘는 인접(09:30·10:00 같은 배치)이 구조적으로 안 생긴다.
+const PUBLISH_WINDOWS: { label: string; startMin: number; endMin: number }[] = [
+  { label: "출근", startMin: 7 * 60, endMin: 9 * 60 + 30 },
+  { label: "점심", startMin: 11 * 60, endMin: 13 * 60 },
+  { label: "낮", startMin: 14 * 60, endMin: 17 * 60 },
+  { label: "저녁", startMin: 18 * 60, endMin: 22 * 60 },
 ];
+
+// capacity가 늘어날 때 어느 창에 한 건씩 더 얹을지의 순서(PUBLISH_WINDOWS 인덱스).
+// 하루 6건 = 출근2·점심1·낮1·저녁2 (2026-09-10 결정: 골든타임 4 + 낮 2).
+// capacity가 이 길이를 넘으면 순서를 처음부터 다시 돈다.
+const WINDOW_FILL_ORDER = [0, 3, 1, 2, 0, 3, 3, 1, 2, 0];
+
+// 같은 날 두 글 사이 최소 간격. 09:00·09:30처럼 붙으면 한 번에 몰아 쓴 티가 난다.
+const MIN_GAP_MIN = 60;
 
 // 주 1일 휴무 — ISO 주차 기반 해시로 월~일 중 하루를 결정적으로 고른다.
 // 랜덤이 아니라 결정적이어야 스케줄 재계산(재실행) 때 같은 날이 쉬어 이월이 안정적이다.
@@ -244,8 +252,8 @@ function collectAvailableSlots(
 ): AvailableSlot[] {
   const out: AvailableSlot[] = [];
 
-  // 이미 잡힌 슬롯 (앞으로 발행 예정) — 날짜별 개수 (capacity 차감용).
-  const existingByDay = new Map<string, number>();
+  // 이미 잡힌 슬롯 (앞으로 발행 예정) — 날짜별 '실제 시각'(분). capacity 차감 + 간격 확보용.
+  const existingByDay = new Map<string, number[]>();
   const existingRows = conn
     .prepare(
       `SELECT scheduled_at FROM publish_schedules
@@ -256,22 +264,22 @@ function collectAvailableSlots(
   for (const row of existingRows) {
     const d = new Date(row.scheduled_at);
     const key = ymd(d);
-    existingByDay.set(key, (existingByDay.get(key) ?? 0) + 1);
+    const minutes = existingByDay.get(key) ?? [];
+    minutes.push(d.getHours() * 60 + d.getMinutes());
+    existingByDay.set(key, minutes);
   }
 
   for (let dayOffset = 1; dayOffset <= MAX_LOOKAHEAD_DAYS && out.length < needed; dayOffset++) {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset);
     if (isRestDay(day)) continue; // 주 1일 휴무 — 정속 발행 패턴 완화
     const key = ymd(day);
-    const existing = existingByDay.get(key) ?? 0;
+    const existing = existingByDay.get(key) ?? [];
 
     // 이 날의 capacity (고정). 이미 차있는 만큼 차감.
     const cap = settings.daily_publish_count;
-    const remaining = Math.max(0, cap - existing);
+    const remaining = Math.max(0, cap - existing.length);
     if (remaining === 0) continue;
 
-    // capacity N에 맞춰 7:00~22:00을 N등분한 구간 내에서 시각을 뽑는다.
-    // 이미 existing개가 잡혀 있으면 앞 existing개 구간은 건너뛰고 그 뒤부터(=마지막 업로드 이후) 채운다.
     const slots = pickSlotsForDay(day, now, cap, existing, remaining);
     for (const s of slots) {
       out.push(s);
@@ -281,100 +289,76 @@ function collectAvailableSlots(
   return out;
 }
 
-// 한 날(day)에 capacity=N개 구간을 만들고, 각 구간에서 랜덤 시각 1개를 뽑는다.
-// existing: 이 날 이미 잡힌(=마지막 업로드까지의) 슬롯 수 → 앞 existing개 구간은 건너뛴다.
-// 오늘이면 현재 시각이 이미 지난 구간도 추가로 건너뛴다.
-// remaining: 이 날 새로 채울 수 있는 최대 개수(= capacity - existing).
+// 한 날(day)에 capacity개 구간을 만들고, 각 구간에서 랜덤 시각 1개를 뽑는다.
+// existingMinutes: 이 날 이미 잡힌 예약의 실제 시각(분) — 그 근처는 비운다.
+// remaining: 이 날 새로 채울 수 있는 최대 개수(= capacity - existingMinutes.length).
+// 오늘이면 현재 시각이 이미 지난 구간도 건너뛴다.
 function pickSlotsForDay(
   day: Date,
   now: Date,
   capacity: number,
-  existing: number,
+  existingMinutes: number[],
   remaining: number
 ): AvailableSlot[] {
   if (capacity <= 0 || remaining <= 0) return [];
 
-  // capacity ≤ 골든타임 창 수: 골든타임 창을 구간으로 사용.
-  //   1건이면 출근 창, 2건이면 출근+저녁(간격 최대), 3건이면 세 창 모두.
-  // capacity 초과: 하루를 N등분하는 기존 방식으로 폴백.
-  let intervals: { startMin: number; endMin: number }[];
-  if (capacity === 1) {
-    intervals = [GOLDEN_WINDOWS[0]];
-  } else if (capacity === 2) {
-    intervals = [GOLDEN_WINDOWS[0], GOLDEN_WINDOWS[2]];
-  } else if (capacity <= GOLDEN_WINDOWS.length) {
-    intervals = GOLDEN_WINDOWS.slice(0, capacity);
-  } else {
-    const total = DAY_END_MIN - DAY_START_MIN; // 900
-    const span = total / capacity; // 분 단위, 소수점 가능
-    intervals = [];
-    for (let i = 0; i < capacity; i++) {
-      intervals.push({
-        startMin: DAY_START_MIN + i * span,
-        endMin: DAY_START_MIN + (i + 1) * span,
-      });
+  // 1) capacity를 창별 배정 수로 나눈다.
+  const perWindow = new Array<number>(PUBLISH_WINDOWS.length).fill(0);
+  for (let i = 0; i < capacity; i++) {
+    perWindow[WINDOW_FILL_ORDER[i % WINDOW_FILL_ORDER.length]]++;
+  }
+
+  // 2) 한 창에 2건 이상이면 창을 등분해 같은 창 안에서도 벌어지게 한다.
+  const intervals: { startMin: number; endMin: number }[] = [];
+  PUBLISH_WINDOWS.forEach((win, wi) => {
+    const count = perWindow[wi];
+    if (count === 0) return;
+    const span = (win.endMin - win.startMin) / count;
+    for (let i = 0; i < count; i++) {
+      intervals.push({ startMin: win.startMin + i * span, endMin: win.startMin + (i + 1) * span });
     }
-  }
+  });
+  intervals.sort((a, b) => a.startMin - b.startMin);
 
-  // 마지막 업로드 이후부터: 이미 잡힌 existing개 구간은 건너뛴다.
-  let candidates = intervals.slice(existing);
-
-  // 오늘이면 현재 시각이 이미 지난(=구간 시작이 now 이전인) 구간도 건너뛴다.
+  // 3) 오늘이면 이미 지난 구간은 버린다.
   const isToday = ymd(day) === ymd(now);
-  if (isToday) {
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    candidates = candidates.filter((iv) => nowMin < iv.startMin);
-  }
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const candidates = isToday ? intervals.filter((iv) => nowMin < iv.startMin) : intervals;
 
-  // 앞에서부터 remaining개만 채택
-  const picked = candidates.slice(0, remaining);
-
+  // 4) 기존 예약·이번에 뽑은 시각 모두에서 MIN_GAP_MIN 이상 떨어진 시각만 채택.
+  //    기존 예약이 늦은 시간에 있으면 그 구간은 자연히 비고 빈 앞 구간이 채워진다.
+  const taken = [...existingMinutes];
   const out: AvailableSlot[] = [];
-  for (const iv of picked) {
-    const t = pickRandomTimeInInterval(day, iv.startMin, iv.endMin);
-    if (!t) continue; // 구간이 너무 좁아 10분 그리드 후보가 없을 때
-    out.push({
-      scheduledAt: t,
-      slotKind: t.getHours() < 12 ? "morning" : "evening",
-    });
+  for (const iv of candidates) {
+    if (out.length >= remaining) break;
+    const minute = pickMinuteInInterval(iv.startMin, iv.endMin, taken);
+    if (minute === null) continue; // 기존 예약과 너무 가까워 이 구간은 비운다
+    taken.push(minute);
+    const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(minute / 60), minute % 60, 0, 0);
+    out.push({ scheduledAt: t, slotKind: t.getHours() < 12 ? "morning" : "evening" });
   }
   return out;
+}
+
+// [startMin, endMin) 안의 10분 그리드 중 taken 전부와 MIN_GAP_MIN 이상 떨어진 시각 하나를 랜덤 선택.
+function pickMinuteInInterval(startMin: number, endMin: number, taken: number[]): number | null {
+  const first = Math.ceil(startMin / MINUTE_GRID) * MINUTE_GRID;
+  const candidates: number[] = [];
+  for (let m = first; m < endMin; m += MINUTE_GRID) {
+    if (taken.every((t) => Math.abs(m - t) >= MIN_GAP_MIN)) candidates.push(m);
+  }
+  if (candidates.length === 0) return null;
+  return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 export function __testPickSlotsForDay(
   day: Date,
   now: Date,
   capacity: number,
-  existing: number,
+  existingMinutes: number[],
   remaining: number
 ): AvailableSlot[] {
-  return pickSlotsForDay(day, now, capacity, existing, remaining);
-}
-
-// [startMin, endMin) 구간에서 10분 그리드의 시각 후보를 만들어 랜덤 1개.
-// startMin은 ceil로 그리드에 맞추고, endMin은 미포함.
-function pickRandomTimeInInterval(
-  day: Date,
-  startMin: number,
-  endMin: number
-): Date | null {
-  // 그리드 후보 수집
-  const firstGrid = Math.ceil(startMin / MINUTE_GRID) * MINUTE_GRID;
-  const candidates: number[] = [];
-  for (let m = firstGrid; m < endMin; m += MINUTE_GRID) {
-    candidates.push(m);
-  }
-  if (candidates.length === 0) return null;
-  const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-  return new Date(
-    day.getFullYear(),
-    day.getMonth(),
-    day.getDate(),
-    Math.floor(chosen / 60),
-    chosen % 60,
-    0,
-    0
-  );
+  return pickSlotsForDay(day, now, capacity, existingMinutes, remaining);
 }
 
 function ymd(d: Date): string {
