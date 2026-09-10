@@ -98,6 +98,11 @@ export function planAndPersistSchedules(now: Date = new Date()): ScheduleResult 
        FROM drafts d
        JOIN topics t ON t.id = d.topic_id
        WHERE t.status = 'review_done'
+         AND d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM publish_schedules ps JOIN drafts previous ON previous.id = ps.draft_id
+           WHERE previous.topic_id = t.id AND ps.status <> 'pending'
+         )
        ORDER BY d.id ASC`
     )
     .all() as DraftToSchedule[];
@@ -118,12 +123,11 @@ export function planAndPersistSchedules(now: Date = new Date()): ScheduleResult 
   );
 
   // 4) transaction으로 INSERT + UPDATE
-  // draft_id에 UNIQUE 제약이 있으므로 재시도 가능한 기존 row를 먼저 정리한다.
-  // submitted는 네이버 등록 완료 기록이므로 보존한다.
+  // Keep every attempted submission; only unsent slots can be replaced.
   const deleteOldPending = conn.prepare(
     `DELETE FROM publish_schedules
-     WHERE draft_id = ?
-       AND status IN ('pending', 'processing', 'failed', 'submitted_unverified')`
+     WHERE draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)
+       AND status = 'pending'`
   );
   const insertSchedule = conn.prepare(
     `INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status)
@@ -132,28 +136,40 @@ export function planAndPersistSchedules(now: Date = new Date()): ScheduleResult 
   const updateTopic = conn.prepare(
     `UPDATE topics SET status = 'scheduled' WHERE id = ?`
   );
+  const canSchedule = conn.prepare(
+    `SELECT id FROM topics t WHERE id = ? AND status = 'review_done'
+     AND ? = (SELECT MAX(d.id) FROM drafts d WHERE d.topic_id = t.id)
+     AND NOT EXISTS (
+       SELECT 1 FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id
+       WHERE d.topic_id = t.id AND ps.status <> 'pending'
+     )`
+  );
 
   const tx = conn.transaction((pairs: { draft: DraftToSchedule; slot: AvailableSlot }[]) => {
+    let scheduled = 0;
     for (const { draft, slot } of pairs) {
-      deleteOldPending.run(draft.draft_id);
+      if (!canSchedule.get(draft.topic_id, draft.draft_id)) continue;
+      deleteOldPending.run(draft.topic_id);
       insertSchedule.run(
         draft.draft_id,
         slot.scheduledAt.toISOString(),
         slot.slotKind
       );
       updateTopic.run(draft.topic_id);
+      scheduled++;
     }
+    return scheduled;
   });
 
   const pairs = orderedDrafts.slice(0, usable.length).map((d, i) => ({
     draft: d,
     slot: usable[i],
   }));
-  tx(pairs);
+  const scheduled = tx.immediate(pairs);
 
   return {
-    scheduled: pairs.length,
-    remaining: drafts.length - pairs.length,
+    scheduled,
+    remaining: drafts.length - scheduled,
     startedFrom: now.toISOString(),
   };
 }
@@ -167,6 +183,11 @@ export function previewSchedules(now: Date = new Date()): SchedulePreviewResult 
        FROM drafts d
        JOIN topics t ON t.id = d.topic_id
        WHERE t.status = 'review_done'
+         AND d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM publish_schedules ps JOIN drafts previous ON previous.id = ps.draft_id
+           WHERE previous.topic_id = t.id AND ps.status <> 'pending'
+         )
        ORDER BY d.id ASC`
     )
     .all() as DraftToPreview[];

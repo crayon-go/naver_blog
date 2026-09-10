@@ -3,6 +3,7 @@
 // 부수효과: scheduled_at이 지난 확인 완료 항목은 'published'로 자동 전환.
 
 import { db } from "./db";
+import { topicScheduleBlockReason } from "./topic-schedule-policy";
 
 export interface TopicListRow {
   id: number;
@@ -25,6 +26,7 @@ export interface TopicListRow {
   suggestion_reason: string | null;
   competition_score: number | null;
   competition_summary: string | null;
+  reservation_block_reason: string | null;
 }
 
 // 발행 시각 지난 submitted 항목 → published 자동 전환.
@@ -56,8 +58,18 @@ export function listTopics(): TopicListRow[] {
 
   syncPublishedStatus();
 
+  const scheduleStatuses = new Map<number, string[]>();
+  const schedules = conn.prepare(
+    `SELECT d.topic_id, ps.status FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id`
+  ).all() as { topic_id: number; status: string }[];
+  for (const schedule of schedules) {
+    const statuses = scheduleStatuses.get(schedule.topic_id) ?? [];
+    statuses.push(schedule.status);
+    scheduleStatuses.set(schedule.topic_id, statuses);
+  }
+
   // 한 토픽에 draft 여러 개일 때 가장 최신 1개만 매칭.
-  return conn
+  const topics = conn
     .prepare(
       `WITH latest_draft AS (
          SELECT topic_id, MAX(id) as draft_id FROM drafts GROUP BY topic_id
@@ -85,5 +97,9 @@ export function listTopics(): TopicListRow[] {
          ps.scheduled_at ASC,
          t.sort_order, t.id`
     )
-    .all() as TopicListRow[];
+    .all() as Omit<TopicListRow, "reservation_block_reason">[];
+  return topics.map((topic) => ({
+    ...topic,
+    reservation_block_reason: topicScheduleBlockReason(topic.status, scheduleStatuses.get(topic.id) ?? [], "delete"),
+  }));
 }

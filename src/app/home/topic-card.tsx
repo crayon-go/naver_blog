@@ -105,6 +105,7 @@ export function TopicCard({
   onDelete?: () => void;
 }) {
   const style = categoryStyle(topic.category);
+  const deleteBlockReason = topic.reservation_block_reason;
   return (
     <div
       className={cn(
@@ -115,9 +116,11 @@ export function TopicCard({
       {onDelete && !creating && (
         <button
           onClick={onDelete}
+          disabled={Boolean(deleteBlockReason)}
+          aria-describedby={deleteBlockReason ? `topic-${topic.id}-reservation-notice` : undefined}
           aria-label={`${topic.title} 카드 삭제`}
-          className="absolute right-1 top-1 rounded-md p-1 text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-100 hover:text-zinc-700 focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-          title="카드 삭제"
+          className="absolute right-1 top-1 rounded-md p-1 text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-100 hover:text-zinc-700 focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 disabled:cursor-not-allowed dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          title={deleteBlockReason ?? "카드 삭제"}
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -189,6 +192,11 @@ export function TopicCard({
       )}
       {creating && <ProgressBar creating={creating} now={now} />}
       {publishProgress && <PublishCardProgressBar progress={publishProgress} />}
+      {deleteBlockReason && (
+        <p id={`topic-${topic.id}-reservation-notice`} className={topic.status === "published" ? "sr-only" : "mt-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300"}>
+          {deleteBlockReason}
+        </p>
+      )}
       <div className="mt-3 flex items-center justify-end">
         <CardAction
           topic={topic}
@@ -401,13 +409,17 @@ function CardAction({
   }
 
   if (topic.status === "scheduled" && topic.draft_id) {
+    const revertBlockReason = topic.reservation_block_reason;
     return (
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
         <button
           onClick={onRevertScheduled}
-          className="inline-flex items-center gap-1 rounded-md border border-orange-300 bg-orange-50 px-2.5 py-1 text-[11px] font-medium text-orange-700 hover:bg-orange-100 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300 dark:hover:bg-orange-900"
+          disabled={Boolean(revertBlockReason)}
+          title={revertBlockReason ?? "네이버 미등록 대기를 취소하고 검토 완료로 되돌립니다."}
+          aria-describedby={revertBlockReason ? `topic-${topic.id}-reservation-notice` : undefined}
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-orange-300 bg-orange-50 px-2.5 py-1 text-[11px] font-medium text-orange-700 hover:bg-orange-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300 dark:hover:bg-orange-900"
         >
-          검토 완료로 되돌리기
+          예약 대기 취소
         </button>
         <Link
           href={`/edit/${topic.draft_id}`}

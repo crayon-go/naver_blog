@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { __testPickSlotsForDay } from "../src/lib/scheduler";
+import { __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
 import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImagesPayload } from "../src/lib/db";
@@ -10,7 +10,10 @@ import { db } from "../src/lib/db";
 import { buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
 import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
-import { PATCH as patchTopic } from "../src/app/api/topics/[id]/route";
+import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topics/[id]/route";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TopicCard } from "../src/app/home/topic-card";
 import { GET as getDraft, PATCH as patchDraft } from "../src/app/api/drafts/[id]/route";
 import { inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
 import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-blog-competition";
@@ -39,7 +42,7 @@ import { findNearDuplicate } from "../src/lib/topic-dedupe";
 import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
 import { dataPath } from "../src/lib/data-path";
 import { canTransitionTopicStatus, reviewCompletionIssues } from "../src/lib/topic-state";
-import { syncPublishedStatus } from "../src/lib/topics-query";
+import { listTopics, syncPublishedStatus } from "../src/lib/topics-query";
 import {
   currentNaverOperation,
   NEIGHBOR_SHARED_GROUP,
@@ -199,6 +202,11 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "naver-worker: builds body blocks with image/sticker inserts", fn: testBodyBlocks },
   { name: "naver-publisher: treats required image insertion as blocking", fn: testPublisherImageContract },
   { name: "topics: published patch preserves publish schedule", fn: testPublishedPatchPreservesSchedule },
+  { name: "topics: guards reservation mutations and preserves archived history", fn: testReservationMutationSafety },
+  { name: "topics: guards older drafts and missing reservation records", fn: testReservationHistorySafety },
+  { name: "topics: rolls back a cancelled slot if removal fails", fn: testReservationCancellationRollback },
+  { name: "scheduler: preserves attempted reservation history instead of retrying", fn: testReservationScheduleSafety },
+  { name: "home: disables unsafe reservation controls in rendered cards", fn: testReservationCardControls },
   { name: "topics: enforces status transition rules", fn: testTopicStatusTransitions },
   { name: "topics: requires quality and representative image for review completion", fn: testReviewCompletionGate },
   { name: "topics: only syncs verified submissions as published", fn: testVerifiedPublishSync },
@@ -1191,6 +1199,235 @@ async function testPublishedPatchPreservesSchedule() {
   }
 }
 
+async function testReservationMutationSafety() {
+  const conn = db();
+  for (const status of ["pending", "processing", "submitted", "submitted_unverified", "failed"] as const) {
+    for (const action of ["revert", "archive", "delete"] as const) {
+      const topicId = Number(conn.prepare(
+        "INSERT INTO topics (title, category, status) VALUES ('reservation safety', '생활건강::몸 건강정보', 'scheduled')"
+      ).run().lastInsertRowid);
+      try {
+        const draftId = Number(conn.prepare(
+          "INSERT INTO drafts (topic_id, title, body_md) VALUES (?, 'draft', 'body')"
+        ).run(topicId).lastInsertRowid);
+        conn.prepare(
+          `INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status, naver_post_url, submitted_at)
+           VALUES (?, '2099-01-01T01:00:00.000Z', 'morning', ?, ?, ?)`
+        ).run(draftId, status, "https://blog.naver.com/test-blog/123", "2026-09-10T00:00:00.000Z");
+        const scheduleBefore = conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(draftId);
+        const context = { params: Promise.resolve({ id: String(topicId) }) };
+        const nextStatus = action === "archive" ? "archived" : "review_done";
+        const response = action === "delete"
+          ? await deleteTopic(new Request(`http://localhost/api/topics/${topicId}`, { method: "DELETE" }), context)
+          : await patchTopic(new Request(`http://localhost/api/topics/${topicId}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: nextStatus, title: "changed" }),
+          }), context);
+        const allowed = status === "pending" || (action === "archive" && status !== "processing");
+        assert.equal(response.status, allowed ? 200 : 409, `${status}: ${action}`);
+        const topic = conn.prepare("SELECT title, status FROM topics WHERE id = ?").get(topicId) as
+          { title: string; status: string } | undefined;
+        const schedule = conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(draftId);
+        if (!allowed) {
+          assert.deepEqual(topic, { title: "reservation safety", status: "scheduled" });
+          assert.deepEqual(schedule, scheduleBefore);
+          assert.ok((await response.json()).error);
+        } else if (action === "delete") {
+          assert.equal(topic, undefined);
+          assert.equal(schedule, undefined);
+          assert.equal(conn.prepare("SELECT id FROM drafts WHERE id = ?").get(draftId), undefined);
+        } else {
+          assert.equal(topic?.status, nextStatus);
+          assert.deepEqual(schedule, status === "pending" ? undefined : scheduleBefore);
+          if (status !== "pending") {
+            const requeue = await patchTopic(new Request(`http://localhost/api/topics/${topicId}`, {
+              method: "PATCH", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "queued" }),
+            }), context);
+            assert.equal(requeue.status, 409, "archiving must not enable duplicate generation");
+            const deletion = await deleteTopic(new Request(`http://localhost/api/topics/${topicId}`, { method: "DELETE" }), context);
+            assert.equal(deletion.status, 409);
+            assert.deepEqual(conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(draftId), scheduleBefore);
+          }
+        }
+      } finally {
+        conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+      }
+    }
+  }
+}
+
+async function testReservationHistorySafety() {
+  const conn = db();
+  const topicId = Number(conn.prepare(
+    "INSERT INTO topics (title, category, status) VALUES ('history safety', '생활건강::몸 건강정보', 'published')"
+  ).run().lastInsertRowid);
+  const context = { params: Promise.resolve({ id: String(topicId) }) };
+  const patch = (status: string) => patchTopic(new Request(`http://localhost/api/topics/${topicId}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }),
+  }), context);
+  const remove = () => deleteTopic(new Request(`http://localhost/api/topics/${topicId}`, { method: "DELETE" }), context);
+  try {
+    assert.equal((await remove()).status, 409, "published topic without history must not be deleted");
+    assert.equal((await patch("archived")).status, 409, "missing history must not be bypassed through archive");
+    conn.prepare("UPDATE topics SET status = 'scheduled' WHERE id = ?").run(topicId);
+    assert.equal((await patch("review_done")).status, 409);
+    assert.equal((await remove()).status, 409);
+    const unsentDraftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
+    conn.prepare(
+      "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-01', 'morning', 'pending')"
+    ).run(unsentDraftId);
+    assert.equal((await patch("published")).status, 200);
+    assert.equal((await patch("archived")).status, 409, "published + pending must not lose its protection through archive");
+    conn.prepare("DELETE FROM drafts WHERE id = ?").run(unsentDraftId);
+    conn.prepare("UPDATE topics SET status = 'scheduled' WHERE id = ?").run(topicId);
+    for (const status of ["submitted_unverified", "pending"]) {
+      const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title) VALUES (?, 'draft')").run(topicId).lastInsertRowid);
+      conn.prepare(
+        "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-01', 'morning', ?)"
+      ).run(draftId, status);
+    }
+    assert.equal((await patch("review_done")).status, 409, "older submitted drafts must also block reverting");
+    assert.equal((await remove()).status, 409);
+    conn.prepare("UPDATE topics SET status = 'published' WHERE id = ?").run(topicId);
+    assert.equal((await patch("archived")).status, 200);
+    const statuses = conn.prepare(
+      "SELECT ps.status FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?"
+    ).all(topicId);
+    assert.deepEqual(statuses, [{ status: "submitted_unverified" }], "archive drops only unsent slots");
+    assert.equal((await patch("queued")).status, 409);
+  } finally {
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+  for (const id of ["0", "-1", "bad"]) {
+    assert.equal((await deleteTopic(new Request("http://localhost/api/topics/test", { method: "DELETE" }), {
+      params: Promise.resolve({ id }),
+    })).status, 400);
+  }
+  assert.equal((await remove()).status, 404);
+}
+
+async function testReservationCancellationRollback() {
+  const conn = db();
+  const topicId = Number(conn.prepare(
+    "INSERT INTO topics (title, category, status) VALUES ('rollback safety', '생활건강::몸 건강정보', 'scheduled')"
+  ).run().lastInsertRowid);
+  try {
+    const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
+    conn.prepare(
+      "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-01', 'morning', 'pending')"
+    ).run(draftId);
+    conn.exec(`CREATE TEMP TRIGGER test_block_schedule_delete BEFORE DELETE ON publish_schedules
+      BEGIN SELECT RAISE(ABORT, 'test schedule removal failure'); END`);
+    await assert.rejects(patchTopic(new Request(`http://localhost/api/topics/${topicId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "review_done" }),
+    }), { params: Promise.resolve({ id: String(topicId) }) }), /test schedule removal failure/);
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId), { status: "scheduled" });
+    assert.deepEqual(conn.prepare("SELECT status FROM publish_schedules WHERE draft_id = ?").get(draftId), { status: "pending" });
+  } finally {
+    conn.exec("DROP TRIGGER IF EXISTS test_block_schedule_delete");
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+function testReservationScheduleSafety() {
+  const conn = db();
+  const topicIds: number[] = [];
+  const protectedDrafts: number[] = [];
+  let latestSafeDraftId = 0;
+  try {
+    for (const status of ["processing", "submitted", "submitted_unverified", "failed", "pending", null]) {
+      const topicId = Number(conn.prepare(
+        "INSERT INTO topics (title, category, status) VALUES ('schedule safety', '생활건강::몸 건강정보', 'review_done')"
+      ).run().lastInsertRowid);
+      topicIds.push(topicId);
+      const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
+      if (status) {
+        if (status !== "pending") protectedDrafts.push(draftId);
+        conn.prepare(
+          "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-01', 'morning', ?)"
+        ).run(draftId, status);
+      }
+      // Only the latest draft may be scheduled, but older submission history must still block it.
+      const latestDraftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
+      if (status === "pending") latestSafeDraftId = latestDraftId;
+    }
+    const before = protectedDrafts.map((id) => conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(id));
+    const now = new Date("2098-12-01T00:00:00.000Z");
+    const preview = previewSchedules(now);
+    assert.equal(preview.scheduled.length, 2);
+    assert.ok(preview.scheduled.some((item) => item.draft_id === latestSafeDraftId));
+    assert.ok(!preview.scheduled.some((item) => topicIds.slice(0, 4).includes(item.topic_id)));
+    const plan = planAndPersistSchedules(now);
+    assert.equal(plan.scheduled, 2);
+    assert.equal(plan.remaining, 0);
+    assert.deepEqual(conn.prepare("SELECT status FROM publish_schedules WHERE draft_id = ?").get(latestSafeDraftId), { status: "pending" });
+    assert.deepEqual(protectedDrafts.map((id) => conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(id)), before);
+    for (const id of topicIds.slice(0, 4)) {
+      assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(id), { status: "review_done" });
+      assert.equal((conn.prepare(
+        "SELECT count(*) AS count FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?"
+      ).get(id) as { count: number }).count, 1);
+    }
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicIds[4]), { status: "scheduled" });
+    assert.equal((conn.prepare(
+      "SELECT count(*) AS count FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?"
+    ).get(topicIds[4]) as { count: number }).count, 1, "older pending drafts must not also be registered");
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicIds[5]), { status: "scheduled" });
+  } finally {
+    for (const id of topicIds) conn.prepare("DELETE FROM topics WHERE id = ?").run(id);
+  }
+}
+
+function testReservationCardControls() {
+  const conn = db();
+  const cases = [
+    { topicStatus: "scheduled", statuses: ["pending"], blocked: false },
+    ...["processing", "submitted", "submitted_unverified", "failed"].map((status) => ({
+      topicStatus: "scheduled", statuses: [status], blocked: true,
+    })),
+    { topicStatus: "scheduled", statuses: [], blocked: true },
+    { topicStatus: "scheduled", statuses: ["submitted", "pending"], blocked: true },
+    { topicStatus: "review_done", statuses: ["failed"], blocked: true },
+    { topicStatus: "published", statuses: ["submitted"], blocked: true },
+  ];
+  for (const { topicStatus, statuses, blocked } of cases) {
+    const topicId = Number(conn.prepare(
+      "INSERT INTO topics (title, category, status) VALUES ('예약 테스트', '생활건강::몸 건강정보', ?)"
+    ).run(topicStatus).lastInsertRowid);
+    try {
+      for (const status of statuses.length ? statuses : [null]) {
+        const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
+        if (status) conn.prepare(
+          "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-01', 'morning', ?)"
+        ).run(draftId, status);
+      }
+      const topic = listTopics().find((item) => item.id === topicId) as TopicRow;
+      const html = renderToStaticMarkup(createElement(TopicCard, {
+        topic, creating: null, now: 0, isNew: false, selected: false, publishProgress: null,
+        onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onDelete() {},
+      }));
+      const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+      const deletion = buttons.find((match) => match[1].includes("카드 삭제"));
+      assert.ok(deletion);
+      assert.equal(deletion[1].includes('disabled=""'), blocked, `${topicStatus}: ${statuses}`);
+      if (topicStatus === "scheduled") {
+        const revert = buttons.find((match) => match[2].includes("예약 대기 취소"));
+        assert.ok(revert);
+        assert.equal(revert[1].includes('disabled=""'), blocked, `${topicStatus}: ${statuses}`);
+      }
+      if (blocked) {
+        assert.ok(html.includes(`id="topic-${topicId}-reservation-notice"`));
+        assert.ok(deletion[1].includes(`aria-describedby="topic-${topicId}-reservation-notice"`));
+      }
+      assert.ok(html.includes(`href="/edit/${topic.draft_id}"`), "draft remains viewable");
+    } finally {
+      conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+    }
+  }
+}
+
 async function testTopicStatusTransitions() {
   assert.equal(canTransitionTopicStatus("review", "review_done"), true);
   assert.equal(canTransitionTopicStatus("scheduled", "review_done"), true);
@@ -1786,6 +2023,7 @@ function testHomePureHelpers() {
     draft_id: null,
     scheduled_at: null,
     schedule_status: null,
+    reservation_block_reason: null,
     naver_post_url: null,
     topic_source: null,
     topic_intent: null,

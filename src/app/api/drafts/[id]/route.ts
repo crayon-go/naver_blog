@@ -64,7 +64,7 @@ export async function PATCH(
   if (fields.length === 0) return NextResponse.json({ ok: true, experience_metadata: experienceMetadata });
   if (current && (current.topic_status === "scheduled" || current.topic_status === "published")) {
     return NextResponse.json(
-      { error: "예약 또는 발행 상태의 초안은 수정할 수 없습니다. 예약을 검토 완료 상태로 되돌린 뒤 수정해주세요." },
+      { error: "예약 또는 발행 상태의 초안은 수정할 수 없습니다. 미등록 대기만 홈에서 취소한 뒤 수정할 수 있습니다. 이미 등록된 글은 네이버에서 확인해주세요." },
       { status: 409 }
     );
   }

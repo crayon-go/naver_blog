@@ -27,6 +27,7 @@ export interface TopicRow {
   suggestion_reason: string | null;
   competition_score: number | null;
   competition_summary: string | null;
+  reservation_block_reason: string | null;
 }
 
 export type Status = TopicRow["status"];

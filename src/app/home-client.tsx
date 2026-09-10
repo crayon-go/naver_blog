@@ -359,29 +359,41 @@ export default function HomeClient({
   async function deleteTopic(topicId: number, status: TopicStatus) {
     let msg = "이 주제 카드를 삭제할까요?";
     if (status === "review_done") {
-      msg = "검토 완료된 초안을 삭제할까요? 아직 네이버에 등록되지 않은 항목입니다.";
+      msg = "검토 완료된 초안을 삭제할까요? 등록 이력이 있으면 삭제되지 않습니다.";
     } else if (status === "scheduled") {
       msg =
-        "예약 등록된 카드를 삭제할까요?\n" +
-        "이 작업은 대시보드에서만 삭제하며, 네이버에 이미 예약된 글은 자동으로 지워지지 않습니다.\n" +
-        "필요하면 네이버 블로그 관리 페이지에서 직접 예약발행 목록을 정리해주세요.";
+        "미등록 예약 대기와 초안을 삭제할까요?\n" +
+        "등록 중이거나 등록 이력이 있으면 삭제되지 않습니다. 네이버의 글은 변경하지 않습니다.";
     }
     if (!confirm(msg)) return;
-    setTopics((prev) => prev.filter((t) => t.id !== topicId));
-    clearNewMark(topicId);
-    await fetch(`/api/topics/${topicId}`, { method: "DELETE" });
+    try {
+      const res = await fetch(`/api/topics/${topicId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.error ?? `HTTP ${res.status}`);
+      }
+      setTopics((prev) => prev.filter((t) => t.id !== topicId));
+      clearNewMark(topicId);
+    } catch (err) {
+      alert(`삭제 실패: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    await fetchTopics();
   }
 
   async function revertScheduled(topicId: number) {
-    const res = await fetch(`/api/topics/${topicId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "review_done" }),
-    });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      alert(`되돌리기 실패: ${j.error ?? `HTTP ${res.status}`}`);
-      return;
+    if (!confirm("네이버 미등록 대기를 취소하고 검토 완료로 되돌릴까요?\n다음 예약 등록 시 새 시간이 배정됩니다. 이미 등록 중이거나 등록 이력이 있으면 취소되지 않습니다.")) return;
+    try {
+      const res = await fetch(`/api/topics/${topicId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "review_done" }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.error ?? `HTTP ${res.status}`);
+      }
+    } catch (err) {
+      alert(`예약 대기 취소 실패: ${err instanceof Error ? err.message : String(err)}`);
     }
     await fetchTopics();
   }
