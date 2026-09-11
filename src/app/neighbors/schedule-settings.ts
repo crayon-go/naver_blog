@@ -1,0 +1,58 @@
+import { DEFAULT_COMMENT_INTERVAL_SECONDS, DEFAULT_LIKE_INTERVAL_SECONDS } from "@/lib/automation-interval";
+
+export type ScheduleKind =
+  | "neighbor-feed-like"
+  | "neighbor-search-like"
+  | "neighbor-comment"
+  | "neighbor-search-comment"
+  | "neighbor-request";
+
+export const SCHEDULE_KINDS: ScheduleKind[] = [
+  "neighbor-feed-like", "neighbor-search-like", "neighbor-comment", "neighbor-search-comment", "neighbor-request",
+];
+
+export interface ScheduleInfo {
+  kind: ScheduleKind;
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  params: Record<string, unknown>;
+  lastRunDate: string | null;
+  lastKeyword: string | null;
+  lastKeywordAt: string | null;
+}
+
+// Defaults for missing persisted fields match automation-schedule.ts. Saved values stay unchanged.
+const DEFAULT_PARAMS: Record<ScheduleKind, Record<string, unknown>> = {
+  "neighbor-feed-like": { targetCount: 20, intervalSeconds: DEFAULT_LIKE_INTERVAL_SECONDS },
+  "neighbor-search-like": { keyword: "", targetCount: 20, intervalSeconds: DEFAULT_LIKE_INTERVAL_SECONDS },
+  "neighbor-comment": {
+    targetOrder: "rotation", sortType: "updated", freshSharePercent: 30, visitCount: 10,
+    commentTemplates: [], aiComment: true, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
+  },
+  "neighbor-search-comment": {
+    keyword: "", visitCount: 5, commentTemplates: [], aiComment: true, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
+  },
+  "neighbor-request": { keyword: "", limit: 30, intervalSeconds: 60, groupName: "그룹1", messages: [] },
+};
+
+export function validSchedule(value: unknown): value is ScheduleInfo {
+  if (!value || typeof value !== "object") return false;
+  const s = value as ScheduleInfo;
+  return SCHEDULE_KINDS.includes(s.kind) && typeof s.enabled === "boolean" &&
+    Number.isInteger(s.hour) && s.hour >= 0 && s.hour <= 23 &&
+    Number.isInteger(s.minute) && s.minute >= 0 && s.minute <= 59 &&
+    Boolean(s.params) && typeof s.params === "object" && !Array.isArray(s.params);
+}
+
+export function scheduleValues(s: ScheduleInfo, params = s.params) {
+  const normalized = Object.fromEntries(Object.entries(DEFAULT_PARAMS[s.kind]).map(([key, fallback]) =>
+    [key, params[key] === undefined ? fallback : params[key]]
+  ));
+  // Rotation does not use list sorting; the UI represents it as a single strategy.
+  if (s.kind === "neighbor-comment" && normalized.targetOrder !== "list") {
+    normalized.targetOrder = "rotation";
+    normalized.sortType = "updated";
+  }
+  return { enabled: s.enabled, hour: s.hour, minute: s.minute, params: normalized };
+}

@@ -26,6 +26,8 @@ import {
   statusLabel,
 } from "./components";
 import { useAutomation, usePersistedState } from "./use-automation";
+import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../settings-request";
+import { SCHEDULE_KINDS, scheduleValues, validSchedule, type ScheduleInfo, type ScheduleKind } from "./schedule-settings";
 import {
   COMMENT_JITTER_MS,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
@@ -159,32 +161,6 @@ function commentStrategyParams(strategy: "rotation" | "updated" | "added") {
     targetOrder: strategy === "rotation" ? "rotation" : "list",
     sortType: strategy === "added" ? "added" : "updated",
   };
-}
-
-// 자동실행 스케줄 — 자동화 5종 각자 "매일 HH:MM" (서버 automation-schedule.ts와 계약).
-type ScheduleKind =
-  | "neighbor-feed-like"
-  | "neighbor-search-like"
-  | "neighbor-comment"
-  | "neighbor-search-comment"
-  | "neighbor-request";
-
-const SCHEDULE_KINDS: ScheduleKind[] = [
-  "neighbor-feed-like",
-  "neighbor-search-like",
-  "neighbor-comment",
-  "neighbor-search-comment",
-  "neighbor-request",
-];
-
-interface ScheduleInfo {
-  kind: ScheduleKind;
-  enabled: boolean;
-  hour: number;
-  minute: number;
-  lastRunDate: string | null;
-  lastKeyword: string | null;
-  lastKeywordAt: string | null;
 }
 
 type NeighborTab = "overview" | "request" | "like" | "comment" | "roadmap";
@@ -479,31 +455,55 @@ export default function NeighborsPage() {
   const [schedules, setSchedules] = useState<Record<string, ScheduleInfo> | null>(null);
   const [scheduleRuns, setScheduleRuns] = useState<Record<string, AutomationRunEntry[]>>({});
   const [scheduleSaveState, setScheduleSaveState] = useState<Record<string, "saving" | "saved" | "error" | null>>({});
+  const [confirmedSchedules, setConfirmedSchedules] = useState<Record<string, ScheduleInfo> | null>(null);
+  const confirmedSchedulesRef = useRef<Record<string, ScheduleInfo>>({});
+  const [scheduleRequests] = useState(createSettingsRequestGuard);
+  const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
+  const [scheduleErrors, setScheduleErrors] = useState<Record<string, string | undefined>>({});
 
-  // 서버 소유 필드(lastRunDate·자동 선정 키워드·최근 실행)만 갱신하고 사용자의 편집 중 값은 보존한다.
+  // Poll confirmed values without overwriting unsaved edits or a newer save response.
   const loadSchedules = useCallback(async () => {
+    if (scheduleRequests.isSaving()) return;
+    const ticket = scheduleRequests.beginRead();
+    if (!ticket) return;
     try {
-      const res = await fetch("/api/neighbors/schedules", { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch("/api/neighbors/schedules", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
       const data = (await res.json()) as {
         schedules: ScheduleInfo[];
         runs?: Record<string, AutomationRunEntry[]>;
+        error?: string;
       };
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (!Array.isArray(data.schedules) || !data.schedules.every(validSchedule) ||
+          !SCHEDULE_KINDS.every((kind) => data.schedules.some((s) => s.kind === kind))) {
+        throw new Error("자동실행 설정 응답이 올바르지 않습니다.");
+      }
+      if (!scheduleRequests.canApplyRead(ticket)) return;
+      const previous = confirmedSchedulesRef.current;
+      const confirmed = Object.fromEntries(data.schedules.map((s) => [s.kind, s]));
+      confirmedSchedulesRef.current = confirmed;
+      setConfirmedSchedules(confirmed);
       setSchedules((prev) => {
-        const next: Record<string, ScheduleInfo> = { ...(prev ?? {}) };
+        const next: Record<string, ScheduleInfo> = {};
         for (const s of data.schedules) {
-          const cur = next[s.kind];
-          next[s.kind] = cur
-            ? { ...cur, lastRunDate: s.lastRunDate, lastKeyword: s.lastKeyword, lastKeywordAt: s.lastKeywordAt }
-            : s;
+          next[s.kind] = mergeSettingsDraft(prev?.[s.kind], previous[s.kind], s);
         }
         return next;
       });
+      setScheduleLoadError(null);
+      setScheduleErrors({});
+      setScheduleSaveState((prev) => Object.fromEntries(
+        Object.entries(prev).map(([kind, state]) => [kind, state === "error" ? null : state])
+      ));
       if (data.runs) setScheduleRuns(data.runs);
-    } catch {
-      // 조회 실패는 치명적이지 않음
+    } catch (error) {
+      if (scheduleRequests.canApplyRead(ticket)) {
+        setScheduleLoadError(`자동실행 설정 조회 실패: ${error instanceof Error ? error.message : String(error)}. 표시값은 마지막 서버 확인값입니다.`);
+      }
+    } finally {
+      scheduleRequests.endRead(ticket);
     }
-  }, []);
+  }, [scheduleRequests]);
   // 진행 중 실행이 있으면 10초로 좁혀 '경과 시간'이 실시간에 가깝게 갱신되도록.
   const anyScheduleRunning = Object.values(scheduleRuns).some((list) =>
     list.some((run) => run.status === "running")
@@ -521,7 +521,7 @@ export default function NeighborsPage() {
     setSchedules((prev) => (prev?.[kind] ? { ...prev, [kind]: { ...prev[kind], ...patch } } : prev));
   }
 
-  // 자동실행 params = 각 패널의 현재 UI 설정 스냅샷. 설정이 바뀌면 아래 동기화 effect가 서버로 밀어넣는다.
+  // 패널 입력은 편집값이다. 명시적으로 저장하기 전에는 서버 설정을 바꾸지 않는다.
   // 검색 2종의 keyword는 실행 직전 서버가 자동 선정하며, 여기 값은 선정 실패 시 fallback.
   const scheduleParams: Record<ScheduleKind, Record<string, unknown>> = {
     "neighbor-feed-like": { targetCount: likeTargetCount, intervalSeconds: likeInterval },
@@ -554,45 +554,96 @@ export default function NeighborsPage() {
     },
   };
 
-  // 스케줄(플래그·시각) 또는 패널 설정(params)이 바뀌면 디바운스 후 서버에 저장.
-  // 첫 로드 시점의 스냅샷은 저장하지 않는다 — 변경이 있어야 PUT.
-  const scheduleSyncRef = useRef<Record<string, string>>({});
-  useEffect(() => {
-    if (!schedules) return;
-    const timer = window.setTimeout(() => {
-      for (const kind of SCHEDULE_KINDS) {
-        const s = schedules[kind];
-        if (!s) continue;
-        const payload = JSON.stringify({
-          kind,
-          enabled: s.enabled,
-          hour: s.hour,
-          minute: s.minute,
-          params: scheduleParams[kind],
-        });
-        if (scheduleSyncRef.current[kind] === undefined) {
-          scheduleSyncRef.current[kind] = payload;
-          continue;
-        }
-        if (scheduleSyncRef.current[kind] === payload) continue;
-        scheduleSyncRef.current[kind] = payload;
-        setScheduleSaveState((prev) => ({ ...prev, [kind]: "saving" }));
-        fetch("/api/neighbors/schedules", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: payload,
-        })
-          .then((res) => setScheduleSaveState((prev) => ({ ...prev, [kind]: res.ok ? "saved" : "error" })))
-          .catch(() => setScheduleSaveState((prev) => ({ ...prev, [kind]: "error" })));
+  async function saveSchedule(kind: ScheduleKind) {
+    const s = schedules?.[kind];
+    if (!s || !scheduleRequests.beginSave(kind)) return;
+    const payload = { kind, ...scheduleValues(s, scheduleParams[kind]) };
+    setScheduleSaveState((prev) => ({ ...prev, [kind]: "saving" }));
+    setScheduleErrors((prev) => ({ ...prev, [kind]: undefined }));
+    let failed = false;
+    try {
+      const res = await fetch("/api/neighbors/schedules", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (!validSchedule(data.schedule) || data.schedule.kind !== kind) throw new Error("저장 응답이 올바르지 않습니다.");
+      const confirmed: ScheduleInfo = data.schedule;
+      confirmedSchedulesRef.current = { ...confirmedSchedulesRef.current, [kind]: confirmed };
+      setConfirmedSchedules(confirmedSchedulesRef.current);
+      setSchedules((prev) => prev?.[kind] ? {
+        ...prev,
+        [kind]: mergeSettingsDraft(prev[kind], s, confirmed),
+      } : prev);
+      setScheduleSaveState((prev) => ({ ...prev, [kind]: "saved" }));
+    } catch (error) {
+      failed = true;
+      setScheduleSaveState((prev) => ({ ...prev, [kind]: "error" }));
+      setScheduleErrors((prev) => ({ ...prev, [kind]: `저장 결과를 확인하지 못했습니다: ${error instanceof Error ? error.message : String(error)}` }));
+    } finally {
+      scheduleRequests.endSave(kind);
+    }
+    if (failed) await loadSchedules();
+  }
+
+  function restoreSchedule(kind: ScheduleKind) {
+    const s = confirmedSchedulesRef.current[kind];
+    if (!s || scheduleSaveState[kind] === "saving") return;
+    setSchedules((prev) => ({ ...prev, [kind]: s }));
+    setScheduleSaveState((prev) => ({ ...prev, [kind]: null }));
+    setScheduleErrors((prev) => ({ ...prev, [kind]: undefined }));
+    const p = scheduleValues(s).params;
+    const number = (key: string, set: (value: number) => void) => {
+      if (typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
+    };
+    const boolean = (key: string, set: (value: boolean) => void) => {
+      if (typeof p[key] === "boolean") set(p[key]);
+    };
+    const texts = (key: string, set: (value: string[]) => void) => {
+      if (Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
+    };
+    if (typeof p.keyword === "string") {
+      const keyword = p.keyword;
+      setSelectedKeyword(keyword);
+      if (keyword) setKeywords((prev) => prev.includes(keyword) ? prev : [...prev, keyword]);
+    }
+    if (kind === "neighbor-request") {
+      number("limit", setRequestCount);
+      number("intervalSeconds", setRequestInterval);
+      texts("messages", setRequestMessages);
+      if (typeof p.groupName === "string") {
+        const group = p.groupName;
+        setSelectedGroup(group);
+        setGroups((prev) => prev.includes(group) ? prev : [...prev, group]);
       }
-    }, 800);
-    return () => window.clearTimeout(timer);
-  });
+    } else if (kind === "neighbor-feed-like") {
+      number("targetCount", setLikeTargetCount);
+      number("intervalSeconds", setLikeInterval);
+    } else if (kind === "neighbor-search-like") {
+      number("targetCount", setSearchLikeTargetCount);
+      number("intervalSeconds", setSearchLikeInterval);
+    } else if (kind === "neighbor-comment") {
+      number("visitCount", setCommentVisitCount);
+      number("intervalSeconds", setCommentInterval);
+      number("freshSharePercent", setCommentFreshShare);
+      texts("commentTemplates", setCommentTemplates);
+      boolean("aiComment", setCommentAi);
+      if (p.targetOrder === "rotation") setCommentStrategy("rotation");
+      else if (p.targetOrder === "list") setCommentStrategy(p.sortType === "added" ? "added" : "updated");
+    } else {
+      number("visitCount", setSearchCommentVisitCount);
+      number("intervalSeconds", setSearchCommentInterval);
+      texts("commentTemplates", setCommentTemplates);
+      boolean("aiComment", setSearchCommentAi);
+    }
+  }
 
   // 각 패널에 들어가는 자동실행 설정 박스.
   function autoRunBox(kind: ScheduleKind, accent: string, opts?: { keyword?: boolean; extraNote?: string }) {
     const s = schedules?.[kind];
-    if (!s) return null;
+    const confirmed = confirmedSchedules?.[kind];
+    if (!s || !confirmed) return <p className="text-xs text-zinc-500">서버 설정을 확인한 뒤 변경할 수 있습니다.</p>;
     return (
       <AutoRunSettings
         enabled={s.enabled}
@@ -604,12 +655,18 @@ export default function NeighborsPage() {
         autoKeyword={opts?.keyword ? { keyword: s.lastKeyword, at: s.lastKeywordAt } : null}
         extraNote={opts?.extraNote}
         saveState={scheduleSaveState[kind]}
+        confirmed={confirmed}
+        dirty={!settingsEqual(scheduleValues(s, scheduleParams[kind]), scheduleValues(confirmed))}
+        error={scheduleErrors[kind]}
+        onSave={() => void saveSchedule(kind)}
+        onRestore={() => restoreSchedule(kind)}
+        onReload={() => void loadSchedules()}
         runs={scheduleRuns[kind]}
       />
     );
   }
 
-  const enabledScheduleCount = Object.values(schedules ?? {}).filter((s) => s.enabled).length;
+  const enabledScheduleCount = confirmedSchedules ? Object.values(confirmedSchedules).filter((s) => s.enabled).length : null;
 
   const requestHandled =
     requestProgress.requested + requestProgress.alreadyNeighbor + requestProgress.alreadyPending + requestProgress.skipped + requestProgress.failed;
@@ -657,6 +714,13 @@ export default function NeighborsPage() {
       <main className="mx-auto max-w-7xl px-6 py-6">
         <section className="space-y-6">
           <NeighborTabNav active={activeTab} onChange={setActiveTab} />
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">자동실행 설정은 각 패널의 ‘설정 저장’을 눌러 반영합니다. 키워드·댓글 문구를 공유하는 다른 패널도 저장 전에는 변경되지 않습니다.</p>
+          {scheduleLoadError && (
+            <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+              {scheduleLoadError}
+              <button onClick={() => void loadSchedules()} className="ml-2 underline">서버 설정 다시 확인</button>
+            </div>
+          )}
 
           <Panel
             icon={<Search className="h-5 w-5" />}
@@ -1374,7 +1438,7 @@ function NeighborOverview({
   status: NeighborStatus | null;
   running: string | null;
   selectedKeyword: string;
-  autoRunEnabled: number;
+  autoRunEnabled: number | null;
   logs: number;
 }) {
   const stats = [
@@ -1383,7 +1447,7 @@ function NeighborOverview({
     { label: "실행 상태", value: status?.runningLabel ?? "대기", desc: running || "현재 실행 중인 이웃 자동화 없음" },
     { label: "7일 하트", value: `${status?.activitySummary?.likes7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.feedLikes7d ?? 0} · 검색 ${status?.activitySummary?.searchLikes7d ?? 0}` },
     { label: "7일 댓글", value: `${status?.activitySummary?.comments7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.neighborComments7d ?? 0} · 검색 ${status?.activitySummary?.searchComments7d ?? 0}` },
-    { label: "자동실행 ON", value: `${autoRunEnabled}/5`, desc: `최근 화면 로그 ${logs}개` },
+    { label: "자동실행 ON", value: autoRunEnabled === null ? "확인 중" : `${autoRunEnabled}/5`, desc: `최근 화면 로그 ${logs}개` },
   ];
   return (
     <div className="space-y-3">

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Rocket, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { createSettingsRequestGuard } from "./settings-request";
 
 interface AutopilotConfig {
   enabled: boolean;
@@ -60,20 +61,34 @@ export function AutopilotControl() {
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [requests] = useState(createSettingsRequestGuard);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
 
-  async function loadConfig() {
+  const loadConfig = useCallback(async () => {
+    if (requests.isSaving()) return;
+    const ticket = requests.beginRead();
+    if (!ticket) return;
     try {
-      const res = await fetch("/api/autopilot", { cache: "no-store" });
-      if (res.ok) setCfg((await res.json()) as AutopilotConfig);
-    } catch {
-      // 무시
+      const res = await fetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (typeof data.enabled !== "boolean" || !Number.isInteger(data.hour)) throw new Error("설정 응답이 올바르지 않습니다.");
+      if (!requests.canApplyRead(ticket)) return;
+      setCfg(data as AutopilotConfig);
+      setConfigError(null);
+      setSaved(false);
+    } catch (error) {
+      if (requests.canApplyRead(ticket)) setConfigError(`설정 조회 실패: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      requests.endRead(ticket);
     }
-  }
+  }, [requests]);
 
   useEffect(() => {
     const timer = window.setTimeout(loadConfig, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [loadConfig]);
 
   // 드롭다운이 열려 있거나 실행 중이면 5초마다 갱신 — "진행 중인지 알 수 없는" 상태를 없앤다.
   const serverRunning = cfg?.preview?.running ?? false;
@@ -81,22 +96,34 @@ export function AutopilotControl() {
     if (!open && !serverRunning) return;
     const timer = window.setInterval(loadConfig, 5_000);
     return () => window.clearInterval(timer);
-  }, [open, serverRunning]);
+  }, [open, serverRunning, loadConfig]);
 
-  async function patch(next: Partial<AutopilotConfig>) {
+  async function patch(next: Partial<Pick<AutopilotConfig, "enabled" | "hour">>) {
+    if (!cfg || !requests.beginSave("autopilot")) return;
     setSaving(true);
+    setSaved(false);
+    setConfigError(null);
+    let failed = false;
     try {
       const res = await fetch("/api/autopilot", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(next),
+        signal: AbortSignal.timeout(15_000),
       });
-      if (res.ok) setCfg((await res.json()) as AutopilotConfig);
-    } catch {
-      // 무시
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (typeof data.enabled !== "boolean" || !Number.isInteger(data.hour)) throw new Error("설정 응답이 올바르지 않습니다.");
+      setCfg(data as AutopilotConfig);
+      setSaved(true);
+    } catch (error) {
+      failed = true;
+      setConfigError(`저장 결과를 확인하지 못했습니다: ${error instanceof Error ? error.message : String(error)}. 표시값은 마지막 서버 확인값입니다.`);
     } finally {
+      requests.endSave("autopilot");
       setSaving(false);
     }
+    if (failed) await loadConfig();
   }
 
   async function runNow() {
@@ -143,7 +170,7 @@ export function AutopilotControl() {
         ) : (
           <>
             <Rocket className={cn("h-3.5 w-3.5", enabled && "animate-pulse")} />
-            {enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
+            {configError ? "자동 실행 설정 확인 필요" : enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
           </>
         )}
       </button>
@@ -155,8 +182,14 @@ export function AutopilotControl() {
               <X className="h-3 w-3" />
             </button>
           </div>
+          {configError && (
+            <div role="alert" className="mb-2 rounded-md bg-red-50 p-2 text-xs text-red-700 dark:bg-red-950 dark:text-red-300">
+              <p>{configError}</p>
+              <button onClick={() => void loadConfig()} disabled={saving} className="mt-1 underline disabled:opacity-50">서버 설정 다시 확인</button>
+            </div>
+          )}
           {!cfg ? (
-            <p className="py-3 text-center text-[11px] text-zinc-400">불러오는 중...</p>
+            !configError && <p className="py-3 text-center text-[11px] text-zinc-400">불러오는 중...</p>
           ) : (
             <div className="space-y-3">
               {cfg.tickerBoot && <TickerBootNotice boot={cfg.tickerBoot} />}
@@ -186,6 +219,10 @@ export function AutopilotControl() {
                 </select>
               </div>
 
+              <p role="status" aria-live="polite" className="text-xs text-zinc-500">
+                {saving ? "설정 저장 중..." : saved && !configError ? "설정 저장 완료" : "표시값은 마지막으로 확인한 서버 설정입니다."}
+              </p>
+
               <p className="text-[10px] leading-snug text-zinc-400">
                 생성·예약 개수는 메인의 &lsquo;하루 발행 설정&rsquo;을 따릅니다 — 내일 예약분이 하루 발행 수에 모자라면
                 그 부족분만큼 글을 만들어 내일 슬롯을 채웁니다.
@@ -201,7 +238,7 @@ export function AutopilotControl() {
 
               <button
                 onClick={runNow}
-                disabled={running || serverRunning}
+                disabled={running || serverRunning || saving}
                 className="w-full rounded-md border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
               >
                 {serverRunning ? "실행 진행 중… (아래 로그 참고)" : running ? "실행 시작 중..." : "지금 1회 실행"}

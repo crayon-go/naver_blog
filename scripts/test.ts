@@ -14,6 +14,10 @@ import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topic
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TopicCard } from "../src/app/home/topic-card";
+import { AutoRunSettings } from "../src/app/neighbors/components";
+import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../src/app/settings-request";
+import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/neighbors/schedule-settings";
+import { PUT as putNeighborSchedule } from "../src/app/api/neighbors/schedules/route";
 import { GET as getDraft, PATCH as patchDraft } from "../src/app/api/drafts/[id]/route";
 import { inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
 import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-blog-competition";
@@ -207,6 +211,10 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: rolls back a cancelled slot if removal fails", fn: testReservationCancellationRollback },
   { name: "scheduler: preserves attempted reservation history instead of retrying", fn: testReservationScheduleSafety },
   { name: "home: disables unsafe reservation controls in rendered cards", fn: testReservationCardControls },
+  { name: "settings: rejects stale polls and overlapping saves", fn: testSettingsRequestOrder },
+  { name: "settings: preserves drafts while accepting confirmed values", fn: testSettingsDraftMerge },
+  { name: "settings: renders unsaved, saving, saved and failed states", fn: testSettingsFeedback },
+  { name: "settings: saves canonical schedules without changing execution rules", fn: testScheduleSettingsRoundTrip },
   { name: "topics: enforces status transition rules", fn: testTopicStatusTransitions },
   { name: "topics: requires quality and representative image for review completion", fn: testReviewCompletionGate },
   { name: "topics: only syncs verified submissions as published", fn: testVerifiedPublishSync },
@@ -1428,6 +1436,136 @@ function testReservationCardControls() {
     } finally {
       conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
     }
+  }
+}
+
+function testSettingsRequestOrder() {
+  const guard = createSettingsRequestGuard();
+  const initial = guard.beginRead();
+  assert.ok(initial);
+  assert.equal(guard.canApplyRead(initial), true);
+  assert.equal(guard.beginRead(), null, "slow polls must not be invalidated by the next timer tick");
+  assert.equal(guard.canApplyRead(initial), true);
+  assert.equal(guard.beginSave("autopilot"), true);
+  assert.equal(guard.beginSave("autopilot"), false, "rapid repeat clicks must not send a second write");
+  assert.equal(guard.canApplyRead(initial), false);
+  const duringSave = guard.beginRead();
+  assert.equal(guard.canApplyRead(duringSave), false);
+  guard.endSave("autopilot");
+  assert.equal(guard.canApplyRead(initial), false, "old GET must not overwrite the acknowledged save");
+  assert.equal(guard.canApplyRead(duringSave), false);
+  const latest = guard.beginRead();
+  assert.ok(latest, "post-save reconciliation must not wait for an obsolete slow GET");
+  guard.endRead(initial);
+  assert.equal(guard.canApplyRead(initial), false, "out-of-order polls must not restore stale values");
+  assert.equal(guard.canApplyRead(latest), true);
+  guard.endRead(latest);
+
+  assert.equal(guard.beginSave("feed-like"), true);
+  assert.equal(guard.beginSave("search-like"), true);
+  guard.endSave("feed-like");
+  assert.equal(guard.isSaving(), true);
+  assert.equal(guard.canApplyRead(guard.beginRead()), false);
+  guard.endSave("search-like");
+  assert.equal(guard.isSaving(), false);
+  const recovered = guard.beginRead();
+  assert.ok(recovered);
+  assert.equal(guard.canApplyRead(recovered), true);
+  guard.endRead(recovered);
+  assert.ok(guard.beginRead(), "a completed or failed read must allow a retry");
+  assert.equal(guard.beginSave("feed-like"), true, "the same value may be retried after failure");
+  guard.endSave("feed-like");
+}
+
+function testSettingsDraftMerge() {
+  const previous = { enabled: false, hour: 8, minute: 17, params: { targetCount: 20 }, lastRunDate: null as string | null };
+  const confirmed = { ...previous, hour: 9, lastRunDate: "2026-09-12" };
+  assert.deepEqual(mergeSettingsDraft(undefined, undefined, confirmed), confirmed);
+  assert.deepEqual(mergeSettingsDraft(previous, previous, confirmed), confirmed, "unedited controls follow the server");
+  const edited = { ...previous, enabled: true };
+  assert.deepEqual(mergeSettingsDraft(edited, previous, confirmed), { ...confirmed, enabled: true, hour: 8, minute: 17 });
+  assert.deepEqual(mergeSettingsDraft(edited, edited, { ...confirmed, enabled: true }), { ...confirmed, enabled: true }, "save acknowledgement supplies canonical values");
+  const newer = { ...edited, hour: 10 };
+  assert.equal(mergeSettingsDraft(newer, edited, confirmed).hour, 10, "a newer edit survives an earlier save response");
+  assert.equal(settingsEqual({ a: ["hello", "world"], b: { enabled: false } }, { b: { enabled: false }, a: ["hello", "world"] }), true);
+  assert.equal(settingsEqual(["hello", "world"], ["world", "hello"]), false);
+  assert.equal(settingsEqual({ targetCount: 20 }, { targetCount: 30 }), false, "local params cannot masquerade as server params");
+  assert.equal(settingsEqual({ missing: undefined }, {}), false);
+  for (const kind of SCHEDULE_KINDS) {
+    const empty: ScheduleInfo = { kind, enabled: false, hour: 8, minute: 17, params: {}, lastRunDate: null, lastKeyword: null, lastKeywordAt: null };
+    assert.equal(validSchedule(empty), true);
+    const restored = scheduleValues(empty);
+    assert.equal(restored.params[SCHEDULE_COUNT_PARAM[kind].key], SCHEDULE_COUNT_PARAM[kind].fallback);
+    assert.equal(settingsEqual(restored, scheduleValues({ ...empty, params: restored.params })), true, "restored defaults are not unsaved changes");
+    assert.equal(validSchedule({ ...empty, params: [] }), false);
+  }
+  const partial: ScheduleInfo = { kind: "neighbor-comment", enabled: true, hour: 8, minute: 17, params: { visitCount: 41, sortType: "added" }, lastRunDate: null, lastKeyword: null, lastKeywordAt: null };
+  assert.deepEqual(scheduleValues(partial).params, {
+    targetOrder: "rotation", sortType: "updated", freshSharePercent: 30, visitCount: 41,
+    commentTemplates: [], aiComment: true, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
+  });
+}
+
+function testSettingsFeedback() {
+  const base = {
+    enabled: false, hour: 8, minute: 17, accent: "accent-violet-600",
+    confirmed: { enabled: true, hour: 9, minute: 17 },
+    dirty: true, onChange() {}, onSave() {}, onRestore() {}, onReload() {},
+  };
+  const unsaved = renderToStaticMarkup(createElement(AutoRunSettings, base));
+  assert.match(unsaved, /변경사항 미저장/);
+  assert.match(unsaved, /마지막 서버 확인값: ON/);
+  assert.match(unsaved, /기준 시각 9시 17분/);
+  assert.match(unsaved, /<option value="17" selected="">17분<\/option>/);
+  assert.doesNotMatch(unsaved, /설정 저장 완료/);
+  const saving = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, saveState: "saving" }));
+  assert.match(saving, /설정 저장 중/);
+  assert.match(saving, /<input[^>]*disabled=""/);
+  assert.match(saving, /<button[^>]*disabled=""[^>]*>저장 중/);
+  const saved = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, dirty: false, saveState: "saved" }));
+  assert.match(saved, /설정 저장 완료/);
+  assert.match(saved, /role="status"/);
+  const newerEdit = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, saveState: "saved" }));
+  assert.match(newerEdit, /변경사항 미저장/);
+  assert.doesNotMatch(newerEdit, /설정 저장 완료/);
+  const failed = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, saveState: "error", error: "저장 결과 확인 불가" }));
+  assert.match(failed, /role="alert"/);
+  assert.match(failed, /다시 저장/);
+  assert.match(failed, /서버 설정 다시 확인/);
+  assert.doesNotMatch(failed, /설정 저장 완료/);
+  assert.match(failed, /OFF 저장은 이미 시작된 작업을 취소하지 않습니다/);
+}
+
+async function testScheduleSettingsRoundTrip() {
+  const conn = db();
+  const key = "automation_schedule_neighbor-feed-like";
+  const before = conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
+  const send = (enabled: boolean, hour = 8) => putNeighborSchedule(new Request("http://localhost/api/neighbors/schedules", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "neighbor-feed-like", enabled, hour, minute: 17, params: { targetCount: 21, intervalSeconds: 60 } }),
+  }));
+  try {
+    assert.equal((await send(false)).status, 200);
+    const response = await send(true);
+    assert.equal(response.status, 200);
+    const { schedule } = await response.json();
+    assert.equal(schedule.enabled, true);
+    assert.equal(schedule.minute, 17);
+    assert.deepEqual(schedule.params, { targetCount: 21, intervalSeconds: 60 });
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    assert.equal(schedule.lastRunDate, today, "enabling still skips the current day");
+    const savedValue = (conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value;
+    assert.equal((await send(false, 99)).status, 400);
+    assert.equal((conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value, savedValue);
+    const disabled = await (await send(false)).json();
+    assert.equal(disabled.schedule.enabled, false);
+    assert.equal(disabled.schedule.lastRunDate, today);
+  } finally {
+    if (before) conn.prepare("UPDATE settings SET value = ? WHERE key = ?").run(before.value, key);
+    else conn.prepare("DELETE FROM settings WHERE key = ?").run(key);
+    conn.prepare("DELETE FROM operation_logs WHERE id > ?").run(logStart);
   }
 }
 
