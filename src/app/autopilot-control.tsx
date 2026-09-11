@@ -191,7 +191,7 @@ export function AutopilotControl() {
                 그 부족분만큼 글을 만들어 내일 슬롯을 채웁니다.
               </p>
               <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
-                생성된 글은 사람 검수 없이 바로 예약됩니다 — 품질 점검 미달 글만 검토 목록에 남습니다.
+                제목·본문·필수 이미지가 준비된 글은 사람 검수 없이 예약됩니다. 미완료 이미지는 다음 실행에서 다시 만듭니다.
               </p>
               <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
                 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 설정합니다.

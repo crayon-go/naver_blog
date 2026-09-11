@@ -1,14 +1,15 @@
 // 자동 운전(autopilot) 엔진 — 사람 개입 없이 하루 1회 "글 업로드" 파이프라인을 끝까지 굴린다.
 //
 // 보충 기준은 단 하나: 메인의 '하루 발행 설정'(daily_publish_count)이다.
-// "내일 예약된 글 + 이번 실행에서 예약으로 전환될 글(생성 중~검토 완료)"이 하루 발행 수에
+// "내일 예약된 글 + 생성 대기·진행 중·준비 완료 글"이 하루 발행 수에
 // 못 미치면 그 부족분만 자동 추천으로 채운다. 별도의 재고 하한(minCandidates)은 없앴다
 // (2026-08-29 사용자 결정 — 기준이 두 개면 내일 몫이 비는 날이 생긴다).
 //
 // 하루 한 번 도는 일:
+//   ⓪ 저장된 초안의 누락 이미지를 먼저 재개. 복구되지 않은 글은 보충 재고에서 제외.
 //   ① 내일 몫 부족 → 자동 추천(suggest)으로 부족분만 queued 토픽 보충
 //   ② queued 토픽 → 초안 + 썸네일 생성
-//   ③ review → review_done 자동 승격 (품질 게이트 통과분만 — 사람 검수는 기본으로 거치지 않는다.
+//   ③ review → review_done 자동 승격 (제목·본문·필수 이미지가 준비된 글만 — 사람 검수는 기본으로 거치지 않는다.
 //      2026-08-30 사용자 결정: 자동 발행은 무검수가 당연한 기본이라 on/off 옵션을 없앴다.)
 //   ④ planAndPersistSchedules → runScheduledRegistrations 로 네이버 예약발행
 //      (스케줄러가 내일부터 슬롯을 채우므로 ①의 보충분이 곧 내일 발행분이 된다)
@@ -28,11 +29,12 @@ import { db, getSettings, setSetting } from "./db";
 import { listRecentOperations, logOperation } from "./operation-log";
 import { runningNeighborJob, type NeighborRunEntry } from "./neighbor-job";
 import { startPublishJob, runningPublishJob } from "./publish-job";
-import { waitForJobFinal } from "./job-registry";
+import { findRunningJob, waitForJobFinal } from "./job-registry";
 import { SUGGEST_CATEGORIES, categorySuggestWeight } from "./anthropic";
 import { reviewCompletionIssues } from "./topic-state";
-import { startDraftGeneration } from "./draft-generation";
-import { startImageGeneration } from "./image-generation";
+import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
+import { getImageGenerationJob, startImageGeneration } from "./image-generation";
+import { currentDraftImageOperation } from "./draft-image-lock";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -59,7 +61,7 @@ export interface AutopilotPreview {
 }
 
 export interface AutopilotPlanStep {
-  type: "suggest" | "draft-images" | "promote-review" | "publish";
+  type: "resume-images" | "suggest" | "draft-images" | "promote-review" | "publish";
   label: string;
   count: number;
   enabled: boolean;
@@ -220,13 +222,31 @@ export function getAutopilotPreview(): AutopilotPreview {
   const lowQualityReview = qualityRows.filter((row) => isLowQualityReport(row.qualityReport)).length;
   const warnings: string[] = [];
   const plan: AutopilotPlanStep[] = [];
+  const pending = loadPendingTopics();
+  const resumable = pending.filter((topic) =>
+    topic.status !== "drafting" &&
+    topic.draft_title?.trim() && topic.body_md?.trim() &&
+    (topic.status === "queued" || topic.status === "thumbnailing" || reviewCompletionIssues(topic.id).length > 0)
+  ).length;
+  const newDraftCount = pending.filter((topic) =>
+    topic.status === "queued" && !(topic.draft_title?.trim() && topic.body_md?.trim())
+  ).length;
+  const ready = pending.filter((topic) => topic.status !== "drafting" && reviewCompletionIssues(topic.id).length === 0);
 
   if (isAutopilotRunning()) warnings.push("자동 실행이 이미 진행 중입니다.");
   if (runningPublishJob()) warnings.push("예약 등록 작업이 실행 중입니다.");
   // 이웃 자동화와 예약발행은 같은 네이버 세션 락을 쓴다 — 겹치면 발행이 양보·대기한다.
   if (runningNeighborJob()) warnings.push("이웃 자동화가 실행 중입니다.");
-  if (lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다(품질 게이트가 보류시킵니다).`);
+  if (lowQualityReview > 0) warnings.push(`검토 대기 글 중 품질 점검 낮음 ${lowQualityReview}건이 있습니다. 품질 점수는 자동 예약 보류 조건이 아닙니다.`);
 
+  plan.push({
+    type: "resume-images",
+    label: "기존 초안·이미지 이어서 처리",
+    count: resumable,
+    enabled: resumable > 0,
+    detail: "기존 글과 정상 이미지는 유지합니다. 복구 후에도 준비되지 않은 글은 보충 재고에서 제외합니다.",
+    warnings: [],
+  });
   plan.push({
     type: "suggest",
     label: "주제 추천 보충",
@@ -236,26 +256,25 @@ export function getAutopilotPreview(): AutopilotPreview {
       suggestNeed > 0
         ? `내일 예약 ${tomorrowScheduled}/${daily} · 예약 전 재고 ${publishCandidates} → ${suggestNeed}개 보충`
         : `내일 몫이 채워져 있습니다 (예약 ${tomorrowScheduled} + 재고 ${publishCandidates} ≥ 하루 ${daily}건).`,
-    warnings: [],
+    warnings: resumable > 0 ? ["기존 이미지 복구 결과에 따라 실제 보충 수가 줄어들 수 있습니다."] : [],
   });
   plan.push({
     type: "draft-images",
     label: "초안·이미지 생성",
-    count: count("queued"),
-    enabled: count("queued") > 0,
-    detail: count("queued") > 0 ? "queued 주제를 순차 처리" : "대기 주제가 없습니다.",
-    warnings: count("queued") > 3 ? ["여러 건 처리 시 이미지 생성 시간이 길 수 있습니다."] : [],
+    count: newDraftCount,
+    enabled: newDraftCount > 0,
+    detail: newDraftCount > 0 ? "저장된 초안이 없는 대기 주제를 순차 처리합니다." : "새로 작성할 대기 주제가 없습니다.",
+    warnings: newDraftCount > 3 ? ["여러 건 처리 시 이미지 생성 시간이 길 수 있습니다."] : [],
   });
   plan.push({
     type: "promote-review",
     label: "자동 검수 승격",
-    count: count("review"),
-    enabled: count("review") > 0,
-    detail: "품질 게이트를 통과한 review 글을 review_done으로 승격",
-    warnings: lowQualityReview > 0 ? [`품질 점검 낮음 ${lowQualityReview}건은 보류되어 사람 검수를 기다립니다.`] : [],
+    count: ready.filter((topic) => topic.status !== "review_done").length,
+    enabled: ready.some((topic) => topic.status !== "review_done"),
+    detail: "제목·본문·필수 이미지가 준비된 글을 검토 완료로 넘깁니다.",
+    warnings: [],
   });
-  // review 글도 ③에서 승격되므로 발행 후보에 포함 — 단 품질 미달분은 보류되니 뺀 추정치.
-  const publishCount = count("review_done") + Math.max(0, count("review") - lowQualityReview);
+  const publishCount = ready.length;
   plan.push({
     type: "publish",
     label: "예약 등록",
@@ -384,8 +403,18 @@ async function tickAutopilot() {
   }
 }
 
+interface AutopilotServices {
+  startDraftGeneration: typeof startDraftGeneration;
+  startImageGeneration: typeof startImageGeneration;
+  waitForGenerationJob: typeof waitForGenerationJob;
+  runSuggest: typeof runSuggest;
+  runPublishViaJob: typeof runPublishViaJob;
+}
+
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
-export async function runAutopilotOnce() {
+export async function runAutopilotOnce(services: AutopilotServices = {
+  startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
+}) {
   const startedAtMs = Date.now();
   globalThis.__autopilotStartedAt__ = startedAtMs;
   logOperation({
@@ -398,6 +427,18 @@ export async function runAutopilotOnce() {
   // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
   const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0 };
 
+  // Recover saved work before deciding how many new topics are needed.
+  let generationPaused = false;
+  try {
+    const recovered = await resumeIncompleteImages(services);
+    generationPaused = recovered.paused;
+    if (recovered.failed > 0 || recovered.paused) hasFailures = true;
+  } catch (err) {
+    generationPaused = true;
+    hasFailures = true;
+    logFail("미완료 이미지 재개", err);
+  }
+
   // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
   // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
   // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — pipeline이 새 queued를
@@ -405,6 +446,7 @@ export async function runAutopilotOnce() {
   const pipelineBefore = pendingPipelineCount();
   try {
     for (let attempt = 1; attempt <= 3; attempt++) {
+      if (generationPaused) break;
       const { daily, tomorrowScheduled, pipeline, need } = computeSuggestNeed();
       if (need <= 0) {
         if (attempt === 1) {
@@ -421,11 +463,11 @@ export async function runAutopilotOnce() {
         status: "progress",
         message: `내일 예약 ${tomorrowScheduled}/${daily} + 예약 전 재고 ${pipeline} → 자동 추천(${need}개 목표${attempt > 1 ? `, ${attempt}차 재시도` : ""})`,
       });
-      await runSuggest(need);
+      await services.runSuggest(need);
     }
     const finalNeed = computeSuggestNeed();
     counts.suggested = Math.max(0, finalNeed.pipeline - pipelineBefore);
-    if (finalNeed.need > 0) {
+    if (!generationPaused && finalNeed.need > 0) {
       hasFailures = true;
       logOperation({
         kind: "publish",
@@ -440,7 +482,7 @@ export async function runAutopilotOnce() {
 
   // ② queued 토픽 → 초안 + 썸네일 생성 ---------------------------------------
   try {
-    const drafts = await generateQueuedDrafts();
+    const drafts = generationPaused ? { total: 0, failed: 0 } : await generateQueuedDrafts(services);
     counts.drafted = drafts.total - drafts.failed;
     counts.draftFailed = drafts.failed;
     if (drafts.failed > 0) hasFailures = true;
@@ -449,9 +491,7 @@ export async function runAutopilotOnce() {
     logFail("초안·썸네일 생성", err);
   }
 
-  // ③ 자동 검수: 품질 게이트 통과분만 review → review_done 승격 ---------------
-  // 사람 검수는 거치지 않는다(자동 발행의 기본). 다만 품질 게이트 미달 글은 승격하지 않고
-  // review에 남겨 사람 검수를 기다린다 — 저품질 글이 무검수로 나가는 것만 막는 최소 장치.
+  // ③ 제목·본문·필수 이미지가 준비된 글만 review → review_done 승격.
   try {
     const { promoted, held } = promoteReviewToDone();
     counts.promoted = promoted;
@@ -459,7 +499,7 @@ export async function runAutopilotOnce() {
       logOperation({
         kind: "publish",
         status: held > 0 ? "warn" : "progress",
-        message: `자동 검수: 승격 ${promoted}건${held > 0 ? `, 품질 게이트 보류 ${held}건(사람 검수 필요)` : ""}`,
+        message: `자동 검수: 승격 ${promoted}건${held > 0 ? `, 준비 미완료 ${held}건(이미지는 다음 실행에서 재시도)` : ""}`,
       });
     }
   } catch (err) {
@@ -472,7 +512,7 @@ export async function runAutopilotOnce() {
   // 직접 planAndPersistSchedules/runScheduledRegistrations를 호출하면 사용자 발행과
   // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
   try {
-    const summary = await runPublishViaJob();
+    const summary = await services.runPublishViaJob();
     counts.published = summary.success;
     counts.publishFailed = summary.failed;
     if (summary.failed > 0) hasFailures = true;
@@ -510,8 +550,7 @@ function logFail(stage: string, err: unknown) {
 
 // 보충 필요량 = 하루 발행 설정 − 내일 예약 수 − 예약 전 재고.
 // "내일 슬롯을 하루 발행 수만큼 채웠는가"만 본다 — 오늘 발행분·모레 이후 예약은 세지 않는다.
-// 예약 전 재고(queued~review_done)를 빼는 이유: 이 글들은 이번 실행 ④에서 내일 슬롯부터
-// 채워지므로, 안 빼면 검수 대기 글이 쌓일 때마다 중복 생성이 폭주한다.
+// 생성 대기·진행 중·준비 완료 글은 차감하되, 복구되지 않은 초안은 차감하지 않는다.
 function computeSuggestNeed(): { daily: number; tomorrowScheduled: number; pipeline: number; need: number } {
   const daily = getSettings().daily_publish_count;
   const tomorrowScheduled = tomorrowScheduledCount();
@@ -534,15 +573,70 @@ function tomorrowScheduledCount(): number {
   return row.cnt;
 }
 
-// 아직 예약으로 전환되지 않은 파이프라인 글 수 (queued → 생성 중 → 검토 → 검토 완료).
-function pendingPipelineCount(): number {
-  const row = db()
+function loadPendingTopics() {
+  return db()
     .prepare(
-      `SELECT COUNT(*) AS cnt FROM topics
-       WHERE status IN ('queued','drafting','thumbnailing','review','review_done')`
+      `SELECT t.id, t.title, t.status, d.id AS draft_id, d.title AS draft_title, d.body_md
+       FROM topics t
+       LEFT JOIN drafts d ON d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
+       WHERE t.status IN ('queued','drafting','thumbnailing','review','review_done')
+         AND NOT EXISTS (
+           SELECT 1 FROM publish_schedules ps JOIN drafts previous ON previous.id = ps.draft_id
+           WHERE previous.topic_id = t.id
+         )
+       ORDER BY t.sort_order, t.id`
     )
-    .get() as { cnt: number };
-  return row.cnt;
+    .all() as { id: number; title: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
+}
+
+// Failed/incomplete saved drafts are not usable stock; live work still counts to avoid overfilling.
+function pendingPipelineCount(): number {
+  return loadPendingTopics().filter((topic) =>
+    (topic.status === "queued" && !(topic.draft_title?.trim() && topic.body_md?.trim())) ||
+    getDraftGenerationJob(topic.id)?.status === "running" ||
+    (topic.draft_id != null && getImageGenerationJob(topic.draft_id)?.status === "running") ||
+    reviewCompletionIssues(topic.id).length === 0
+  ).length;
+}
+
+async function resumeIncompleteImages(services: AutopilotServices): Promise<{ failed: number; paused: boolean }> {
+  let failed = 0;
+  const topics = loadPendingTopics();
+  if (findRunningJob((job) => job.kind === "draft" || job.kind === "thumbnails") ||
+      topics.some((topic) => topic.draft_id != null && currentDraftImageOperation(topic.draft_id))) {
+    logOperation({ kind: "images", status: "warn", message: "진행 중인 생성 작업이 있어 새 생성은 다음 실행으로 미룹니다." });
+    return { failed, paused: true };
+  }
+  for (const topic of topics) {
+    if (findRunningJob((job) => job.kind === "draft" || job.kind === "thumbnails") ||
+        (topic.draft_id != null && currentDraftImageOperation(topic.draft_id) &&
+          getImageGenerationJob(topic.draft_id)?.status !== "running")) {
+      logOperation({ kind: "images", status: "warn", message: "진행 중인 생성 작업이 있어 새 생성은 다음 실행으로 미룹니다.", topicId: topic.id });
+      return { failed, paused: true };
+    }
+    if (!topic.draft_id || !topic.draft_title?.trim() || !topic.body_md?.trim() || topic.status === "drafting") continue;
+    if (reviewCompletionIssues(topic.id).length === 0 && getImageGenerationJob(topic.draft_id)?.status !== "running") {
+      db().prepare("UPDATE topics SET status = 'review' WHERE id = ? AND status IN ('queued','thumbnailing')").run(topic.id);
+      continue;
+    }
+    let job: import("./job-registry").Job | undefined;
+    try {
+      // A completed draft may have been left queued after a late completion/error. Never rewrite it.
+      db().prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ? AND status = 'queued'").run(topic.id);
+      logOperation({ kind: "images", status: "progress", message: `미완료 이미지 이어 만들기: ${topic.title}`, topicId: topic.id, draftId: topic.draft_id });
+      const result = services.startImageGeneration(topic.draft_id, { onlyMissing: true });
+      if (!result.ok) throw new Error(result.error);
+      job = result.job;
+      await services.waitForGenerationJob(job, 13 * 60 * 1000, `이미지 재개(draft ${topic.draft_id})`);
+      if (reviewCompletionIssues(topic.id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않아 보충 재고에서 제외합니다.");
+    } catch (err) {
+      failed++;
+      logFail(`이미지 재개(토픽 ${topic.id})`, err);
+      // Waiting may time out while the generator is still writing. Do not start overlapping work.
+      if (job?.status === "running") return { failed, paused: true };
+    }
+  }
+  return { failed, paused: false };
 }
 
 // 자기 자신의 /api/topics/suggest를 호출해 queued 토픽을 보충.
@@ -588,20 +682,22 @@ function suggestZeroReason(data: { skipped?: string; dedupeRejected?: { against:
 }
 
 // queued 토픽 각각에 대해 공통 generation service로 초안 → 이미지를 순차 생성.
-async function generateQueuedDrafts(): Promise<{ total: number; failed: number }> {
-  const topics = db()
-    .prepare("SELECT id, title FROM topics WHERE status = 'queued' ORDER BY sort_order, id")
-    .all() as { id: number; title: string }[];
+async function generateQueuedDrafts(services: AutopilotServices): Promise<{ total: number; failed: number }> {
+  const topics = loadPendingTopics().filter((topic) => topic.status === "queued");
 
   let failed = 0;
   // 타임아웃 조기 종료 시 시도조차 못 한 토픽을 "생성됨"으로 세지 않도록 시도 수를 센다.
   let attempted = 0;
   for (const t of topics) {
+    if (findRunningJob((job) => job.kind === "draft" || job.kind === "thumbnails")) {
+      logOperation({ kind: "images", status: "warn", message: "다른 생성 작업이 시작되어 나머지 생성은 다음 실행으로 미룹니다." });
+      return { total: attempted, failed };
+    }
     attempted++;
     try {
-      const draftJob = startDraftGeneration(t.id);
+      const draftJob = services.startDraftGeneration(t.id);
       if (!draftJob.ok) throw new Error(draftJob.error);
-      await waitForGenerationJob(draftJob.job, 6 * 60 * 1000, `초안(토픽 ${t.id})`);
+      await services.waitForGenerationJob(draftJob.job, 6 * 60 * 1000, `초안(토픽 ${t.id})`);
       // 초안이 끝나면 토픽은 thumbnailing 상태가 된다. 방금 만든 draft id를 찾는다.
       const draft = db()
         .prepare("SELECT id FROM drafts WHERE topic_id = ? ORDER BY id DESC LIMIT 1")
@@ -611,9 +707,9 @@ async function generateQueuedDrafts(): Promise<{ total: number; failed: number }
         failed++;
         continue;
       }
-      const imageJob = startImageGeneration(draft.id);
+      const imageJob = services.startImageGeneration(draft.id, { onlyMissing: true });
       if (!imageJob.ok) throw new Error(imageJob.error);
-      await waitForGenerationJob(imageJob.job, 13 * 60 * 1000, `이미지(draft ${draft.id})`);
+      await services.waitForGenerationJob(imageJob.job, 13 * 60 * 1000, `이미지(draft ${draft.id})`);
     } catch (err) {
       // 한 토픽이 실패해도 다음 토픽으로.
       logFail(`초안·썸네일(토픽 ${t.id})`, err);
@@ -625,10 +721,7 @@ async function generateQueuedDrafts(): Promise<{ total: number; failed: number }
   return { total: attempted, failed };
 }
 
-// review 상태 토픽을 품질 게이트 통과분만 review_done으로 승격(gated 자동 검수).
-// 과거에는 품질 무관 전건 승격이라 저품질 글이 무검수 발행됐다(2026-07 감사 P4).
-// 게이트: overallScore ≥ 70, bad 체크 0건, safetyScore ≥ 80.
-// 미달 글은 review에 남아 사람 검수를 기다린다 — 파이프라인은 통과분만으로 계속 돈다.
+// 필수 내용과 이미지가 준비된 글만 승격한다. 품질 점수 정책은 바꾸지 않는다.
 function promoteReviewToDone(): { promoted: number; held: number } {
   const rows = db()
     .prepare("SELECT id FROM topics WHERE status = 'review'")
@@ -637,6 +730,9 @@ function promoteReviewToDone(): { promoted: number; held: number } {
   const promote = db().prepare("UPDATE topics SET status = 'review_done' WHERE id = ? AND status = 'review'");
   let promoted = 0;
   for (const row of rows) {
+    const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(row.id) as { id: number | null };
+    if (getDraftGenerationJob(row.id)?.status === "running" ||
+        (draft.id != null && currentDraftImageOperation(draft.id))) continue;
     if (reviewCompletionIssues(row.id).length === 0) {
       promote.run(row.id);
       promoted++;

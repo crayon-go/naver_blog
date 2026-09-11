@@ -5,7 +5,7 @@ import path from "node:path";
 import { __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
 import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
-import type { BodyImagesPayload } from "../src/lib/db";
+import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
 import { db } from "../src/lib/db";
 import { buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
 import { normalizeNaverTags } from "../src/lib/tags";
@@ -34,7 +34,7 @@ import {
   parseIntervalSeconds,
   waitInterval,
 } from "../src/lib/automation-interval";
-import { getAutopilotPreview, listAutopilotRuns } from "../src/lib/autopilot";
+import { getAutopilotPreview, listAutopilotRuns, runAutopilotOnce } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
 import { listRewriteCandidates, suggestReplacementTitles, summarizeRewriteBacklog } from "../src/lib/rewrite-backlog";
 import { scoreRelatedPost } from "../src/lib/related-posts";
@@ -221,6 +221,9 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "backup: uses the configured data directory", fn: testBackupCustomDataDirectory },
   { name: "backup: detects a running local server", fn: testLocalServerDetection },
   { name: "generation: reuses running draft and image jobs", fn: testGenerationJobReuse },
+  { name: "images: resume generates only missing or invalid slots", fn: testImageResumeSlots },
+  { name: "images: resume preserves partial progress after errors", fn: testImageResumeProgress },
+  { name: "autopilot: recovers images before replenishing failed stock", fn: testAutopilotImageRecovery },
   { name: "generation: rejects invalid draft generation state", fn: testDraftGenerationStateGuard },
   { name: "autopilot: calls generation services without draft/image HTTP", fn: testAutopilotGenerationBoundary },
   { name: "sse-client: parses split, CRLF, and multiline events", fn: testSseClientParser },
@@ -1905,6 +1908,263 @@ async function testLocalServerDetection() {
   }
 }
 
+async function createResumeFixture(status: string, headings: string[]) {
+  const conn = db();
+  const body = `이미지 재개 테스트 본문\n\n${headings.map((heading) => `## ${heading}\n본문입니다.`).join("\n\n")}\n\n## 마무리\n마칩니다.`;
+  const topicId = Number(conn.prepare(
+    "INSERT INTO topics (title, category, status) VALUES ('이미지 재개 테스트', '생활건강::몸 건강정보', ?)"
+  ).run(status).lastInsertRowid);
+  const draftId = Number(conn.prepare(
+    "INSERT INTO drafts (topic_id, title, body_md) VALUES (?, '이미지 재개 테스트', ?)"
+  ).run(topicId, body).lastInsertRowid);
+  const dir = dataPath("thumbnails", String(draftId));
+  await fs.mkdir(dir, { recursive: true });
+  return { topicId, draftId, body, dir };
+}
+
+async function testImageResumeSlots() {
+  const conn = db();
+  const fixture = await createResumeFixture("thumbnailing", ["정상", "실패", "파일 없음", "바뀐 소제목", "다른 초안"]);
+  const { topicId, draftId, dir } = fixture;
+  try {
+    await fs.writeFile(path.join(dir, "cover.jpg"), "original cover");
+    await fs.writeFile(path.join(dir, "body-0.jpg"), "original body");
+    await fs.writeFile(path.join(dir, "old-heading.jpg"), "old heading");
+    const url = (name: string) => `/api/drafts/${draftId}/thumbnails/images/${name}`;
+    const images: BodyImage[] = [
+      { sectionIndex: -1, heading: "", status: "done", imageUrl: url("cover.jpg") },
+      { sectionIndex: 0, heading: "정상", status: "done", imageUrl: url("body-0.jpg") },
+      { sectionIndex: 1, heading: "실패", status: "failed", imageUrl: null },
+      { sectionIndex: 2, heading: "파일 없음", status: "done", imageUrl: url("missing.jpg") },
+      { sectionIndex: 3, heading: "옛 소제목", status: "done", imageUrl: url("old-heading.jpg") },
+      { sectionIndex: 4, heading: "다른 초안", status: "done", imageUrl: "/api/drafts/999999/thumbnails/images/other.jpg" },
+    ];
+    conn.prepare("INSERT INTO draft_body_images (draft_id, payload) VALUES (?, ?)").run(draftId, JSON.stringify({ images }));
+    const requested: number[][] = [];
+    const generate: NonNullable<NonNullable<Parameters<typeof startImageGeneration>[1]>["generate"]> = async function* (_context, sections) {
+      requested.push(sections.map((section) => section.sectionIndex));
+      for (const section of sections) {
+        const name = `new-${section.sectionIndex}.jpg`;
+        await fs.writeFile(path.join(dir, name), "generated");
+        yield { ...section, status: "done", imageUrl: url(name) };
+      }
+    };
+    const result = startImageGeneration(draftId, { onlyMissing: true, generate });
+    assert.ok(result.ok);
+    await waitForJobFinal(result.job);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(requested, [[1, 2, 3, 4]]);
+    assert.deepEqual(reviewCompletionIssues(topicId), []);
+    assert.equal(await fs.readFile(path.join(dir, "cover.jpg"), "utf8"), "original cover");
+    assert.equal(await fs.readFile(path.join(dir, "body-0.jpg"), "utf8"), "original body");
+    assert.deepEqual(conn.prepare("SELECT title, body_md FROM drafts WHERE id = ?").get(draftId), { title: "이미지 재개 테스트", body_md: fixture.body });
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId), { status: "review" });
+
+    const complete = startImageGeneration(draftId, { onlyMissing: true, generate });
+    assert.ok(complete.ok);
+    await waitForJobFinal(complete.job);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(requested.length, 1, "complete images must not call the generator");
+
+    const full = startImageGeneration(draftId, { generate });
+    assert.ok(full.ok);
+    await waitForJobFinal(full.job);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(requested[1], [-1, 0, 1, 2, 3, 4], "manual full regeneration keeps its existing behavior");
+  } finally {
+    removeJob(jobKey("thumbnails", draftId));
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+async function testImageResumeProgress() {
+  const conn = db();
+  const { topicId, draftId, dir } = await createResumeFixture("review", ["정상", "첫 복구", "나중 복구"]);
+  const url = (name: string) => `/api/drafts/${draftId}/thumbnails/images/${name}`;
+  try {
+    await fs.writeFile(path.join(dir, "kept.jpg"), "keep me");
+    conn.prepare("INSERT INTO draft_body_images (draft_id, payload) VALUES (?, ?)").run(draftId, JSON.stringify({
+      images: [{ sectionIndex: 0, heading: "정상", status: "done", imageUrl: url("kept.jpg") }],
+    }));
+    const first = startImageGeneration(draftId, {
+      onlyMissing: true,
+      generate: async function* (_context, sections) {
+        assert.deepEqual(sections.map((section) => section.sectionIndex), [-1, 1, 2]);
+        yield { ...sections[0], status: "failed", imageUrl: undefined, error: "temporary error" };
+        await fs.writeFile(path.join(dir, "recovered.jpg"), "first recovery");
+        yield { ...sections[1], status: "done", imageUrl: url("recovered.jpg") };
+        throw new Error("interrupted generator");
+      },
+    });
+    assert.ok(first.ok);
+    await assert.rejects(waitForJobFinal(first.job), /interrupted generator/);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(await fs.readFile(path.join(dir, "kept.jpg"), "utf8"), "keep me");
+    assert.equal(await fs.readFile(path.join(dir, "recovered.jpg"), "utf8"), "first recovery");
+    const second = startImageGeneration(draftId, {
+      onlyMissing: true,
+      generate: async function* (_context, sections) {
+        assert.deepEqual(sections.map((section) => section.sectionIndex), [-1, 2]);
+        for (const section of sections) {
+          const name = `last-${section.sectionIndex}.jpg`;
+          await fs.writeFile(path.join(dir, name), "last recovery");
+          yield { ...section, status: "done", imageUrl: url(name) };
+        }
+      },
+    });
+    assert.ok(second.ok);
+    await waitForJobFinal(second.job);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(reviewCompletionIssues(topicId), []);
+  } finally {
+    removeJob(jobKey("thumbnails", draftId));
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+async function testAutopilotImageRecovery() {
+  const conn = db();
+  const dailyBefore = conn.prepare("SELECT value FROM settings WHERE key = 'daily_publish_count'").get() as { value: string } | undefined;
+  const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
+  const startedBefore = globalThis.__autopilotStartedAt__;
+  const failed = await createResumeFixture("review", []);
+  const late = await createResumeFixture("thumbnailing", []);
+  const topicIds = [failed.topicId, late.topicId];
+  const draftIds = [failed.draftId, late.draftId];
+  let recoverFailing = false;
+  const imageCalls: number[] = [];
+  const suggestions: number[] = [];
+  const newDrafts: number[] = [];
+  const services: NonNullable<Parameters<typeof runAutopilotOnce>[0]> = {
+    startDraftGeneration(topicId) {
+      newDrafts.push(topicId);
+      const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md) VALUES (?, 'new draft', 'new body')").run(topicId).lastInsertRowid);
+      draftIds.push(draftId);
+      conn.prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ?").run(topicId);
+      const job = getOrCreateJob(jobKey("draft", topicId), "draft").job;
+      emitFinal(job, "done", "done", { draft_id: draftId });
+      return { ok: true, job, created: true };
+    },
+    startImageGeneration(draftId, options) {
+      assert.equal(options?.onlyMissing, true);
+      imageCalls.push(draftId);
+      return startImageGeneration(draftId, {
+        ...options,
+        generate: async function* (_context, sections) {
+          for (const section of sections) {
+            if (draftId === failed.draftId && !recoverFailing) {
+              yield { ...section, status: "failed", error: "retry later" };
+            } else {
+              const dir = dataPath("thumbnails", String(draftId));
+              await fs.mkdir(dir, { recursive: true });
+              await fs.writeFile(path.join(dir, "test.jpg"), "image");
+              yield { ...section, status: "done", imageUrl: `/api/drafts/${draftId}/thumbnails/images/test.jpg` };
+            }
+          }
+        },
+      });
+    },
+    async waitForGenerationJob(job) { await waitForJobFinal(job); },
+    async runSuggest(need) {
+      suggestions.push(need);
+      for (let i = 0; i < need; i++) {
+        topicIds.push(Number(conn.prepare("INSERT INTO topics (title, category, status) VALUES ('replacement', '생활건강::몸 건강정보', 'queued')").run().lastInsertRowid));
+      }
+    },
+    async runPublishViaJob() { return { success: 0, failed: 0, total: 0 }; },
+  };
+  try {
+    conn.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('daily_publish_count', '2')").run();
+    const before = getAutopilotPreview();
+    assert.equal(before.publishCandidates, 0);
+    assert.equal(before.plan.find((step) => step.type === "resume-images")?.count, 2);
+    await runAutopilotOnce(services);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(suggestions, [1], "failed saved work must not block replenishment");
+    assert.deepEqual(imageCalls, [failed.draftId, late.draftId, draftIds[2]]);
+    assert.deepEqual(newDrafts, [topicIds[2]], "saved drafts must never be rewritten");
+    assert.deepEqual(conn.prepare("SELECT body_md FROM drafts WHERE id = ?").get(late.draftId), { body_md: late.body });
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(late.topicId), { status: "review_done" });
+    assert.equal(getAutopilotPreview().publishCandidates, 2);
+
+    // Next run retries only the failed draft, not the completed drafts or their images.
+    await runAutopilotOnce(services);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(suggestions, [1]);
+    assert.equal(imageCalls.filter((id) => id === failed.draftId).length, 2);
+    assert.equal(imageCalls.filter((id) => id === late.draftId).length, 1);
+    recoverFailing = true;
+    await runAutopilotOnce(services);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(reviewCompletionIssues(failed.topicId), []);
+    assert.deepEqual(suggestions, [1]);
+    assert.equal(newDrafts.length, 1);
+
+    // A completed draft left queued is reused, and preview must not promise a rewrite.
+    conn.prepare("UPDATE topics SET status = 'queued' WHERE id = ?").run(failed.topicId);
+    const completedPreview = getAutopilotPreview();
+    assert.equal(completedPreview.plan.find((step) => step.type === "draft-images")?.count, 0);
+    assert.equal(completedPreview.plan.find((step) => step.type === "resume-images")?.count, 1);
+    const callsBefore = imageCalls.length;
+    await runAutopilotOnce(services);
+    assert.equal(imageCalls.length, callsBefore);
+    assert.equal(newDrafts.length, 1);
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(failed.topicId), { status: "review_done" });
+
+    // A later topic's live job must be detected before starting the first topic's recovery.
+    conn.prepare("DELETE FROM draft_body_images WHERE draft_id = ?").run(failed.draftId);
+    conn.prepare("UPDATE topics SET status = 'review' WHERE id = ?").run(failed.topicId);
+    const liveDraft = getOrCreateJob(jobKey("draft", late.topicId), "draft").job;
+    try {
+      await runAutopilotOnce(services);
+      assert.equal(imageCalls.length, callsBefore);
+      assert.deepEqual(suggestions, [1]);
+    } finally {
+      emitFinal(liveDraft, "cancelled", "cancelled", { message: "test cleanup" });
+      removeJob(liveDraft.key);
+    }
+
+    // A timed-out waiter must not release the running image job or create replacement work.
+    removeJob(jobKey("thumbnails", failed.draftId));
+    let timedOutJob: ReturnType<typeof getOrCreateJob>["job"] | undefined;
+    let timedOutLease: ReturnType<typeof tryAcquireDraftImageLock> = null;
+    try {
+      await runAutopilotOnce({
+        ...services,
+        startImageGeneration(draftId) {
+          assert.equal(draftId, failed.draftId);
+          timedOutLease = tryAcquireDraftImageLock(draftId, "test timeout");
+          assert.ok(timedOutLease);
+          timedOutJob = getOrCreateJob(jobKey("thumbnails", draftId), "thumbnails").job;
+          return { ok: true, job: timedOutJob, created: true };
+        },
+        async waitForGenerationJob() { throw new Error("test wait timed out"); },
+      });
+      assert.equal(timedOutJob?.status, "running");
+      assert.equal(currentDraftImageOperation(failed.draftId), "test timeout");
+      assert.equal(newDrafts.length, 1);
+      assert.deepEqual(suggestions, [1]);
+    } finally {
+      if (timedOutJob) {
+        emitFinal(timedOutJob, "cancelled", "cancelled", { message: "test cleanup" });
+        removeJob(timedOutJob.key);
+      }
+      if (timedOutLease) releaseDraftImageLock(timedOutLease);
+    }
+  } finally {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    for (const id of topicIds) {
+      removeJob(jobKey("draft", id));
+      conn.prepare("DELETE FROM topics WHERE id = ?").run(id);
+    }
+    for (const id of draftIds) removeJob(jobKey("thumbnails", id));
+    if (dailyBefore) conn.prepare("UPDATE settings SET value = ? WHERE key = 'daily_publish_count'").run(dailyBefore.value);
+    else conn.prepare("DELETE FROM settings WHERE key = 'daily_publish_count'").run();
+    conn.prepare("DELETE FROM operation_logs WHERE id > ?").run(logStart);
+    globalThis.__autopilotStartedAt__ = startedBefore;
+  }
+}
+
 function testGenerationJobReuse() {
   const topicId = 910001;
   const draftId = 910002;
@@ -1954,7 +2214,7 @@ function testDraftGenerationStateGuard() {
 async function testAutopilotGenerationBoundary() {
   const source = await fs.readFile(path.join(process.cwd(), "src", "lib", "autopilot.ts"), "utf8");
   assert.match(source, /startDraftGeneration\(t\.id\)/);
-  assert.match(source, /startImageGeneration\(draft\.id\)/);
+  assert.match(source, /startImageGeneration\(draft\.id, \{ onlyMissing: true \}\)/);
   assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/draft\//);
   assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/drafts\/.*thumbnails/);
   assert.doesNotMatch(source, /consumeSse/);
@@ -2657,7 +2917,7 @@ function testAutopilotPreview() {
 
 
 // 자동 발행은 사람 검수를 거치지 않는 것이 기본 — '검토 없이 예약 등록' 옵션은 없앴다(2026-08-30).
-// 승격은 항상 돌고, 품질 게이트 미달 글만 review에 남는다.
+// 승격은 항상 돌고, 제목·본문·필수 이미지가 준비되지 않은 글만 review에 남는다.
 async function testAutopilotAlwaysPromotes() {
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/autopilot.ts"), "utf8");
   assert.doesNotMatch(source, /skipReview|autopilot_skip_review/);
@@ -2665,7 +2925,7 @@ async function testAutopilotAlwaysPromotes() {
   assert.doesNotMatch(ui, /skipReview|검토 없이 예약 등록/);
   const step = getAutopilotPreview().plan.find((s) => s.type === "promote-review");
   assert.ok(step, "promote-review 단계가 있어야 한다");
-  assert.match(step.detail, /품질 게이트/);
+  assert.match(step.detail, /제목·본문·필수 이미지/);
   assert.equal(step.enabled, step.count > 0);
 }
 
