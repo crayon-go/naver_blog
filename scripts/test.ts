@@ -24,9 +24,9 @@ import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-
 import { analyzeDraftQuality, buildTitleCandidates } from "../src/lib/content-quality";
 import { buildBodyImagePrompt, buildRepresentativePrompt } from "../src/lib/thumbnails";
 import { analyzeTemplateRisk, safeCommentTemplates, summarizeTemplateRisks } from "../src/lib/neighbor-template-quality";
-import { isAccountLevelCommentBlock, pickCommentTemplate } from "../src/lib/naver-neighbor-comment";
+import { isAccountLevelCommentBlock, pickCommentTemplate, writeComment } from "../src/lib/naver-neighbor-comment";
 import { normalizePostIdentity, recordLikeHistory, hasRecentLikeHistory } from "../src/lib/neighbor-like-history";
-import { hasRecentSearchCommentForBlog, recordCommentAttempt } from "../src/lib/neighbor-comment-attempt-history";
+import { CommentSkippedError, hasCommentedOnPost, hasRecentSearchCommentForBlog, recordCommentAttempt, type CommentPostInput } from "../src/lib/neighbor-comment-attempt-history";
 import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
 import { classifyBuddyAddText } from "../src/lib/naver-neighbor";
 import {
@@ -252,6 +252,9 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
   { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
+  { name: "comments: shares successful post history across both sources and legacy tables", fn: testSharedCommentHistory },
+  { name: "comments: submits a post once across concurrent sources and button paths", fn: testConcurrentCommentWrites },
+  { name: "comments: releases failed writes and blocks unrecorded successful writes", fn: testCommentWriteFailures },
   { name: "neighbor-activity-summary: aggregates recent activity", fn: testNeighborActivitySummary },
   { name: "naver-neighbor: separates group-full errors from per-blog skips", fn: testBuddyAddClassification },
   { name: "autopilot: builds preview", fn: testAutopilotPreview },
@@ -2965,6 +2968,146 @@ function testNeighborCommentAttemptHistory() {
   });
   assert.equal(hasRecentSearchCommentForBlog("comment_test_blog"), true);
   conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run("comment_test_blog");
+}
+
+function testSharedCommentHistory() {
+  const conn = db();
+  const blogId = "shared_comment_test";
+  try {
+    recordCommentAttempt({ source: "neighbor", blogId, logNo: "100", status: "commented" });
+    assert.equal(hasCommentedOnPost(blogId, "100"), true);
+    assert.equal(hasRecentSearchCommentForBlog(blogId), false, "neighbor history must not extend the search-only blog cooldown");
+    recordCommentAttempt({ source: "search", blogId, logNo: "101", status: "commented" });
+    assert.equal(hasCommentedOnPost(blogId, "101"), true);
+    assert.equal(hasRecentSearchCommentForBlog(blogId), true);
+    for (const status of ["failed", "skipped", "no-new-post"] as const) {
+      recordCommentAttempt({ source: "search", blogId, logNo: "102", status });
+    }
+    assert.equal(hasCommentedOnPost(blogId, "102"), false);
+    assert.equal(hasCommentedOnPost("different_blog", "100"), false);
+    conn.prepare("UPDATE neighbor_comment_attempt_history SET attempted_at = '2000-01-01' WHERE blog_id = ?").run(blogId);
+    assert.equal(hasRecentSearchCommentForBlog(blogId), false);
+    assert.equal(hasCommentedOnPost(blogId, "101"), true, "post deduplication must outlive the blog cooldown");
+    conn.prepare("INSERT INTO search_comment_history (blog_id, log_no, post_url) VALUES (?, '103', 'https://blog.naver.com/test/103')").run(blogId);
+    conn.prepare("INSERT INTO neighbor_comment_history (blog_id, post_log_no, post_url, post_published_at) VALUES (?, '104', 'https://blog.naver.com/test/104', '2000-01-01')").run(blogId);
+    assert.equal(hasCommentedOnPost(blogId, "103"), true, "older search-only records remain protected");
+    assert.equal(hasCommentedOnPost(blogId, "104"), true, "older neighbor-only records remain protected");
+    assert.equal(hasCommentedOnPost(blogId, "105"), false, "another post on the same blog is not a duplicate");
+  } finally {
+    for (const table of ["neighbor_comment_attempt_history", "search_comment_history", "neighbor_comment_history"]) {
+      conn.prepare(`DELETE FROM ${table} WHERE blog_id = ?`).run(blogId);
+    }
+  }
+}
+
+function fakeCommentPage(options: { fallback?: boolean; onSubmit?: () => Promise<void>; failInput?: boolean } = {}) {
+  const calls = { opened: 0, submitted: 0 };
+  const open = {
+    first() { return this; },
+    async count() { return 1; },
+    async click() { calls.opened++; },
+  };
+  const input = {
+    last() { return this; },
+    async waitFor() { if (options.failInput) throw new Error("input unavailable"); },
+    async fill() {},
+    async evaluate() { return ""; },
+  };
+  const upload = {
+    first() { return this; },
+    async count() { return options.fallback ? 0 : 1; },
+    async click() { calls.submitted++; await options.onSubmit?.(); },
+  };
+  const fallback = { ...upload, filter() { return this; } };
+  const page = {
+    on() {}, off() {},
+    async waitForTimeout() {},
+    async evaluate() { return ""; },
+    locator(selector: string) {
+      if (selector.includes("write_textarea")) return input;
+      if (selector.includes("u_cbox_btn_upload")) return upload;
+      if (selector === "button") return fallback;
+      return open;
+    },
+  } as unknown as import("playwright").Page;
+  return { page, calls };
+}
+
+async function testConcurrentCommentWrites() {
+  const conn = db();
+  for (const fallback of [false, true]) {
+    const blogId = `comment_concurrent_${fallback ? "fallback" : "primary"}`;
+    const post: CommentPostInput = {
+      source: fallback ? "search" : "neighbor", blogId, logNo: "123456789",
+      postUrl: `https://blog.naver.com/${blogId}/123456789`, keyword: "테스트",
+    };
+    const other: CommentPostInput = { ...post, source: post.source === "search" ? "neighbor" : "search" };
+    let release!: () => void;
+    let entered!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    const submitting = new Promise<void>((resolve) => { entered = resolve; });
+    const first = fakeCommentPage({ fallback, onSubmit: async () => { entered(); await barrier; } });
+    const second = fakeCommentPage({ fallback: !fallback });
+    const writing = writeComment(first.page, "첫 댓글입니다.", post);
+    try {
+      await submitting;
+      assert.equal(hasCommentedOnPost(blogId, post.logNo), false, "history is recorded only after the existing success check");
+      await assert.rejects(Promise.race([writing, Promise.reject(new Error("outer timeout"))]), /outer timeout/);
+      await assert.rejects(writeComment(second.page, "중복 댓글입니다.", other), CommentSkippedError);
+      assert.deepEqual(second.calls, { opened: 0, submitted: 0 });
+      // The guard is post-specific: other posts retain their existing behavior.
+      const another = fakeCommentPage();
+      await writeComment(another.page, "다른 글 댓글입니다.", { ...other, logNo: "123456790", postUrl: `https://blog.naver.com/${blogId}/123456790` });
+      assert.equal(another.calls.submitted, 1);
+      release();
+      await writing;
+      assert.equal(first.calls.submitted, 1);
+      assert.equal(hasCommentedOnPost(blogId, post.logNo), true);
+      const history = conn.prepare(
+        "SELECT source, keyword, comment_text FROM neighbor_comment_attempt_history WHERE blog_id = ? AND log_no = ? AND status = 'commented'"
+      ).all(blogId, post.logNo);
+      assert.deepEqual(history, [{ source: post.source, keyword: "테스트", comment_text: "첫 댓글입니다." }]);
+      await assert.rejects(writeComment(second.page, "또 다른 댓글입니다.", other), CommentSkippedError);
+      assert.equal(second.calls.submitted, 0);
+    } finally {
+      release();
+      await writing;
+      conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run(blogId);
+    }
+  }
+}
+
+async function testCommentWriteFailures() {
+  const conn = db();
+  const post: CommentPostInput = { source: "search", blogId: "comment_failure_test", logNo: "123456789", postUrl: "https://blog.naver.com/comment_failure_test/123456789" };
+  try {
+    const unknown = fakeCommentPage();
+    await assert.rejects(writeComment(unknown.page, "댓글", { ...post, logNo: "" }), CommentSkippedError);
+    assert.deepEqual(unknown.calls, { opened: 0, submitted: 0 });
+    const broken = fakeCommentPage({ failInput: true });
+    await assert.rejects(writeComment(broken.page, "댓글", post), /입력창이 열리지/);
+    assert.equal(broken.calls.submitted, 0);
+    assert.equal(hasCommentedOnPost(post.blogId, post.logNo), false);
+    const retry = fakeCommentPage();
+    await writeComment(retry.page, "재시도 댓글", post);
+    assert.equal(retry.calls.submitted, 1);
+    assert.equal(hasCommentedOnPost(post.blogId, post.logNo), true);
+
+    conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run(post.blogId);
+    conn.exec(`CREATE TEMP TRIGGER test_comment_history_failure BEFORE INSERT ON neighbor_comment_attempt_history
+      BEGIN SELECT RAISE(ABORT, 'test history write failed'); END`);
+    const submitted = fakeCommentPage();
+    await assert.rejects(writeComment(submitted.page, "기록 실패 테스트", post), /test history write failed/);
+    assert.equal(submitted.calls.submitted, 1);
+    conn.exec("DROP TRIGGER test_comment_history_failure");
+    const duplicate = fakeCommentPage();
+    await assert.rejects(writeComment(duplicate.page, "다시 등록하면 안 됨", post), CommentSkippedError);
+    assert.equal(duplicate.calls.submitted, 0, "a successful write with failed local history must stay protected in this process");
+  } finally {
+    conn.exec("DROP TRIGGER IF EXISTS test_comment_history_failure");
+    conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id = ?").run(post.blogId);
+    globalThis.__commentPostClaims__?.delete(JSON.stringify([post.blogId, post.logNo]));
+  }
 }
 
 function testNeighborActivitySummary() {

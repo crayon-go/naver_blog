@@ -15,6 +15,8 @@ import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-
 import { db } from "./db";
 import {
   SEARCH_COMMENT_BLOG_COOLDOWN_DAYS,
+  CommentSkippedError,
+  hasCommentedOnPost,
   hasRecentSearchCommentForBlog,
   recordCommentAttempt,
 } from "./neighbor-comment-attempt-history";
@@ -131,7 +133,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       input.onEvent?.({ type: "candidate", index, blogId: post.blogId, url: postUrl });
 
       // 이미 댓글 단 글이면 진입 전에 건너뛴다 (blog_id+log_no 단위).
-      if (alreadyCommented(post.blogId, post.logNo)) {
+      if (hasCommentedOnPost(post.blogId, post.logNo)) {
         summary.skipped++;
         const message = "이미 댓글 단 글";
         recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword, status: "skipped", message });
@@ -151,7 +153,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       let accountBlocked = false;
       try {
         result = await withTimeout(
-          commentOnPost(context, postUrl, input.commentTemplates, Boolean(input.aiComment), input.onEvent, post.blogId),
+          commentOnPost(context, postUrl, input.commentTemplates, Boolean(input.aiComment), input.onEvent, post.blogId, post.logNo, keyword),
           90_000,
           "댓글 처리 시간 초과"
         );
@@ -165,7 +167,8 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         saveSearchCommentHistory(post.blogId, post.logNo, postUrl, result.comment ?? "");
       } else if (result.status === "skipped") summary.skipped++;
       else summary.failed++;
-      recordCommentAttempt({
+      // Successful attempts are recorded by the shared writer before releasing the post claim.
+      if (result.status !== "commented") recordCommentAttempt({
         source: "search",
         blogId: post.blogId,
         logNo: post.logNo,
@@ -227,8 +230,10 @@ async function commentOnPost(
   postUrl: string,
   commentTemplates: string[],
   aiComment: boolean,
-  onEvent?: (event: SearchCommentEvent) => void,
-  blogId?: string
+  onEvent: ((event: SearchCommentEvent) => void) | undefined,
+  blogId: string,
+  logNo: string,
+  keyword: string
 ): Promise<{ status: SearchCommentStatus; message: string; comment?: string }> {
   const page = await context.newPage();
   try {
@@ -262,9 +267,9 @@ async function commentOnPost(
     onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(${source}) - ${comment}` });
 
     try {
-      await writeComment(page, comment);
+      await writeComment(page, comment, { source: "search", blogId, logNo, postUrl, keyword });
     } catch (err) {
-      if (err instanceof CommentUnavailableError) {
+      if (err instanceof CommentUnavailableError || err instanceof CommentSkippedError) {
         return { status: "skipped", message: err.message };
       }
       throw err;
@@ -291,14 +296,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
 
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new Error(ABORT_MESSAGE);
-}
-
-// 같은 글(blog_id + log_no)에 이미 댓글을 달았는지 확인.
-function alreadyCommented(blogId: string, logNo: string): boolean {
-  const row = db()
-    .prepare("SELECT 1 FROM search_comment_history WHERE blog_id = ? AND log_no = ?")
-    .get(blogId, logNo);
-  return Boolean(row);
 }
 
 function saveSearchCommentHistory(blogId: string, logNo: string, postUrl: string, commentText: string) {

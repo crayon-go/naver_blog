@@ -5,10 +5,9 @@ import { requireBlogId } from "./blog-identity";
 import { db } from "./db";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
-import { recordCommentAttempt } from "./neighbor-comment-attempt-history";
+import { CommentSkippedError, hasCommentedOnPost, recordCommentAttempt, writeCommentOnce, type CommentPostInput } from "./neighbor-comment-attempt-history";
 import {
   DEFAULT_FRESH_SHARE,
-  hasCommentedOnPost,
   lastNeighborVisitMap,
   loadBuddyRoster,
   normalizeFreshShare,
@@ -410,10 +409,16 @@ async function processBuddyLatestPost(
     }
 
     const post = await openPost(page, latest);
+    post.logNo ??= extractLogNo(page.url());
+    if (!post.logNo) {
+      const message = "글 번호를 확인할 수 없어 중복 댓글 방지를 위해 건너뜁니다.";
+      recordCommentAttempt({ source: "neighbor", blogId, postUrl: post.url, status: "skipped", message });
+      return { status: "skipped", message, postUrl: post.url };
+    }
 
-    // logNo를 못 읽는 스킨은 발행일로 비교한다(블로그당 최신 1건만 남는 이력).
+    // 과거 이력에 글 번호가 없으면 기존 발행일 비교를 유지한다.
     const history = getCommentHistory(blogId);
-    if (history && isSameCommentedPost(history, post)) {
+    if (hasCommentedOnPost(blogId, post.logNo) || (history && isSameCommentedPost(history, post))) {
       onEvent?.({ type: "step", message: `${blogId}: 이전 댓글 이력과 같은 글이라 건너뜀` });
       recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "no-new-post", message: "새 글 없음" });
       return { status: "no-new-post", message: "새 글 없음", postUrl: post.url };
@@ -448,9 +453,9 @@ async function processBuddyLatestPost(
     onEvent?.({ type: "step", message: `${blogId}: 선택 댓글(${source}) - ${comment}` });
     onEvent?.({ type: "step", message: `${blogId}: 댓글 등록` });
     try {
-      await writeComment(page, comment);
+      await writeComment(page, comment, { source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url });
     } catch (err) {
-      if (err instanceof CommentUnavailableError) {
+      if (err instanceof CommentUnavailableError || err instanceof CommentSkippedError) {
         recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "skipped", message: err.message });
         return { status: "skipped", message: err.message, postUrl: post.url };
       }
@@ -459,7 +464,6 @@ async function processBuddyLatestPost(
       throw err;
     }
     saveCommentHistory(blogId, post.url, post.logNo, post.publishedAt, comment);
-    recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "commented", message: "댓글 등록 완료", commentText: comment });
     return {
       status: "commented",
       message: "댓글 등록 완료",
@@ -666,7 +670,11 @@ export function isAccountLevelCommentBlock(message: string): boolean {
 // 주의: 본문 상품 링크(a.se-oglink-info) 텍스트에 "등록"이 포함될 수 있어
 // 텍스트 includes 매칭으로 등록 버튼을 찾으면 광고 링크를 클릭하는 사고가 난다(실측).
 // 반드시 위젯 셀렉터를 우선하고, 텍스트 fallback은 button 태그 + 정확 일치로 제한한다.
-export async function writeComment(page: Page, comment: string) {
+export async function writeComment(page: Page, comment: string, post: CommentPostInput): Promise<void> {
+  await writeCommentOnce(post, comment, () => writeCommentUi(page, comment));
+}
+
+async function writeCommentUi(page: Page, comment: string) {
   const dialogMessages: string[] = [];
   const onDialog = (dialog: import("playwright").Dialog) => {
     dialogMessages.push(dialog.message());

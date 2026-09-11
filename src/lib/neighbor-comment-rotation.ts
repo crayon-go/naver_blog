@@ -146,16 +146,7 @@ export function orderByRotation(
  * "며칠 전 그 글에 이미 달았다"를 몇 바퀴가 지나도 알 수 있다.
  * source를 가리지 않는 이유: 검색 댓글로 이미 단 글에 또 다는 것도 막아야 한다.
  */
-export function hasCommentedOnPost(blogId: string, logNo: string): boolean {
-  const row = db()
-    .prepare(
-      `SELECT 1 FROM neighbor_comment_attempt_history
-       WHERE blog_id = ? AND log_no = ? AND status = 'commented'
-       LIMIT 1`
-    )
-    .get(blogId, logNo);
-  return Boolean(row);
-}
+export { hasCommentedOnPost } from "./neighbor-comment-attempt-history";
 
 export interface NeighborRotationStatus {
   /** 마지막으로 수집한 이웃 명부 크기. */
