@@ -38,7 +38,7 @@ export function Label({ children }: { children: React.ReactNode }) {
 export function SelectedKeywordBadge({ keyword }: { keyword: string }) {
   return (
     <div className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-      <span className="text-xs text-zinc-500">적용 검색 키워드 (상단에서 변경)</span>
+      <span className="text-xs text-zinc-500">수동 실행 검색 키워드 (상단에서 변경)</span>
       <span className="rounded-full border border-zinc-900 bg-zinc-900 px-3 py-1 text-xs font-medium text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900">
         {keyword || "(키워드 없음)"}
       </span>
@@ -234,14 +234,14 @@ export function ProgressBoard({
 }
 
 // 서버 스트림과의 실시간 연결 상태 표시 — "멈춘 것처럼 보이는" 오해를 막는다.
-// live: 실시간 동기화 중 / reconnecting: 끊겨서 재접속 시도 중(작업은 서버에서 계속 진행) / offline: 연결 없음.
+// live: 실시간 동기화 중 / reconnecting: 재접속하며 작업 상태 확인 중 / offline: 연결 없음.
 function ConnectionBadge({ connection }: { connection?: "offline" | "live" | "reconnecting" }) {
   if (!connection || connection === "offline") return null;
   if (connection === "reconnecting") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
-        재접속 중… (작업은 계속 진행)
+        재접속 중… (작업 상태 확인 중)
       </span>
     );
   }
@@ -487,7 +487,7 @@ export function AutoRunSettings({
             {autoKeyword.at && ` · ${autoKeyword.at.slice(0, 16).replace("T", " ")}`}
           </div>
         )}
-        <div>목표 수(하트·댓글·신청)는 자동실행마다 설정값 ±5 범위에서 랜덤으로 정해집니다.</div>
+        <div>자동실행 목표는 설정값 ±5 범위에서 정해집니다(최소 1). 간격은 하트 최소 15초, 댓글·신청 최소 30초가 적용됩니다.</div>
         <div role="status" aria-live="polite" className={dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
           {saving ? "설정 저장 중..." : dirty ? "변경사항 미저장. 자동실행에는 서버에 저장된 설정이 적용됩니다." : saveState === "saved" ? "설정 저장 완료" : "입력값이 서버 확인값과 같습니다."}
         </div>
@@ -587,7 +587,7 @@ export function statusLabel(status: string): string {
   const map: Record<string, string> = {
     requested: "신청 완료",
     "already-neighbor": "이미 서로이웃",
-    "already-pending": "신청 진행중",
+    "already-pending": "이미 신청·수락 대기",
     commented: "댓글 완료",
     "no-new-post": "새 글 없음",
     liked: "하트 완료",

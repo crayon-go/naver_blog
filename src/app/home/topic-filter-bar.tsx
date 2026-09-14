@@ -8,7 +8,7 @@ const STATUS_FILTERS: { value: Status | "all"; label: string }[] = [
   { value: "thumbnailing", label: "이미지 생성 중" },
   { value: "review", label: "검토 필요" },
   { value: "review_done", label: "검토 완료" },
-  { value: "scheduled", label: "예약 등록됨" },
+  { value: "scheduled", label: "예약 일정" },
   { value: "published", label: "발행 완료" },
   { value: "archived", label: "보관됨" },
 ];

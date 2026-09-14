@@ -498,7 +498,7 @@ export default function NeighborsPage() {
       if (data.runs) setScheduleRuns(data.runs);
     } catch (error) {
       if (scheduleRequests.canApplyRead(ticket)) {
-        setScheduleLoadError(`자동실행 설정 조회 실패: ${error instanceof Error ? error.message : String(error)}. 표시값은 마지막 서버 확인값입니다.`);
+        setScheduleLoadError(`자동실행 설정 조회 실패: ${error instanceof Error ? error.message : String(error)}. 현재 서버 설정을 확인하지 못했습니다. 화면에 미저장 변경사항이 남아 있을 수 있습니다.`);
       }
     } finally {
       scheduleRequests.endRead(ticket);
@@ -714,7 +714,7 @@ export default function NeighborsPage() {
       <main className="mx-auto max-w-7xl px-6 py-6">
         <section className="space-y-6">
           <NeighborTabNav active={activeTab} onChange={setActiveTab} />
-          <p className="text-sm text-zinc-600 dark:text-zinc-300">자동실행 설정은 각 패널의 ‘설정 저장’을 눌러 반영합니다. 키워드·댓글 문구를 공유하는 다른 패널도 저장 전에는 변경되지 않습니다.</p>
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">공유 키워드·댓글 문구는 수동 실행에 바로 적용됩니다. 자동실행에 반영하려면 각 패널에서 ‘설정 저장’을 눌러주세요.</p>
           {scheduleLoadError && (
             <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
               {scheduleLoadError}
@@ -867,7 +867,7 @@ export default function NeighborsPage() {
                 {autoRunBox("neighbor-request", "accent-emerald-600", {
                   keyword: true,
                   extraNote:
-                    "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정합니다(상단 선택 키워드와 무관). 그룹이 꽉 차면 다음 순번 그룹(그룹8 → 그룹9 → …)을 자동으로 만들어 넣습니다.",
+                    "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다. 그룹이 꽉 차면 여유 있는 다음 번호 그룹을 사용하고, 없으면 새로 만듭니다.",
                 })}
 
                 <TemplateListEditor
@@ -881,7 +881,7 @@ export default function NeighborsPage() {
 
                 <div className="flex flex-col justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
-                    <div className="font-semibold">현재 신청 계획</div>
+                    <div className="font-semibold">수동 신청 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       키워드 `{selectedKeyword}` · 그룹 `{selectedGroup}` · 신청 성공 {requestCount}명 도달까지 반복 · 메시지 {requestMessages.length}종 랜덤
                       {status && ` · 오늘 잔여 한도 ${Math.max(0, status.dailyLimit - status.todayRequested)}명`}
@@ -918,8 +918,8 @@ export default function NeighborsPage() {
                         { label: "방문", value: requestHandled },
                         { label: "성공", value: requestProgress.requested, tone: "emerald" },
                         { label: "실패", value: requestProgress.failed, tone: "red" },
-                        { label: "진행중", value: requestProgress.alreadyPending, tone: "amber" },
-                        { label: "이미이웃", value: requestProgress.alreadyNeighbor },
+                        { label: "수락 대기", value: requestProgress.alreadyPending, tone: "amber" },
+                        { label: "이미 이웃", value: requestProgress.alreadyNeighbor },
                         { label: "건너뜀", value: requestProgress.skipped },
                       ]}
                     />
@@ -958,8 +958,8 @@ export default function NeighborsPage() {
           <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
             <Panel
               icon={<Heart className="h-5 w-5" />}
-              title="이웃새글 하트 자동화"
-              description="이웃 새 글에 하트를 남깁니다."
+              title="이웃 새 글 하트 자동화"
+              description="이웃 새 글에 하트를 남깁니다. 최근 30일 이웃·검색 하트 처리 이력이 있는 글은 건너뜁니다."
             >
               <div className="grid gap-5">
                 <div className="grid gap-4 md:grid-cols-2">
@@ -971,12 +971,12 @@ export default function NeighborsPage() {
                   onChange={setLikeHeaded}
                   accent="accent-pink-600"
                   title="브라우저 화면 표시"
-                  description="이웃새글 하트 진행 과정을 직접 확인합니다."
+                  description="이웃 새 글 하트 진행 과정을 직접 확인합니다."
                 />
                 {autoRunBox("neighbor-feed-like", "accent-pink-600")}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
-                    <div className="font-semibold">하트 활동 계획</div>
+                    <div className="font-semibold">수동 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 {intervalRangeLabel(likeInterval, LIKE_JITTER_MS)} 랜덤 간격
                     </div>
@@ -1004,7 +1004,7 @@ export default function NeighborsPage() {
                       stats={[
                         { label: "확인", value: likeHandled },
                         { label: "하트", value: likeProgress.liked, tone: "emerald" },
-                        { label: "이미하트", value: likeProgress.alreadyLiked, tone: "amber" },
+                        { label: "이미 하트", value: likeProgress.alreadyLiked, tone: "amber" },
                         { label: "건너뜀", value: likeProgress.skipped },
                         { label: "실패", value: likeProgress.failed, tone: "red" },
                       ]}
@@ -1018,7 +1018,7 @@ export default function NeighborsPage() {
             <Panel
               icon={<Search className="h-5 w-5" />}
               title="검색 하트 자동화"
-              description="검색 결과 글에 하트를 남깁니다."
+              description="검색 결과 글에 하트를 남깁니다. 최근 30일 이웃·검색 하트 처리 이력이 있는 글은 건너뜁니다."
             >
               <div className="grid gap-5">
                 <SelectedKeywordBadge keyword={selectedKeyword} />
@@ -1036,11 +1036,11 @@ export default function NeighborsPage() {
                 />
                 {autoRunBox("neighbor-search-like", "accent-pink-600", {
                   keyword: true,
-                  extraNote: "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정한 뒤 그 키워드로 검색합니다.",
+                  extraNote: "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다.",
                 })}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
-                    <div className="font-semibold">검색 하트 활동 계획</div>
+                    <div className="font-semibold">수동 검색 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 {intervalRangeLabel(searchLikeInterval, LIKE_JITTER_MS)} 랜덤 간격
                     </div>
@@ -1129,8 +1129,8 @@ export default function NeighborsPage() {
                   </select>
                   <p className="mt-2 text-xs text-zinc-500">
                     {commentStrategy === "rotation"
-                      ? "이웃 명부 전체를 모아 신규 이웃과 오래 안 간 이웃에게 예산을 나눠 돕니다. 명부 수집에 2~3분이 더 걸리고, 며칠에 걸쳐 전체가 한 바퀴 돕니다."
-                      : "네이버 이웃목록 상단부터 훑습니다. 매번 같은 상단 집단이 잡혀 뒤쪽 이웃은 순서가 오지 않습니다."}
+                      ? "이웃 명부를 모아 신규 이웃과 오래 방문하지 않은 이웃을 섞어 확인합니다. 명부 수집에 시간이 더 걸리며, 여러 날에 걸쳐 순회합니다."
+                      : "네이버 이웃 목록 상단부터 확인합니다. 같은 이웃이 반복 선정되어 뒤쪽 이웃은 방문하지 못할 수 있습니다."}
                   </p>
                   {commentStrategy === "rotation" && (
                     <div className="mt-3">
@@ -1143,9 +1143,9 @@ export default function NeighborsPage() {
                         suffix="%"
                       />
                       <p className="mt-2 text-xs text-zinc-500">
-                        목표 {commentVisitCount}개 중 <b>{freshSlots}개</b>는 최근 이웃이 된 미방문(답례 인사),{" "}
-                        <b>{commentVisitCount - freshSlots}개</b>는 오래된 미방문 → 오래 안 간 이웃 순으로 나갑니다. 0%로 두면
-                        전부 오래된 순입니다.
+                        목표 {commentVisitCount}개 기준 참고 배분: 신규 <b>{freshSlots}개</b>,{" "}
+                        나머지 <b>{commentVisitCount - freshSlots}개</b>. 실제 댓글 배분은 후보와 처리 결과에 따라 달라집니다.
+                        0%로 두면 오래된 미방문 이웃부터 확인합니다.
                       </p>
                     </div>
                   )}
@@ -1159,7 +1159,7 @@ export default function NeighborsPage() {
                         , 최근 30일 방문 {status.commentRotation.visited30d.toLocaleString()}명
                       </div>
                       <div className="mt-1">
-                        하루 {commentVisitCount}개면 한 바퀴에 약{" "}
+                        목표 {commentVisitCount}개 기준 단순 계산: 한 바퀴에 약{" "}
                         {Math.ceil(status.commentRotation.roster / Math.max(1, commentVisitCount))}일
                         {status.commentRotation.oldestVisitAt
                           ? ` · 가장 오래된 방문 ${status.commentRotation.oldestVisitAt.slice(0, 10)}`
@@ -1167,12 +1167,12 @@ export default function NeighborsPage() {
                       </div>
                       {commentStrategy === "rotation" && status.commentRotation.neverVisited > 0 && (
                         <div className="mt-1">
-                          오래된 미방문 {status.commentRotation.neverVisited.toLocaleString()}명은 순회 몫{" "}
-                          {commentVisitCount - freshSlots}개/일로 약{" "}
+                          참고 계산: 오래된 미방문 {status.commentRotation.neverVisited.toLocaleString()}명 ·{" "}
+                          {commentVisitCount - freshSlots}개/일 기준{" "}
                           {commentVisitCount - freshSlots > 0
                             ? `${Math.ceil(status.commentRotation.neverVisited / (commentVisitCount - freshSlots))}일`
                             : "—"}{" "}
-                          걸립니다.
+                          (실제 기간은 후보와 처리 결과에 따라 달라집니다.)
                         </div>
                       )}
                     </div>
@@ -1188,8 +1188,8 @@ export default function NeighborsPage() {
                     title="전체 방문"
                     description={
                       commentStrategy === "rotation"
-                        ? "전체 순회에서는 쓰지 않습니다(명부 전체에 한 번에 댓글이 나가면 즉시 어뷰징 판정). 목록 상단 전략에서만 동작합니다."
-                        : "위 목표 수를 무시하고 수집된 이웃 전체(최대 500명)를 방문합니다. 이웃이 많으면 수백 건이 한 번에 나가 어뷰징 판정 위험이 큽니다."
+                        ? "전체 순회에서는 사용할 수 없습니다. 목록 상단 전략에서만 동작합니다."
+                        : "목표 수를 무시하고 수집된 이웃 전체(최대 500명)를 방문합니다. 댓글이 대량 등록되면 이용 제한 위험이 커질 수 있습니다."
                     }
                   />
                   <CheckboxField
@@ -1213,11 +1213,11 @@ export default function NeighborsPage() {
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
-                    <div className="font-semibold">댓글 활동 계획</div>
+                    <div className="font-semibold">수동 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       {commentStrategy !== "rotation" && commentVisitAll ? "전체 방문(목표 수 무시)" : `댓글 ${commentVisitCount}개 목표`} ·{" "}
                       {commentStrategy === "rotation"
-                        ? `전체 순회(신규 ${freshSlots} / 오래된 순 ${commentVisitCount - freshSlots})`
+                        ? `전체 순회(참고 배분: 신규 ${freshSlots} / 나머지 ${commentVisitCount - freshSlots})`
                         : commentStrategy === "updated"
                           ? "업데이트순"
                           : "이웃추가순"}{" "}
@@ -1225,11 +1225,11 @@ export default function NeighborsPage() {
                       {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, COMMENT_JITTER_MS)} 랜덤 간격
                     </div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      이미 댓글을 단 글에는 다시 달지 않습니다 — 새 글이 없는 이웃은 글을 열지 않고 다음 이웃으로 넘어갑니다.
+                      이웃·검색 댓글 작성 이력이 있는 글은 건너뜁니다. 네이버에서 직접 작성한 댓글은 이력에 포함되지 않습니다.
                     </div>
                     {commentStrategy !== "rotation" && commentVisitAll && (
                       <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
-                        ⚠ 전체 방문은 이웃 수만큼 댓글이 나갑니다(2026-07-31: 429건 → 어뷰징 경고).
+                        전체 방문은 목표 수를 무시합니다. 댓글이 대량 등록되어 이용 제한 위험이 커질 수 있습니다.
                       </div>
                     )}
                     {!commentAi && (
@@ -1270,7 +1270,7 @@ export default function NeighborsPage() {
                       stats={[
                         { label: "방문", value: commentHandled },
                         { label: "댓글", value: commentProgress.commented, tone: "emerald" },
-                        { label: "새글없음", value: commentProgress.noNewPost, tone: "amber" },
+                        { label: "새 글 없음", value: commentProgress.noNewPost, tone: "amber" },
                         { label: "건너뜀", value: commentProgress.skipped },
                         { label: "실패", value: commentProgress.failed, tone: "red" },
                       ]}
@@ -1284,13 +1284,13 @@ export default function NeighborsPage() {
             <Panel
               icon={<Search className="h-5 w-5" />}
               title="검색 글 댓글 작성 자동화"
-              description="검색 결과 글에 댓글을 남깁니다. 중복 댓글은 제외합니다."
+              description="이웃·검색 댓글 작성 이력이 있는 글과 최근 14일 검색 댓글을 남긴 블로그는 건너뜁니다."
             >
               <div className="grid gap-5">
                 <SelectedKeywordBadge keyword={selectedKeyword} />
 
                 <div className="grid gap-4 md:grid-cols-2">
-                  <NumberField label="방문 수" value={searchCommentVisitCount} min={1} onChange={setSearchCommentVisitCount} suffix="명" />
+                  <NumberField label="목표 댓글 수" value={searchCommentVisitCount} min={1} onChange={setSearchCommentVisitCount} suffix="개" />
                   <NumberField label="글 사이 간격" value={searchCommentInterval} min={0} onChange={setSearchCommentInterval} suffix="초" />
                 </div>
 
@@ -1312,12 +1312,12 @@ export default function NeighborsPage() {
 
                 {autoRunBox("neighbor-search-comment", "accent-blue-600", {
                   keyword: true,
-                  extraNote: "자동실행은 실행 직전에 키워드 풀을 새로고침해 1개를 자동 선정한 뒤 그 키워드로 검색합니다.",
+                  extraNote: "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다.",
                 })}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
-                    <div className="font-semibold">검색 댓글 활동 계획</div>
+                    <div className="font-semibold">수동 검색 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       키워드 `{selectedKeyword}` · 댓글 {searchCommentVisitCount}개 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이{" "}
                       {intervalRangeLabel(searchCommentInterval, COMMENT_JITTER_MS)} 랜덤 간격

@@ -319,7 +319,7 @@ function AutopilotPreviewBox({ preview }: { preview: AutopilotPreview }) {
         <PreviewStat label="대기" value={preview.queued} />
         <PreviewStat label="검토" value={preview.review} />
         <PreviewStat label="예약대기" value={preview.reviewDone} />
-        <PreviewStat label="예약됨" value={preview.scheduled} />
+        <PreviewStat label="예약 일정" value={preview.scheduled} />
       </div>
       {preview.plan?.length > 0 ? (
         <div className="mt-2 space-y-1.5">

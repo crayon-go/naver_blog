@@ -304,7 +304,7 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
               href="/"
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             >
-              <ArrowLeft className="h-4 w-4" /> 뒤로
+              <ArrowLeft className="h-4 w-4" /> 홈으로
             </Link>
             <span className="text-xs text-zinc-400">|</span>
             <div className="min-w-0">
@@ -435,11 +435,11 @@ function SeoPanel({ draft, onChange }: { draft: DraftFull; onChange: (patch: Par
           />
         </label>
         <label className="grid gap-1.5">
-          <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">메타 설명</span>
+          <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">글 요약 메모</span>
           <textarea
             value={draft.meta_description}
             onChange={(e) => onChange({ meta_description: e.target.value })}
-            placeholder="검색 결과에 보일 설명 (140~160자 권장)"
+            placeholder="검토용 글 요약 (네이버 발행에는 전달되지 않음)"
             rows={2}
             className="resize-none rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm leading-relaxed outline-none focus:border-emerald-400 dark:border-zinc-700 dark:bg-zinc-950"
           />
@@ -751,7 +751,7 @@ function ImagePanel({
         <div className="min-w-0 flex-1">
           <div className="font-bold text-zinc-900 dark:text-zinc-50">이미지</div>
           <div className="text-xs text-zinc-500">
-            대표 1장 + 소제목마다 1장 · {doneCount}/{list.length}장 준비됨
+            대표 1장 + 마무리를 제외한 소제목별 1장 · {doneCount}/{list.length}장 준비됨
             {failedCount > 0 && ` · 실패 ${failedCount}`}
             {missingCount > 0 && ` · 누락 ${missingCount}`}
             {quality && ` · 품질 ${quality.overallScore}`}

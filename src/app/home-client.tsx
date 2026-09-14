@@ -519,7 +519,7 @@ export default function HomeClient({
       } catch (thumbErr) {
         const te = thumbErr as Error;
         if (te.name !== "AbortError" && !opts?.silent) {
-          alert(`썸네일 생성 실패(초안은 저장됨): ${te.message}`);
+          alert(`이미지 생성 실패(초안은 저장됨): ${te.message}`);
         }
       }
       await fetchTopics();
@@ -570,7 +570,7 @@ export default function HomeClient({
     });
     if (!res.ok || !res.body) {
       const data = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(data.error ?? `썸네일 HTTP ${res.status}`);
+      throw new Error(data.error ?? `이미지 생성 요청 실패: HTTP ${res.status}`);
     }
     await consumeSseResponse(res, ({ type, data }) => {
       const current = creatingRef.current.get(topicId);

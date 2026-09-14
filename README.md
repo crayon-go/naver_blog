@@ -7,17 +7,17 @@
 1. **주제 발굴** — 카테고리별 테마 + 네이버 자동완성 + 데이터랩 + 구글 연관어 + 검색광고 검색량·경쟁도를 종합해 추천 (`/api/topics/suggest`)
 2. **글 생성** — Claude(Bedrock)로 건강·리빙 글 작성. 고정 인사말, 짧은 줄바꿈, 인용박스 소제목, 카테고리별 톤 분기, 첫 5줄 후킹 기준 적용 (`/api/draft/[topicId]`)
 3. **품질 체크** — 제목 후보, 첫 5줄 후킹, 본문 분량, 인용구, 근거/안전, 과장 표현을 자동 점검하고 편집 화면에 표시
-4. **이미지 생성** — 대표 이미지 1장(+제목 자막 오버레이) + 소제목마다 1장. 본문/섹션 요약과 카테고리별 시각 방향을 프롬프트에 반영. gpt-image-2 우선, 실패 시 gpt-image-1.5 폴백
+4. **이미지 생성** — 대표 이미지 1장(+제목 자막 오버레이) + 마무리를 제외한 소제목별 1장. 본문/섹션 요약과 카테고리별 시각 방향을 프롬프트에 반영. gpt-image-2 우선, 실패 시 gpt-image-1.5 폴백
 5. **검토** — 편집 화면에서 SEO·품질·이미지·본문을 확인하고 개별 이미지 재생성 (`/edit/[id]`)
 6. **예약 등록/발행** — Playwright로 네이버 SE3 에디터 자동화: 본문 paste + 스티커 + 이미지 삽입 + AI 활용 설정 ON + 예약/즉시 발행. 글 끝 같은 카테고리 관련글 링크 자동 추가
-7. **이웃 자동화** — 서로이웃 신청, 하트, 댓글, 루틴을 탭으로 분리하고 위험 문구/하트 이력/댓글 이력/최근 활동 요약을 제공
+7. **이웃 자동화** — 서로이웃 신청, 이웃·검색 하트, 이웃·검색 댓글을 관리. 각 기능의 자동실행을 따로 설정하고 작성 이력과 최근 실행 결과를 확인
 
 ## 카테고리
 
-- 생활건강 :: 건강 리뷰 / 몸 건강정보 / 생활건강 가이드 / 마음건강 심리
+- 생활건강 :: 건강 리뷰 / 몸 건강정보 / 생활건강 가이드 / 마음건강 심리 / 꿈 심리 / 부모님 건강
 - 리빙 :: 리빙 정보
 
-주제 자동 추천 대상은 몸 건강정보·생활건강 가이드·마음건강 심리·리빙 정보 4개.
+주제 자동 추천 대상은 건강 리뷰를 제외한 몸 건강정보·생활건강 가이드·마음건강 심리·꿈 심리·부모님 건강·리빙 정보 6개.
 
 ## 설정
 
@@ -26,6 +26,8 @@
 ```
 NAVER_BLOG_ID=your-blog-id           # 발행 대상 블로그 ID (blog.naver.com/<이 값>)
 NAVER_CLIENT_ID / NAVER_CLIENT_SECRET # 데이터랩 검색어트렌드 API
+NAVER_SEARCHAD_ACCESS_LICENSE / NAVER_SEARCHAD_SECRET_KEY / NAVER_SEARCHAD_CUSTOMER_ID
+                                      # 선택: 검색광고 키워드 검색량·경쟁도 조회
 AWS_REGION / AWS_BEARER_TOKEN_BEDROCK # Bedrock(Claude) API key 인증
 BEDROCK_MODEL_ID                      # 예: global.anthropic.claude-opus-5
 BEDROCK_CONTENT_STUDIO_MODEL_ID       # 선택: 제목·도입 후보용. 없으면 댓글 모델(Sonnet 5) 사용
@@ -39,16 +41,20 @@ AZURE_OPENAI_DEPLOYMENT_15 / AZURE_OPENAI_DEPLOYMENT_2
 
 ```bash
 npm run studio              # 발행 스튜디오 (http://localhost:3200)
-npm run naver:login         # 네이버 로그인 → .playwright-session/naver.json (세션 ~9일 만료)
+npm run naver:login         # 네이버 수동 로그인 → .playwright-session/naver.json 저장
 npm run naver:categories    # 네이버 카테고리 ↔ categoryNo 매핑 수집 → data/naver-category-map.json
-npm run naver:publish -- --draft N --mode draft --headed   # 단일 draft 수동 발행(테스트)
+npm run naver:publish -- --draft N --mode draft --headed   # 네이버에 실제 임시저장
 npm run naver:publish -- --draft N --check-only             # 브라우저 실행 없이 발행 입력 점검
-npm run naver:publish -- --draft N --mode reserve --at "2026-06-01 08:30" --dry-run --headed
+npm run naver:publish -- --draft N --mode reserve --at "YYYY-MM-DD HH:mm" --dry-run --headed
 npm run backup              # DB/이미지/네이버 세션/카테고리 매핑 백업
 npm run restore -- --list   # 백업 목록 확인
 ```
 
-발행 모드: `--mode draft`(임시저장) / `now`(즉시) / `reserve --at "YYYY-MM-DD HH:mm"`(예약). `--check-only`는 네이버 세션·카테고리·본문 변환·이미지 파일을 로컬에서만 점검하고 브라우저를 열지 않는다. `--dry-run`은 같은 점검 후 네이버 에디터에 진입해 최종 발행 버튼 직전에 멈춘다.
+발행 모드: `--mode draft`(임시저장) / `now`(즉시) / `reserve --at "YYYY-MM-DD HH:mm"`(예약). 예시의 날짜·시각은 실제 미래 예약 시각으로 바꾼다. 세션 수명은 네이버가 발급한 쿠키 만기와 로그인 상태 유지 여부에 따라 달라진다.
+
+`--check-only`는 브라우저를 열지 않고 세션·카테고리·본문 변환·이미지 파일을 로컬에서 점검한다. 다만 DB 초기화·마이그레이션·기존 데이터 보완은 수행될 수 있어 완전한 읽기 전용 검사는 아니다.
+
+`--dry-run`과 `--stop`은 `now`·`reserve` 모드에서 최종 제출을 생략한다. 에디터 입력·이미지 업로드·세션 갱신은 수행하며, `--headed`에서는 마지막 단계에서 5초 대기 후 브라우저를 닫는다. **`draft` 모드에서는 실제 임시저장되므로 무변경 테스트가 아니다.**
 
 ## 운영 순서
 
@@ -57,7 +63,7 @@ npm run restore -- --list   # 백업 목록 확인
 3. 편집 화면에서 SEO, 품질 체크, 이미지 그리드, 본문 미리보기/마크다운을 확인한다.
 4. 검토가 끝나면 `검토 완료`로 넘긴다.
 5. 홈의 `예약 등록`으로 네이버 예약 발행을 등록한다.
-6. 자동 실행은 실행 전 미리보기와 경고를 확인한 뒤 켠다. 자동 실행은 새 예약 등록이 생긴 경우에만 이웃 하트 부스트를 실행한다.
+6. 자동 실행은 미리보기와 경고를 확인한 뒤 켠다. 준비된 글은 사람 검토 없이 예약 등록하며, 글 자동실행과 이웃 자동화는 별도로 설정한다.
 
 ### 예약 대기 취소·삭제
 
@@ -119,11 +125,11 @@ npm run restore -- --from backups/20260601-123000
 - `data/naver-category-map.json`
 - `.playwright-session/naver.json`
 
-각 백업의 `manifest.json`에는 파일 크기와 SHA-256 checksum이 기록되며 DB 무결성 검사를 통과해야 백업이 완료된다. 복구 전에는 개발 서버를 종료해야 하며, 현재 상태는 `backups/before-restore-<timestamp>/`에 자동 safety backup 된다. 서버 실행 중에도 DB 백업은 일관된 스냅샷으로 생성되지만 이미지까지 같은 시점으로 맞추려면 이미지 작업이 없을 때 백업하는 편이 안전하다.
+각 백업의 `manifest.json`에는 파일 크기와 SHA-256 checksum이 기록된다. DB가 포함된 백업은 무결성 검사도 수행하며, 복구에는 `data/studio.db`가 포함된 백업이 필요하다. 복구 전에는 개발·운영 서버와 별도로 실행한 생성·발행 작업을 모두 종료해야 한다. 현재 상태는 `backups/before-restore-<timestamp>/`에 자동으로 안전 백업된다. 서버 실행 중에도 DB 백업은 일관된 스냅샷으로 생성되지만 이미지까지 같은 시점으로 맞추려면 이미지 작업이 없을 때 백업하는 편이 안전하다.
 
 ## DB 마이그레이션
 
-DB 연결 시 `schema_migrations`를 확인해 필요한 migration을 순서대로 적용한다. migration은 버전별 transaction으로 실행되며, 실패하면 해당 버전의 테이블·컬럼·인덱스·seed 변경이 모두 rollback되고 서버 초기화도 중단된다. 현재 baseline은 v1이다.
+DB 연결 시 `schema_migrations`를 확인해 필요한 마이그레이션을 순서대로 적용한다. 미적용 버전과 검증을 하나의 트랜잭션에서 처리하며, 실패하면 이번 적용 전체를 되돌리고 서버 초기화를 중단한다. baseline은 v1, 최신 지원 스키마는 v4다.
 
 코드 업데이트 후 처음 서버를 실행하기 전에는 `npm run backup`으로 운영 DB 스냅샷을 남긴다. 테스트는 `NAVER_BLOG_DATA_DIR` 아래의 임시 DB만 사용하므로 운영 `data/studio.db`를 변경하지 않는다.
 
@@ -153,7 +159,7 @@ npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 �
   - `experience-archetypes.ts` 모델 경험 22종의 도입·본문 장면·결과 톤·마무리 로테이션
   - `section-structure.ts` H2 제목·역할·경험 장면·인용구·체크리스트·이미지 슬롯 조립
   - `content-studio.ts` 제목 8~12개·도입 3~5개 후보의 파싱·점수·선택·fallback
-  - `content-studio-generation.ts` Haiku 후보 생성 후 확정 제목·도입을 writer에 전달
+  - `content-studio-generation.ts` 설정된 모델로 후보를 생성한 뒤 확정 제목·도입을 글 생성에 전달
   - `naver-operation-lock.ts` 로컬 단일 계정 브라우저 작업 mutex
   - `naver-publisher.ts` Playwright 발행 자동화
   - `naver-worker.ts` 예약 발행 워커

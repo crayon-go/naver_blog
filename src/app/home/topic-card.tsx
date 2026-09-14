@@ -222,7 +222,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
       <div className="mt-3 space-y-1">
         <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
           <span className="tabular-nums">
-            썸네일 {done}/{total} · {elapsed.toFixed(0)}초
+            이미지 {done}/{total} · {elapsed.toFixed(0)}초
           </span>
           <span className="tabular-nums">{Math.floor(ratio * 100)}%</span>
         </div>
@@ -345,7 +345,7 @@ function CardAction({
       creating?.phase ??
       (topic.status === "thumbnailing" ? "thumbnailing" : "drafting");
     const label =
-      phase === "thumbnailing" ? "썸네일 생성 중…" : "초안 작성 중…";
+      phase === "thumbnailing" ? "이미지 생성 중…" : "초안 작성 중…";
     // drafting = amber, thumbnailing = sky 로 구분.
     const colorClass =
       phase === "thumbnailing"

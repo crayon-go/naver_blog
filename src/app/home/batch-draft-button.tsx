@@ -16,7 +16,7 @@ export function BatchDraftButton({
   const label = running
     ? `생성 중 ${progress?.done ?? 0}/${progress?.total ?? 0}` +
       ((progress?.failed ?? 0) > 0 ? ` (실패 ${progress?.failed})` : "")
-    : `선택 생성 (${selectedCount})`;
+    : `선택 초안 생성 (${selectedCount})`;
 
   return (
     <div className="relative flex items-center gap-1">
@@ -24,7 +24,7 @@ export function BatchDraftButton({
         onClick={onRun}
         disabled={running || selectedCount === 0}
         className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
-        title="선택한 queued 주제를 순차 생성"
+        title="선택한 대기 주제의 초안과 이미지를 최대 2개 주제씩 생성합니다."
       >
         <Sparkles className={cn("h-3.5 w-3.5", running && "animate-pulse")} />
         {label}

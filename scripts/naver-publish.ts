@@ -12,9 +12,9 @@
 //   --mode X       draft|now|reserve (기본: draft)
 //   --at "..."     예약 시각 (YYYY-MM-DD HH:mm) — reserve 모드 필수
 //   --headed       브라우저 화면 띄움
-//   --stop         최종 발행 버튼 직전에 멈춤 (검증용)
-//   --dry-run      preflight 후 최종 발행 버튼 직전에 멈춤 (--stop과 동일, 출력만 더 명확)
-//   --check-only   브라우저 실행 없이 로컬 입력/파일만 점검
+//   --stop         now/reserve 최종 제출 생략 (draft는 실제 임시저장)
+//   --dry-run      사전 점검 후 --stop과 동일하게 실행
+//   --check-only   브라우저 실행 없이 로컬 입력/파일 점검 (DB 초기화는 수행)
 //   --help         도움말
 
 import { db } from "../src/lib/db";
@@ -108,9 +108,9 @@ function printHelp() {
     `  --mode X        draft|now|reserve (기본: draft)\n` +
     `  --at "..."      예약 시각. reserve 모드 필수\n` +
     `  --headed        브라우저 화면 띄움\n` +
-    `  --stop          최종 발행 버튼 직전에 멈춤\n` +
-    `  --dry-run       preflight 후 최종 발행 버튼 직전에 멈춤\n` +
-    `  --check-only    브라우저 실행 없이 로컬 입력/파일만 점검\n` +
+    `  --stop          now/reserve 최종 제출 생략 (draft는 실제 임시저장)\n` +
+    `  --dry-run       사전 점검 후 --stop과 동일하게 실행\n` +
+    `  --check-only    브라우저 없이 로컬 입력/파일 점검 (DB 초기화는 수행)\n` +
     `  --help          도움말`);
 }
 
@@ -194,7 +194,7 @@ async function main() {
     .map((t) => t.trim())
     .filter(Boolean);
 
-  // 블록 분할 발행(인사말 뒤 스티커+대표이미지, 소제목별 이미지/스티커). 없으면 통짜 paste.
+  // 대표·본문 필수 이미지 파일을 검증하고 발행 블록을 구성한다. 누락 시 중단한다.
   const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload);
   // 통짜 폴백일 때만 대표이미지를 맨 앞에 삽입.
   const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(bodyImagesPayload);
@@ -243,7 +243,7 @@ async function main() {
   console.log(`[publish] category="${draft.topic_category}" → ${categoryNo} (${reason}) matched=${matched}`);
   console.log(`[publish] body images=${bodyBlocks ? "있음(블록 발행)" : "없음(통짜)"}`);
   if (args.dryRun) {
-    console.log("[publish] dry-run: 최종 발행 버튼 직전에 멈춥니다.");
+    console.log("[publish] dry-run: now/reserve는 최종 제출을 생략합니다. draft 모드는 실제 임시저장됩니다.");
   }
 
   const input: NaverPublishInput = {

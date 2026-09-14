@@ -305,7 +305,7 @@ export function NaverSessionControl() {
                 value={pwInput}
                 disabled={saving}
                 onChange={(e) => setPwInput(e.target.value)}
-                placeholder={saved ? "비밀번호 변경 시에만 입력" : "비밀번호"}
+                placeholder={saved ? "저장하려면 비밀번호를 입력하세요" : "비밀번호"}
                 autoComplete="new-password"
                 className="w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
               />

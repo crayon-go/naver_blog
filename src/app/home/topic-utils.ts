@@ -3,7 +3,7 @@ import type { Section, Status, TopicRow } from "./types";
 export const SECTIONS: { key: Section; title: string; defaultExpanded: boolean }[] = [
   { key: "candidates", title: "발행 후보", defaultExpanded: true },
   { key: "review_done", title: "예약 대기", defaultExpanded: true },
-  { key: "scheduled", title: "예약 등록됨", defaultExpanded: true },
+  { key: "scheduled", title: "예약 일정", defaultExpanded: true },
   { key: "published", title: "발행 완료", defaultExpanded: false },
 ];
 

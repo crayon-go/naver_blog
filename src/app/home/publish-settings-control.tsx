@@ -81,8 +81,8 @@ export function PublishSettingsControl() {
             </button>
           </div>
           <p className="mb-3 text-[11px] leading-snug text-zinc-500">
-            예약은 다음날부터 잡힙니다. 오전 7시~오후 10시를 선택한 수만큼 구간으로
-            나누고 각 구간에서 무작위 시각에 발행됩니다.
+            내일부터 출근·점심·낮·저녁 시간대에 나눠 예약합니다.
+            새 예약은 글 사이 최소 1시간 간격으로 배정하며, 주 1일은 쉽니다.
           </p>
           <div className="flex flex-wrap gap-1.5">
             {PUBLISH_COUNT_OPTIONS.map((n) => (

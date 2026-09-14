@@ -136,10 +136,10 @@ export function useAutomation(options: {
           setConnection("offline");
           return;
         }
-        // dropped — 작업은 서버에서 계속 도는 중. 재접속 재시도.
+        // dropped — 현재 작업 상태를 알 수 없어 재접속한다.
         setConnection("reconnecting");
         setRunning(false);
-        appendLog(`연결이 끊겨 재접속합니다… (${Math.round(delay / 1000)}초 후)`);
+        appendLog(`작업 상태를 다시 확인합니다… (${Math.round(delay / 1000)}초 후)`);
         await new Promise((r) => setTimeout(r, delay));
         delay = Math.min(delay * 2, 15_000);
       }

@@ -14,7 +14,9 @@ import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topic
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TopicCard } from "../src/app/home/topic-card";
-import { AutoRunSettings } from "../src/app/neighbors/components";
+import { AutoRunSettings, LogViewer, SelectedKeywordBadge, statusLabel } from "../src/app/neighbors/components";
+import { BatchDraftButton } from "../src/app/home/batch-draft-button";
+import { buildDashboardStats } from "../src/app/home/dashboard-panels";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../src/app/settings-request";
 import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/neighbors/schedule-settings";
 import { PUT as putNeighborSchedule } from "../src/app/api/neighbors/schedules/route";
@@ -89,7 +91,7 @@ import { startImageGeneration } from "../src/lib/image-generation";
 import { mergePartialImages } from "../src/lib/image-generation";
 import { POST as suggestTopics, validCategory } from "../src/app/api/topics/suggest/route";
 import { SseParser } from "../src/lib/sse-client";
-import { filterTopics, groupBySection, sectionOf, SUGGEST_CATEGORIES as UI_SUGGEST_CATEGORIES } from "../src/app/home/topic-utils";
+import { filterTopics, groupBySection, sectionOf, SECTIONS, SUGGEST_CATEGORIES as UI_SUGGEST_CATEGORIES } from "../src/app/home/topic-utils";
 import { categoryStyle } from "../src/app/home/category-style";
 import { publishStepLabel, publishStepPercent } from "../src/app/home/publish-progress";
 import type { TopicRow } from "../src/app/home/types";
@@ -238,6 +240,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "accessibility: keeps dialog, tabs, and route boundaries", fn: testUiAccessibilityContracts },
   { name: "home: preserves topic grouping and publish progress helpers", fn: testHomePureHelpers },
   { name: "home: keeps extracted modules independent from HomeClient", fn: testHomeModuleBoundaries },
+  { name: "copy: keeps operation labels and documented categories accurate", fn: testOperationCopy },
   { name: "topic-strategy: scores data-backed angle without hard dedupe", fn: testTopicStrategyScoring },
   { name: "topics: keeps suggestions inside requested categories", fn: testSuggestionCategoryGuard },
   { name: "topics: rejects excessive suggestion counts before external calls", fn: testSuggestionCountGuard },
@@ -1440,6 +1443,34 @@ function testReservationCardControls() {
       conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
     }
   }
+}
+
+async function testOperationCopy() {
+  assert.equal(SECTIONS.find((section) => section.key === "scheduled")?.title, "예약 일정");
+  const scheduled = buildDashboardStats([]).find((stat) => stat.label === "예약 일정");
+  assert.ok(scheduled);
+  assert.equal(scheduled.value, 0);
+  assert.match(scheduled.description, /등록 여부는 카드에서 확인/);
+  const batch = renderToStaticMarkup(createElement(BatchDraftButton, {
+    selectedCount: 2, progress: null, onRun() {}, onClear() {},
+  }));
+  assert.match(batch, /선택 초안 생성 \(2\)/);
+  assert.match(batch, /최대 2개 주제씩/);
+  const keyword = renderToStaticMarkup(createElement(SelectedKeywordBadge, { keyword: "테스트" }));
+  assert.match(keyword, /수동 실행 검색 키워드/);
+  const reconnecting = renderToStaticMarkup(createElement(LogViewer, {
+    title: "로그", logs: ["테스트"], connection: "reconnecting",
+  }));
+  assert.match(reconnecting, /작업 상태 확인 중/);
+  assert.doesNotMatch(reconnecting, /작업은 계속 진행/);
+  assert.match(statusLabel("already-pending"), /수락 대기/);
+  const readme = await fs.readFile(path.join(process.cwd(), "README.md"), "utf8");
+  const categories = readme.split("\n").find((line) => line.startsWith("주제 자동 추천 대상"));
+  assert.ok(categories);
+  for (const category of UI_SUGGEST_CATEGORIES) assert.ok(categories.includes(category.split("::")[1]));
+  assert.ok(categories.includes(`${UI_SUGGEST_CATEGORIES.length}개`));
+  assert.doesNotMatch(readme, /Haiku 후보 생성|이웃 하트 부스트를 실행|세션 ~9일/);
+  assert.match(readme, /draft.*실제 임시저장/);
 }
 
 function testSettingsRequestOrder() {

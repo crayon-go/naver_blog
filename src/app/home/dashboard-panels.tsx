@@ -14,7 +14,7 @@ export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
     {
       label: "검토 필요",
       value: count((topic) => topic.status === "review"),
-      description: "품질 확인 후 예약 대기로 넘길 글",
+      description: "내용과 이미지 준비 여부를 확인할 글",
       tone: "blue",
     },
     {
@@ -24,15 +24,15 @@ export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
       tone: "emerald",
     },
     {
-      label: "예약됨",
+      label: "예약 일정",
       value: count((topic) => topic.status === "scheduled"),
-      description: "네이버 예약 등록 완료",
+      description: "네이버 등록 여부는 카드에서 확인",
       tone: "amber",
     },
     {
       label: "확인 필요",
       value: count((topic) => topic.schedule_status === "failed" || topic.schedule_status === "submitted_unverified"),
-      description: "실패 또는 URL 확인이 필요한 글",
+      description: "예약 등록 결과를 확인할 글",
       tone: "rose",
     },
     {
