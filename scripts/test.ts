@@ -17,6 +17,7 @@ import { TopicCard } from "../src/app/home/topic-card";
 import { AutoRunSettings, LogViewer, SelectedKeywordBadge, statusLabel } from "../src/app/neighbors/components";
 import { BatchDraftButton } from "../src/app/home/batch-draft-button";
 import { buildDashboardStats } from "../src/app/home/dashboard-panels";
+import HomeClient from "../src/app/home-client";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../src/app/settings-request";
 import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/neighbors/schedule-settings";
 import { PUT as putNeighborSchedule } from "../src/app/api/neighbors/schedules/route";
@@ -241,6 +242,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "home: preserves topic grouping and publish progress helpers", fn: testHomePureHelpers },
   { name: "home: keeps extracted modules independent from HomeClient", fn: testHomeModuleBoundaries },
   { name: "copy: keeps operation labels and documented categories accurate", fn: testOperationCopy },
+  { name: "home: separates header actions and opens AdPost in a new tab", fn: testHomeHeaderActions },
   { name: "topic-strategy: scores data-backed angle without hard dedupe", fn: testTopicStrategyScoring },
   { name: "topics: keeps suggestions inside requested categories", fn: testSuggestionCategoryGuard },
   { name: "topics: rejects excessive suggestion counts before external calls", fn: testSuggestionCountGuard },
@@ -1443,6 +1445,32 @@ function testReservationCardControls() {
       conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
     }
   }
+}
+
+function testHomeHeaderActions() {
+  const html = renderToStaticMarkup(createElement(HomeClient, { initialTopics: [], blogId: null }));
+  const header = html.match(/<header\b[\s\S]*?<\/header>/)?.[0];
+  assert.ok(header);
+  const actionsAt = header.indexOf('aria-label="글 작업"');
+  const settingsAt = header.indexOf('aria-label="설정 및 점검"');
+  assert.ok(actionsAt >= 0 && settingsAt > actionsAt);
+  const actions = header.slice(actionsAt, settingsAt);
+  for (const label of ["새 주제 추천", "선택 초안 생성", "예약 등록"]) assert.ok(actions.includes(label));
+  assert.ok(actions.indexOf("새 주제 추천") < actions.indexOf("선택 초안 생성"));
+  assert.ok(actions.indexOf("선택 초안 생성") < actions.indexOf("예약 등록"));
+  assert.doesNotMatch(actions, /하루에 발행할 글 수|예약 큐 확인|네이버 로그인 자격증명/);
+  const settings = header.slice(settingsAt);
+  for (const title of ["하루에 발행할 글 수", "자동 실행", "외부 서비스 연결 상태", "네이버 로그인 자격증명", "예약 큐 확인"]) {
+    assert.ok(settings.includes(title));
+  }
+  const shortcut = header.match(/<a\b[^>]*href="https:\/\/adpost\.naver\.com\/"[^>]*>/)?.[0];
+  assert.ok(shortcut);
+  assert.match(shortcut, /target="_blank"/);
+  assert.match(shortcut, /rel="noopener noreferrer"/);
+  assert.match(shortcut, /새 탭/);
+  assert.equal(header.split('href="https://adpost.naver.com/"').length - 1, 1);
+  assert.ok(header.indexOf("애드포스트 열기") < actionsAt);
+  assert.match(header, /href="\/neighbors"/);
 }
 
 async function testOperationCopy() {

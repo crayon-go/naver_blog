@@ -31,7 +31,7 @@ import type {
   TopicStatus,
 } from "./home/types";
 import { consumeSseResponse } from "@/lib/sse-client";
-import { Wand2, Users } from "lucide-react";
+import { ExternalLink, Wand2, Users } from "lucide-react";
 
 const COLLAPSE_KEY = "studio.collapsedGroups";
 const NEW_IDS_KEY = "studio.newTopicIds";
@@ -619,33 +619,48 @@ export default function HomeClient({
   return (
     <div className="min-h-screen flex-1 bg-zinc-50 dark:bg-zinc-950">
       <header className="sticky top-0 z-50 border-b bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95">
-        <div className="mx-auto flex max-w-7xl flex-col gap-4 px-6 py-5 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <p className="mb-1 text-xs font-semibold uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400">Naver Blog Studio</p>
-            <h1 className="text-2xl font-black tracking-tight text-zinc-950 dark:text-zinc-50 md:text-3xl">블로그 운영 센터</h1>
-            <p className="mt-1 text-sm text-zinc-500">
-              {blogId ? `blog.naver.com/${blogId} · ` : ""}주제 발굴부터 예약 발행까지
-            </p>
-          </div>
-          {/* 헤더 컨트롤을 두 그룹으로: 모니터링(연한 구분선 왼쪽) vs 핵심 액션(오른쪽). */}
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {/* 모니터링·상태 그룹 */}
-            <div className="flex flex-wrap items-center gap-1.5">
+        <div className="mx-auto max-w-7xl px-6">
+          <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="mb-1 text-xs font-semibold uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400">Naver Blog Studio</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="text-2xl font-black tracking-tight text-zinc-950 dark:text-zinc-50 md:text-3xl">블로그 운영 센터</h1>
+                <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">주제 {topics.length}개</span>
+              </div>
+              <p className="mt-1 text-sm text-zinc-500">
+                {blogId ? `blog.naver.com/${blogId} · ` : ""}주제 발굴부터 예약 발행까지
+              </p>
+            </div>
+            <nav aria-label="바로가기" className="flex shrink-0 flex-wrap items-center gap-2">
               <Link
                 href="/neighbors"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
               >
                 <Users className="h-3.5 w-3.5" /> 이웃 자동화
               </Link>
-              <HealthIndicator />
-              <NaverSessionControl />
-              <ScheduleQueueControl />
-            </div>
-            <span className="mx-0.5 hidden h-6 w-px bg-zinc-200 dark:bg-zinc-700 lg:block" aria-hidden />
-            {/* 핵심 액션 그룹 */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <PublishSettingsControl />
-              <AutopilotControl />
+              <a
+                href="https://adpost.naver.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="네이버 애드포스트를 새 탭에서 엽니다."
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+              >
+                애드포스트 열기 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+              </a>
+            </nav>
+          </div>
+          <div className="grid gap-3 border-t border-zinc-100 py-2 dark:border-zinc-800 xl:grid-cols-[auto_minmax(0,1fr)] xl:items-center xl:gap-6">
+            <div role="group" aria-label="글 작업" className="flex flex-wrap items-center gap-2">
+              <span className="mr-1 whitespace-nowrap text-xs font-semibold text-zinc-500">글 작업</span>
+              <button
+                onClick={() => suggestTopics(null)}
+                disabled={suggesting !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                title="모든 카테고리에 신규 주제 추천 (트렌드 데이터 반영)"
+              >
+                <Wand2 className={cn("h-3.5 w-3.5", suggesting === "*" && "animate-pulse")} />
+                {suggesting === "*" ? "추천 중..." : "새 주제 추천"}
+              </button>
               <BatchDraftButton
                 selectedCount={selectedQueuedCount}
                 progress={batchProgress}
@@ -667,16 +682,14 @@ export default function HomeClient({
                   });
                 }}
               />
-              <button
-                onClick={() => suggestTopics(null)}
-                disabled={suggesting !== null}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
-                title="모든 카테고리에 신규 주제 추천 (트렌드 데이터 반영)"
-              >
-                <Wand2 className={cn("h-3.5 w-3.5", suggesting === "*" && "animate-pulse")} />
-                {suggesting === "*" ? "추천 중..." : "새 주제 추천"}
-              </button>
-              <span className="ml-1 rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">주제 {topics.length}개</span>
+            </div>
+            <div role="group" aria-label="설정 및 점검" className="flex min-w-0 flex-wrap items-center justify-end gap-2 [&>div>.absolute]:max-h-[calc(100dvh-24rem)] [&>div>.absolute]:overflow-y-auto [&>div>.absolute]:overscroll-contain sm:[&>div>.absolute]:max-h-[calc(100dvh-16rem)]">
+              <span className="mr-1 whitespace-nowrap text-xs font-semibold text-zinc-500">설정·점검</span>
+              <PublishSettingsControl />
+              <AutopilotControl />
+              <HealthIndicator />
+              <NaverSessionControl />
+              <ScheduleQueueControl />
             </div>
           </div>
         </div>
