@@ -149,6 +149,26 @@ npm run check
 npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 멱등 보완
 ```
 
+## GitHub 자동 검사
+
+`.github/workflows/checks.yml`은 `main`에 푸시하거나 PR을 만들고 갱신할 때 실행된다. GitHub Actions 화면에서 수동 실행도 가능하다.
+
+- Ubuntu 24.04·Node.js 22에서 lockfile 기준으로 의존성을 설치하고 코드 검사·타입 검사·전체 테스트를 실행한다.
+- 새 체크아웃에는 Next.js 생성 타입이 없으므로 `next typegen`을 먼저 실행한다. 앱 서버 기동이나 운영 빌드는 하지 않는다.
+- 테스트 필터는 비워 전체 테스트를 실행한다. 직접 지정한 필터가 어떤 테스트에도 맞지 않으면 실패 처리한다.
+- API 키나 운영 데이터가 필요하지 않다. `.env.local`, 네이버 세션, 운영 DB, 백업 파일은 가져오지 않는다. 테스트는 임시 DB·파일과 가짜 API 응답을 사용한다.
+- 의존성 다운로드에는 인터넷이 필요하다. 자동 배포·네이버 발행·운영 환경 변경은 포함하지 않는다.
+
+새 체크아웃에서 같은 검사 순서를 확인하려면 다음을 실행한다.
+
+```bash
+npm ci --no-audit --no-fund
+npm run lint
+NEXT_TELEMETRY_DISABLED=1 ./node_modules/.bin/next typegen
+npm run typecheck -- --incremental false
+TZ=Asia/Seoul TEST_FILTER= npm test
+```
+
 ## 구조
 
 - `src/app/` — Next.js 앱 (홈 대시보드, 편집 화면, 이웃 자동화, API 라우트)

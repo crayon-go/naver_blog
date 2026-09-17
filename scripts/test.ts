@@ -185,6 +185,7 @@ import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 type TestFn = () => void | Promise<void>;
 
 const tests: { name: string; fn: TestFn }[] = [
+  { name: "runner: rejects a filter that selects no tests", fn: testEmptyTestFilter },
   { name: "migrations: creates v1 through v4 in a new file", fn: testMigrationFreshDatabase },
   { name: "migrations: enforces v3 generation choices JSON constraints", fn: testMigrationVersion3Schema },
   { name: "migrations: creates the v2 schema and JSON constraints", fn: testMigrationVersion2Schema },
@@ -326,16 +327,18 @@ const tests: { name: string; fn: TestFn }[] = [
 ];
 
 async function main() {
+  const selectedTests = process.env.TEST_FILTER
+    ? tests.filter((test) => test.name.includes(process.env.TEST_FILTER!))
+    : tests;
+  if (selectedTests.length === 0) {
+    throw new Error(`실행할 테스트가 없습니다. TEST_FILTER=${JSON.stringify(process.env.TEST_FILTER ?? "")}`);
+  }
   const testRoot = await fs.mkdtemp(path.join(os.tmpdir(), "naver-blog-test-"));
   process.env.NAVER_BLOG_DATA_DIR = path.join(testRoot, "data");
   // 필명·인사말은 환경변수에서 온다(blog-identity). 실제 블로그 필명을 픽스처에
   // 박아두면 저장소에 신원이 남으므로, 테스트는 자체 필명을 주입해 쓴다.
   process.env.NAVER_BLOG_NAME = "테스트블로거";
   process.env.NAVER_BLOG_GREETING = "안녕하세요.\n오늘도 건강한 하루를 이야기하는\n테스트블로거입니다.";
-  const selectedTests = process.env.TEST_FILTER
-    ? tests.filter((test) => test.name.includes(process.env.TEST_FILTER!))
-    : tests;
-
   try {
     let passed = 0;
     for (const test of selectedTests) {
@@ -353,6 +356,21 @@ async function main() {
     db().close();
     await fs.rm(testRoot, { recursive: true, force: true });
   }
+}
+
+async function testEmptyTestFilter() {
+  const run = promisify(execFile);
+  await assert.rejects(run(process.execPath, [
+    path.join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), path.join(process.cwd(), "scripts/test.ts"),
+  ], {
+    env: { ...process.env, TEST_FILTER: "__no_test_matches_this_filter__" }, timeout: 30_000,
+  }), (error: unknown) => {
+    const failure = error as { code: number; stdout: string; stderr: string };
+    assert.equal(failure.code, 1);
+    assert.match(failure.stderr, /실행할 테스트가 없습니다/);
+    assert.doesNotMatch(failure.stdout, /0\/0 tests passed/);
+    return true;
+  });
 }
 
 const MIGRATION_TABLES = [
