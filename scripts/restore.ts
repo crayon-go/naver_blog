@@ -33,7 +33,8 @@ async function main() {
   });
 
   console.log(`복구 완료: ${path.relative(ROOT, backupDir)}`);
-  console.log(`복구 전 safety backup: ${path.relative(ROOT, safetyBackupDir)}`);
+  console.log(`복구 전 안전 사본: ${path.relative(ROOT, safetyBackupDir)}`);
+  if (result.safetyBackupMissingDatabase) console.log("복구 전 DB가 없어 남아 있던 파일만 안전 사본으로 보존했습니다. 이 사본은 DB 복구용 백업이 아닙니다.");
   console.log(`복구됨: ${result.restored.length}개`);
   if (result.legacyManifest) console.log("기존 형식 백업을 검증 후 단일 SQLite 스냅샷으로 복구했습니다.");
 }
@@ -43,7 +44,8 @@ function printHelp() {
     `  npm run restore -- --list\n` +
     `  npm run restore -- --from backups/YYYYMMDD-HHMMSS\n` +
     `  npm run restore -- --from YYYYMMDD-HHMMSS\n\n` +
-    `복구 전에 개발 서버를 종료해야 합니다. 현재 상태는 backups/before-restore-<timestamp>/ 아래에 자동 백업됩니다.`);
+    `복구 전에 개발·운영 서버와 별도 생성·발행 작업을 모두 종료해야 합니다. 현재 상태는 backups/before-restore-<timestamp>/ 아래에 보존됩니다.\n` +
+    `원상복구까지 실패하면 원본 보존 폴더를 남기고 그 위치를 출력합니다.`);
 }
 
 async function listBackups() {

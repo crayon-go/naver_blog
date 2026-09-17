@@ -29,21 +29,31 @@ export interface BackupManifest {
   skipped: string[];
 }
 
-export async function createProjectBackup(options: {
+interface BackupOptions {
   root: string;
   backupDir: string;
   reason?: string;
   dataDir?: string;
-}): Promise<BackupManifest> {
+}
+
+export async function createProjectBackup(options: BackupOptions): Promise<BackupManifest> {
+  return createBackupSnapshot(options, true);
+}
+
+// Only pre-restore safety snapshots may omit a DB that is already missing.
+async function createBackupSnapshot(options: BackupOptions, requireDatabase: boolean): Promise<BackupManifest> {
   const { root, backupDir, reason, dataDir } = options;
   const activeDataRoot = resolveDataRoot(root, dataDir);
+  const sourceDb = activeProjectPath(root, activeDataRoot, DATABASE_PATH);
+  const hasDatabase = await exists(sourceDb);
+  if (requireDatabase && !hasDatabase) throw new Error(`백업할 DB가 없습니다: ${sourceDb}`);
   if (await exists(backupDir)) throw new Error(`백업 폴더가 이미 존재합니다: ${backupDir}`);
-  await fs.mkdir(backupDir, { recursive: true });
+  await fs.mkdir(path.dirname(backupDir), { recursive: true });
+  await fs.mkdir(backupDir);
   const skipped: string[] = [];
 
   try {
-    const sourceDb = activeProjectPath(root, activeDataRoot, DATABASE_PATH);
-    if (await exists(sourceDb)) {
+    if (hasDatabase) {
       const backupDb = path.join(backupDir, DATABASE_PATH);
       await fs.mkdir(path.dirname(backupDb), { recursive: true });
       await snapshotDatabase(sourceDb, backupDb);
@@ -76,6 +86,8 @@ export async function createProjectBackup(options: {
       `${JSON.stringify(manifest, null, 2)}\n`,
       "utf8"
     );
+    if (hasDatabase) await verifyProjectBackup(backupDir);
+    else await verifyManifestFiles(backupDir, manifest.files);
     return manifest;
   } catch (error) {
     await fs.rm(backupDir, { recursive: true, force: true });
@@ -85,7 +97,10 @@ export async function createProjectBackup(options: {
 
 export async function verifyProjectBackup(backupDir: string): Promise<BackupManifest | null> {
   const manifestPath = path.join(backupDir, "manifest.json");
-  const raw = await fs.readFile(manifestPath, "utf8").catch(() => null);
+  const raw = await fs.readFile(manifestPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
   let manifest: BackupManifest | null = null;
   if (raw) {
     const parsed = JSON.parse(raw) as Partial<BackupManifest>;
@@ -94,15 +109,8 @@ export async function verifyProjectBackup(backupDir: string): Promise<BackupMani
         throw new Error("백업 manifest v2 형식이 올바르지 않습니다.");
       }
       manifest = parsed as BackupManifest;
-      for (const file of manifest.files) {
-        const filePath = safeBackupPath(backupDir, file.path);
-        const stat = await fs.stat(filePath).catch(() => null);
-        if (!stat?.isFile()) throw new Error(`백업 파일이 없습니다: ${file.path}`);
-        if (stat.size !== file.size) throw new Error(`백업 파일 크기가 일치하지 않습니다: ${file.path}`);
-        if ((await sha256(filePath)) !== file.sha256) {
-          throw new Error(`백업 checksum이 일치하지 않습니다: ${file.path}`);
-        }
-      }
+      if (!manifest.files.some((file) => file.path === DATABASE_PATH)) throw new Error("백업 manifest에 DB 기록이 없습니다.");
+      await verifyManifestFiles(backupDir, manifest.files);
     }
   }
 
@@ -112,23 +120,34 @@ export async function verifyProjectBackup(backupDir: string): Promise<BackupMani
   return manifest;
 }
 
+async function verifyManifestFiles(root: string, files: ManifestFile[]): Promise<void> {
+  for (const file of files) {
+    const filePath = safeBackupPath(root, file.path);
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile()) throw new Error(`백업 파일이 아닙니다: ${file.path}`);
+    if (stat.size !== file.size) throw new Error(`백업 파일 크기가 일치하지 않습니다: ${file.path}`);
+    if ((await sha256(filePath)) !== file.sha256) throw new Error(`백업 checksum이 일치하지 않습니다: ${file.path}`);
+  }
+}
+
 export async function restoreProjectBackup(options: {
   root: string;
   backupDir: string;
   safetyBackupDir: string;
   skipServerCheck?: boolean;
   dataDir?: string;
-}): Promise<{ restored: string[]; safetyBackupDir: string; legacyManifest: boolean }> {
+}): Promise<{ restored: string[]; safetyBackupDir: string; safetyBackupMissingDatabase: boolean; legacyManifest: boolean }> {
   const { root, backupDir, safetyBackupDir, skipServerCheck = false, dataDir } = options;
   const activeDataRoot = resolveDataRoot(root, dataDir);
   if (!skipServerCheck && await isLocalServerRunning()) {
-    throw new Error("개발 서버가 실행 중입니다. 서버를 종료한 뒤 복구를 다시 실행해주세요.");
+    throw new Error("서버가 실행 중입니다. 서버를 종료한 뒤 복구를 다시 실행해주세요.");
   }
   const manifest = await verifyProjectBackup(backupDir);
 
   const stagingRoot = path.join(root, `.restore-staging-${randomUUID()}`);
   const rollbackRoot = path.join(root, `.restore-rollback-${randomUUID()}`);
   const staged: string[] = [];
+  let removeRollback = false;
   try {
     const stagedDb = path.join(stagingRoot, DATABASE_PATH);
     await fs.mkdir(path.dirname(stagedDb), { recursive: true });
@@ -145,12 +164,15 @@ export async function restoreProjectBackup(options: {
       staged.push(relative);
     }
 
-    await createProjectBackup({
+    // SQLite snapshots may differ byte-for-byte; assets should still match the input manifest.
+    if (manifest) await verifyManifestFiles(stagingRoot, manifest.files.filter((file) => file.path !== DATABASE_PATH));
+
+    const safety = await createBackupSnapshot({
       root,
       backupDir: safetyBackupDir,
       reason: "automatic safety backup before restore",
       dataDir,
-    });
+    }, false);
 
     // 선택 자산이 백업에 없었다면 현재 파일도 제거해야 백업 시점과 정확히 일치한다.
     // rollback 디렉터리에 먼저 옮기므로 교체 실패 시에는 원래 상태로 복구된다.
@@ -179,25 +201,36 @@ export async function restoreProjectBackup(options: {
         }
       }
       assertDatabaseIntegrity(activeProjectPath(root, activeDataRoot, DATABASE_PATH));
+      removeRollback = true;
     } catch (error) {
-      for (const relative of installed.reverse()) {
-        await fs.rm(activeProjectPath(root, activeDataRoot, relative), { recursive: true, force: true });
-      }
-      for (const relative of movedOld.reverse()) {
-        const rollback = path.join(rollbackRoot, relative);
-        const destination = activeProjectPath(root, activeDataRoot, relative);
-        if (await exists(rollback)) {
+      try {
+        for (const relative of installed.reverse()) {
+          await fs.rm(activeProjectPath(root, activeDataRoot, relative), { recursive: true, force: true });
+        }
+        for (const relative of movedOld.reverse()) {
+          const rollback = path.join(rollbackRoot, relative);
+          const destination = activeProjectPath(root, activeDataRoot, relative);
+          if (!(await exists(rollback))) throw new Error(`원상복구할 원본 파일이 없습니다: ${rollback}`);
           await fs.mkdir(path.dirname(destination), { recursive: true });
           await fs.rename(rollback, destination);
         }
+        removeRollback = true;
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError],
+          `복구와 원상복구에 실패했습니다.\n복구 오류: ${String(error)}\n원상복구 오류: ${String(rollbackError)}\n원본 보존 위치: ${path.resolve(rollbackRoot)}\n복구 전 안전 사본: ${path.resolve(safetyBackupDir)}`
+        );
       }
       throw error;
     }
 
-    return { restored: staged, safetyBackupDir, legacyManifest: manifest === null };
+    return { restored: staged, safetyBackupDir, safetyBackupMissingDatabase: safety.skipped.includes(DATABASE_PATH), legacyManifest: manifest === null };
   } finally {
-    await fs.rm(stagingRoot, { recursive: true, force: true });
-    await fs.rm(rollbackRoot, { recursive: true, force: true });
+    // Cleanup errors must not hide the recovery error or its preserved-file locations.
+    for (const temporary of [stagingRoot, ...(removeRollback ? [rollbackRoot] : [])]) {
+      await fs.rm(temporary, { recursive: true, force: true }).catch((error) => {
+        console.warn(`임시 폴더 정리 실패(파일 보존): ${temporary}: ${String(error)}`);
+      });
+    }
   }
 }
 
@@ -288,7 +321,7 @@ function safeBackupPath(backupDir: string, relative: string): string {
 }
 
 function resolveDataRoot(root: string, dataDir?: string): string {
-  return dataDir === undefined ? path.resolve(root, "data") : path.resolve(dataDir);
+  return dataDir ? path.resolve(dataDir) : path.resolve(root, "data");
 }
 
 function activeProjectPath(root: string, dataRoot: string, canonicalPath: string): string {
@@ -311,5 +344,8 @@ function safeChildPath(root: string, relative: string): string {
 }
 
 async function exists(filePath: string): Promise<boolean> {
-  return fs.stat(filePath).then(() => true).catch(() => false);
+  return fs.stat(filePath).then(() => true).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
 }

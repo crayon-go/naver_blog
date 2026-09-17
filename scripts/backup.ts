@@ -17,6 +17,7 @@ async function main() {
   const keep = readNumberArg("--keep") ?? 20;
   const backupDir = path.join(BACKUP_ROOT, timestamp());
   const manifest = await createProjectBackup({ root: ROOT, backupDir, dataDir: DATA_DIR });
+  // Creation returns only after DB integrity and manifest checks pass.
   await pruneOldBackups(keep);
 
   console.log(`백업 완료: ${path.relative(ROOT, backupDir)}`);
@@ -26,7 +27,8 @@ async function main() {
 
 function printHelp() {
   console.log(`사용법: npm run backup -- [--keep N]\n\n` +
-    `SQLite 온라인 스냅샷과 로컬 운영 파일을 backups/<timestamp>/ 아래에 백업합니다.\n\n` +
+    `SQLite 온라인 스냅샷과 로컬 운영 파일을 backups/<timestamp>/ 아래에 백업합니다.\n` +
+    `DB가 없거나 검증에 실패하면 중단하며, 기존 백업은 정리하지 않습니다.\n\n` +
     `옵션:\n` +
     `  --keep N   최근 N개 백업만 유지합니다. 기본값: 20\n` +
     `  --help     도움말을 표시합니다.`);

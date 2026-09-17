@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
 import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
@@ -230,6 +232,10 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "images: classifies success, partial, and fatal generation results", fn: testImageJobResultClassification },
   { name: "backup: creates and restores a verified sqlite snapshot", fn: testBackupRestoreRoundTrip },
   { name: "backup: uses the configured data directory", fn: testBackupCustomDataDirectory },
+  { name: "backup: rejects missing DB without pruning verified backups", fn: testBackupMissingDatabase },
+  { name: "backup: verifies new snapshots and staged files before replacing data", fn: testBackupVerificationFailures },
+  { name: "backup: preserves originals when restore or rollback fails", fn: testRestoreRollbackFailures },
+  { name: "backup: restores a missing DB while preserving remaining files", fn: testRestoreMissingDatabase },
   { name: "backup: detects a running local server", fn: testLocalServerDetection },
   { name: "generation: reuses running draft and image jobs", fn: testGenerationJobReuse },
   { name: "images: resume generates only missing or invalid slots", fn: testImageResumeSlots },
@@ -2091,6 +2097,221 @@ async function testBackupCustomDataDirectory() {
     assert.equal((untouched.prepare("SELECT value FROM sample").get() as { value: string }).value, "default");
     untouched.close();
     assert.equal(await fs.readFile(path.join(customData, "naver-category-map.json"), "utf8"), "{\"active\":1}");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+async function createBackupFailureFixture() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "naver-blog-restore-failure-"));
+  const dataDir = path.join(root, "data");
+  const databasePath = path.join(dataDir, "studio.db");
+  const imagePath = path.join(dataDir, "thumbnails", "1", "cover.jpg");
+  const backupDir = path.join(root, "backups", "20000101-000000");
+  const safetyBackupDir = path.join(root, "backups", "before-restore");
+  await fs.mkdir(path.dirname(imagePath), { recursive: true });
+  await fs.writeFile(imagePath, "backup-image");
+  const connection = new Database(databasePath);
+  connection.exec("CREATE TABLE sample (value TEXT NOT NULL)");
+  connection.prepare("INSERT INTO sample VALUES (?)").run("backup");
+  connection.close();
+  await createProjectBackup({ root, backupDir });
+  const current = new Database(databasePath);
+  current.prepare("UPDATE sample SET value = ?").run("current");
+  current.close();
+  await fs.writeFile(imagePath, "current-image");
+  const readValue = (file = databasePath) => {
+    const database = new Database(file, { readonly: true, fileMustExist: true });
+    try { return (database.prepare("SELECT value FROM sample").get() as { value: string }).value; }
+    finally { database.close(); }
+  };
+  return { root, dataDir, databasePath, imagePath, backupDir, safetyBackupDir, readValue };
+}
+
+async function testBackupMissingDatabase() {
+  const fixture = await createBackupFailureFixture();
+  const { root, dataDir, databasePath, backupDir } = fixture;
+  const run = promisify(execFile);
+  const command = [path.join(process.cwd(), "node_modules/tsx/dist/cli.mjs"), path.join(process.cwd(), "scripts/backup.ts"), "--keep", "1"];
+  try {
+    await assert.rejects(createProjectBackup({ root, backupDir }), /이미 존재합니다/);
+    await fs.rm(databasePath);
+    const rejected = path.join(root, "backups", "rejected");
+    await assert.rejects(createProjectBackup({ root, backupDir: rejected }), /백업할 DB가 없습니다/);
+    await assert.rejects(fs.stat(rejected), /ENOENT/);
+    await assert.rejects(run(process.execPath, command, {
+      cwd: root, env: { ...process.env, NAVER_BLOG_DATA_DIR: dataDir }, timeout: 20_000,
+    }), (error: unknown) => {
+      const failure = error as { code: number; stdout: string; stderr: string };
+      assert.equal(failure.code, 1);
+      assert.match(failure.stderr, /백업할 DB가 없습니다/);
+      assert.doesNotMatch(failure.stdout, /백업 완료/);
+      return true;
+    });
+    await verifyProjectBackup(backupDir);
+    assert.equal(fixture.readValue(path.join(backupDir, "data/studio.db")), "backup");
+
+    await fs.copyFile(path.join(backupDir, "data/studio.db"), databasePath);
+    const success = await run(process.execPath, command, {
+      cwd: root, env: { ...process.env, NAVER_BLOG_DATA_DIR: dataDir }, timeout: 20_000,
+    });
+    assert.match(success.stdout, /백업 완료/);
+    const backups = await fs.readdir(path.join(root, "backups"));
+    assert.equal(backups.length, 1);
+    assert.notEqual(backups[0], path.basename(backupDir));
+    await verifyProjectBackup(path.join(root, "backups", backups[0]));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+async function testBackupVerificationFailures() {
+  for (const mode of ["backup-checksum", "safety-copy", "safety-checksum", "staging-checksum", "destination-stat"] as const) {
+    const fixture = await createBackupFailureFixture();
+    const { root, databasePath, imagePath, backupDir, safetyBackupDir } = fixture;
+    const newBackup = path.join(root, "backups", "new-snapshot");
+    const original = { cp: fs.cp, writeFile: fs.writeFile, rename: fs.rename, stat: fs.stat };
+    let injected = false;
+    let safetyWritten = false;
+    let originalMoves = 0;
+    try {
+      fs.writeFile = async (file, data, options) => {
+        await original.writeFile(file, data, options);
+        if (String(file) === path.join(safetyBackupDir, "manifest.json")) safetyWritten = true;
+        const target = mode === "backup-checksum" ? newBackup : safetyBackupDir;
+        if (!injected && (mode === "backup-checksum" || mode === "safety-checksum") && String(file) === path.join(target, "manifest.json")) {
+          injected = true;
+          await original.writeFile(path.join(target, "data/thumbnails/1/cover.jpg"), "damaged-image");
+        }
+      };
+      fs.cp = async (source, destination, options) => {
+        if (mode === "safety-copy" && String(destination) === path.join(safetyBackupDir, "data/thumbnails")) {
+          injected = true;
+          throw new Error("injected safety copy failure");
+        }
+        await original.cp(source, destination, options);
+        if (mode === "staging-checksum" && String(destination).startsWith(path.join(root, ".restore-staging-")) && String(destination).endsWith("data/thumbnails")) {
+          injected = true;
+          await original.writeFile(path.join(String(destination), "1/cover.jpg"), "broken-image");
+        }
+      };
+      fs.rename = async (source, destination) => {
+        if (String(source) === databasePath) originalMoves++;
+        return original.rename(source, destination);
+      };
+      fs.stat = (async (...args: Parameters<typeof fs.stat>) => {
+        if (mode === "destination-stat" && safetyWritten && !injected && String(args[0]) === databasePath) {
+          injected = true;
+          throw Object.assign(new Error("injected stat I/O failure"), { code: "EIO" });
+        }
+        return original.stat(...args);
+      }) as typeof fs.stat;
+      if (mode === "backup-checksum") {
+        await assert.rejects(createProjectBackup({ root, backupDir: newBackup }), /checksum/);
+      } else {
+        await assert.rejects(restoreProjectBackup({ root, backupDir, safetyBackupDir, skipServerCheck: true }), /checksum|injected/);
+      }
+      assert.equal(injected, true, mode);
+      assert.equal(originalMoves, 0, "verification failure must happen before replacing originals");
+      assert.equal(fixture.readValue(), "current");
+      assert.equal(await fs.readFile(imagePath, "utf8"), "current-image");
+      assert.equal((await fs.readdir(root)).some((name) => name.startsWith(".restore-")), false);
+      if (mode === "backup-checksum") await assert.rejects(fs.stat(newBackup), /ENOENT/);
+    } finally {
+      Object.assign(fs, original);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+}
+
+async function testRestoreRollbackFailures() {
+  for (const mode of ["restore-only", "rollback-rename", "rollback-remove", "rollback-missing"] as const) {
+    const fixture = await createBackupFailureFixture();
+    const { root, dataDir, databasePath, imagePath, backupDir, safetyBackupDir } = fixture;
+    const original = { rename: fs.rename, rm: fs.rm, stat: fs.stat };
+    let installFailed = false;
+    let rollbackFailed = false;
+    let caught: unknown;
+    try {
+      fs.rename = async (source, destination) => {
+        if (String(source).startsWith(path.join(root, ".restore-staging-")) && String(destination) === path.join(dataDir, "thumbnails")) {
+          installFailed = true;
+          throw new Error("injected installation failure");
+        }
+        if (mode === "rollback-rename" && String(source).startsWith(path.join(root, ".restore-rollback-")) && String(destination) === databasePath) {
+          rollbackFailed = true;
+          throw new Error("injected rollback rename failure");
+        }
+        return original.rename(source, destination);
+      };
+      fs.rm = async (file, options) => {
+        if (mode === "rollback-remove" && installFailed && String(file) === databasePath) {
+          rollbackFailed = true;
+          throw new Error("injected rollback remove failure");
+        }
+        return original.rm(file, options);
+      };
+      fs.stat = (async (...args: Parameters<typeof fs.stat>) => {
+        if (mode === "rollback-missing" && installFailed && String(args[0]).startsWith(path.join(root, ".restore-rollback-")) && String(args[0]).endsWith("data/studio.db")) {
+          rollbackFailed = true;
+          throw Object.assign(new Error("injected missing rollback file"), { code: "ENOENT" });
+        }
+        return original.stat(...args);
+      }) as typeof fs.stat;
+      try {
+        await restoreProjectBackup({ root, backupDir, safetyBackupDir, skipServerCheck: true });
+      } catch (error) {
+        caught = error;
+      }
+      Object.assign(fs, original);
+      assert.ok(caught instanceof Error);
+      assert.match(caught.message, /injected installation failure/);
+      assert.equal(installFailed, true);
+      const rollbacks = (await fs.readdir(root)).filter((name) => name.startsWith(".restore-rollback-"));
+      if (mode === "restore-only") {
+        assert.equal(rollbacks.length, 0);
+        assert.equal(fixture.readValue(), "current");
+        assert.equal(await fs.readFile(imagePath, "utf8"), "current-image");
+      } else {
+        assert.equal(rollbackFailed, true);
+        assert.equal(rollbacks.length, 1);
+        const preserved = path.join(root, rollbacks[0]);
+        assert.ok(caught instanceof AggregateError);
+        assert.equal(caught.errors.length, 2);
+        assert.ok(caught.message.includes(preserved), "CLI must print the preserved originals' absolute location");
+        assert.ok(caught.message.includes(safetyBackupDir));
+        assert.equal(fixture.readValue(path.join(preserved, "data/studio.db")), "current");
+      }
+      await verifyProjectBackup(safetyBackupDir);
+      assert.equal(fixture.readValue(path.join(safetyBackupDir, "data/studio.db")), "current");
+      assert.equal((await fs.readdir(root)).some((name) => name.startsWith(".restore-staging-")), false);
+    } finally {
+      Object.assign(fs, original);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+}
+
+async function testRestoreMissingDatabase() {
+  const fixture = await createBackupFailureFixture();
+  const { root, databasePath, imagePath, backupDir, safetyBackupDir } = fixture;
+  try {
+    await fs.rm(databasePath);
+    const restored = await restoreProjectBackup({ root, backupDir, safetyBackupDir, skipServerCheck: true });
+    assert.equal(restored.safetyBackupMissingDatabase, true);
+    assert.equal(fixture.readValue(), "backup");
+    assert.equal(await fs.readFile(imagePath, "utf8"), "backup-image");
+    assert.equal(await fs.readFile(path.join(safetyBackupDir, "data/thumbnails/1/cover.jpg"), "utf8"), "current-image");
+    await assert.rejects(verifyProjectBackup(safetyBackupDir), /DB 기록이 없습니다/);
+    const manifest = JSON.parse(await fs.readFile(path.join(safetyBackupDir, "manifest.json"), "utf8"));
+    assert.ok(manifest.skipped.includes("data/studio.db"));
+    const emptyRoot = path.join(root, "empty-target");
+    const fresh = await restoreProjectBackup({
+      root: emptyRoot, backupDir, safetyBackupDir: path.join(emptyRoot, "backups", "before-restore"), skipServerCheck: true,
+    });
+    assert.equal(fresh.safetyBackupMissingDatabase, true);
+    assert.equal(fixture.readValue(path.join(emptyRoot, "data/studio.db")), "backup");
+    assert.equal(await fs.readFile(path.join(emptyRoot, "data/thumbnails/1/cover.jpg"), "utf8"), "backup-image");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
