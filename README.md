@@ -149,6 +149,8 @@ npm run check
 npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 멱등 보완
 ```
 
+의존성 업데이트는 `package-lock.json` 기준으로 적용한다. 실행 중인 서버가 있는 상태에서 패키지를 교체하지 말고, 진행 중인 자동화가 끝난 뒤 서버를 종료하고 `npm ci`와 검사를 수행한 다음 다시 시작한다. 커밋이나 서버 재시작만으로 설치된 패키지가 새 버전으로 바뀌지는 않는다.
+
 ## GitHub 자동 검사
 
 `.github/workflows/checks.yml`은 `main`에 푸시하거나 PR을 만들고 갱신할 때 실행된다. GitHub Actions 화면에서 수동 실행도 가능하다.

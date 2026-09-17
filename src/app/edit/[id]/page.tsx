@@ -279,6 +279,7 @@ export default function EditPage({ params }: { params: Promise<{ id: string }> }
         const data = (await res.json().catch(() => ({}))) as { error?: string; reasons?: string[] };
         throw new Error(data.reasons?.join(" ") ?? data.error ?? `상태 전환 실패: HTTP ${res.status}`);
       }
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- Reset the dashboard's client-owned topic state after this mutation.
       window.location.href = "/";
     } catch (err) {
       setCompleteError(err instanceof Error ? err.message : String(err));

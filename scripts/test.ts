@@ -9,7 +9,8 @@ import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByH
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
 import { db } from "../src/lib/db";
-import { buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
+import { applyTitleOverlay, buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
+import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
 import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topics/[id]/route";
@@ -208,6 +209,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "markdown: renders naver-friendly HTML", fn: testMarkdownHtml },
   { name: "markdown: normalizes generated draft markdown", fn: testMarkdownNormalize },
   { name: "thumbnail: creates stable title lines", fn: testThumbnailTitleLines },
+  { name: "thumbnail: composites Korean titles into decodable JPEGs", fn: testThumbnailOverlayRendering },
   { name: "tags: removes spaces for naver tags", fn: testNaverTags },
   { name: "naver-worker: builds body blocks with image/sticker inserts", fn: testBodyBlocks },
   { name: "naver-publisher: treats required image insertion as blocking", fn: testPublisherImageContract },
@@ -1525,6 +1527,27 @@ async function testOperationCopy() {
   assert.match(readme, /draft.*실제 임시저장/);
 }
 
+async function testThumbnailOverlayRendering() {
+  for (const width of [1024, 1536]) {
+    const height = 1024;
+    const input = await sharp({ create: { width, height, channels: 3, background: "#8899aa" } }).png().toBuffer();
+    const result = await applyTitleOverlay(input, '한글 건강 제목 ABC 123 & <확인> "검증"');
+    const metadata = await sharp(result).metadata();
+    assert.equal(metadata.format, "jpeg");
+    assert.equal(metadata.width, width);
+    assert.equal(metadata.height, height);
+    const region = { left: 0, top: height / 2, width, height: height / 2 };
+    const pixels = await sharp(result).extract(region).raw().toBuffer();
+    const blank = await applyTitleOverlay(input, "");
+    const background = await sharp(blank).extract(region).raw().toBuffer();
+    assert.equal(pixels.length, background.length);
+    let difference = 0;
+    for (let i = 0; i < pixels.length; i++) difference += Math.abs(pixels[i] - background[i]);
+    assert.ok(difference / pixels.length > 1, "title rendering must change the image, not just encode the background");
+  }
+  await assert.rejects(applyTitleOverlay(Buffer.from("not an image"), "잘못된 입력"));
+}
+
 function testSettingsRequestOrder() {
   const guard = createSettingsRequestGuard();
   const initial = guard.beginRead();
@@ -2700,6 +2723,8 @@ async function testUiAccessibilityContracts() {
   assert.match(neighborsPage, /aria-selected=\{selected\}/);
   assert.match(sessionControl, /htmlFor="naver-credential-id"/);
   assert.match(errorPage, /unstable_retry/);
+  assert.match(errorPage, /onClick=\{retry \?\? unstable_retry\}/);
+  assert.match(globalError, /onClick=\{retry \?\? unstable_retry\}/);
   assert.match(globalError, /<html lang="ko">/);
   assert.match(loadingPage, /role="status"/);
   assert.match(notFoundPage, /href="\/"/);
