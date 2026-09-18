@@ -9,6 +9,7 @@ import {
 } from "./content-studio";
 import { dataPath } from "./data-path";
 import { db } from "./db";
+import { editorialDraftBrief } from "./editorial-focus";
 import {
   emitFinal,
   emitProgress,
@@ -119,14 +120,16 @@ export function cancelDraftGeneration(topicId: number): boolean {
   return true;
 }
 
-async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"]): Promise<void> {
-  const conn = db();
-  const recentArchetypes = loadRecentDraftExperienceArchetypes(conn, 30, topic.id);
+export function resolveDraftBlueprint(
+  topic: TopicRow,
+  blueprint: TopicBlueprintShadow | null,
+  recentArchetypes: readonly string[],
+): TopicBlueprintShadow {
   const currentPrimaryQuery = topic.keyword?.trim() || topic.title.trim();
   const sectionSourceKey = JSON.stringify([
     topic.title.trim(), topic.keyword?.trim() ?? "", topic.category, topic.topic_intent ?? "",
   ]);
-  let blueprint = loadTopicBlueprint(conn, topic.id);
+  const previousSeason = blueprint?.seasonalContext;
   if (
     blueprint &&
     (blueprint.primaryQuery !== currentPrimaryQuery ||
@@ -144,7 +147,22 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       rationale: topic.suggestion_reason,
       recentArchetypes,
     });
+    if (previousSeason?.editorialFocus) {
+      blueprint.seasonalContext.editorialFocus = previousSeason.editorialFocus;
+      blueprint.seasonalContext.occasion = previousSeason.occasion ?? blueprint.seasonalContext.occasion;
+    }
   }
+  return blueprint;
+}
+
+async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"]): Promise<void> {
+  const conn = db();
+  const recentArchetypes = loadRecentDraftExperienceArchetypes(conn, 30, topic.id);
+  const currentPrimaryQuery = topic.keyword?.trim() || topic.title.trim();
+  const sectionSourceKey = JSON.stringify([
+    topic.title.trim(), topic.keyword?.trim() ?? "", topic.category, topic.topic_intent ?? "",
+  ]);
+  let blueprint = resolveDraftBlueprint(topic, loadTopicBlueprint(conn, topic.id), recentArchetypes);
   const experiencePlan = resolveExperiencePlan({
     requestedArchetype: blueprint.experienceArchetype,
     title: topic.title,
@@ -179,6 +197,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     quoteCount: blueprint.structureArchetype.quoteCount,
   });
   const experienceProfile = getExperienceProfile(experiencePlan.archetype);
+  // Resolve once so an async title selection cannot cross into a different editorial phase.
+  const editorialBrief = editorialDraftBrief(blueprint.seasonalContext);
   const abortController = new AbortController();
   job.meta.abort = abortController;
 
@@ -188,6 +208,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       entity: blueprint.entity,
       intent: blueprint.intent,
       angle: blueprint.angle,
+      editorialBrief,
       assignedTitleArchetype: blueprint.titleArchetype,
       assignedIntroArchetype: blueprint.introArchetype,
       experienceProfile: experienceProfile ? {
@@ -216,7 +237,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       studioSelection = null;
     }
 
-    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection);
+    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
     // 본문 JSON만 2만 토큰 가까이 쓰므로 thinking 몫을 더 얹어야 잘리지 않는다
     // (잘리면 아래에서 에러로 폐기 → 초안 1편이 통째로 버려진다).
@@ -355,7 +376,8 @@ export function buildDraftUserPrompt(
   blueprint: TopicBlueprintShadow,
   experiencePrompt: string,
   recentArchetypes: readonly string[],
-  studioSelection?: ContentStudioSelection | null
+  studioSelection?: ContentStudioSelection | null,
+  editorialBrief = editorialDraftBrief(blueprint.seasonalContext),
 ): string {
   const guide = categoryGuide(topic.category);
   const situation = Object.entries(blueprint.situation)
@@ -363,7 +385,7 @@ export function buildDraftUserPrompt(
     .map(([key, value]) => `${key}: ${value}`)
     .join(", ") || "지정 없음";
   const season = Object.entries(blueprint.seasonalContext)
-    .filter((entry): entry is [string, string] => Boolean(entry[1]))
+    .filter((entry): entry is [string, string] => entry[0] !== "editorialFocus" && Boolean(entry[1]))
     .map(([key, value]) => `${key}: ${value}`)
     .join(", ") || "지정 없음";
   const structure = blueprint.structureArchetype;
@@ -410,6 +432,11 @@ export function buildDraftUserPrompt(
     );
   }
   if (guide) lines.push("", guide);
+  if (editorialBrief) lines.push(
+    "",
+    editorialBrief,
+    "[편집 안전 우선 계약] 위 편집 브리프의 안전 규칙은 경험 구성, H2 경험 장면, 카테고리 가이드의 체험 요구보다 우선합니다. 실제 경험이 제공되지 않았다면 본인이나 가족의 만남, 대화, 건강 변화 등 사건을 지어내지 말고 일반적인 상황과 확인 기준으로 설명하세요."
+  );
   lines.push(
     "",
     "시스템 프롬프트의 모든 규칙을 지키되, Blueprint와 경험 구성 필수 계약을 일반 카테고리 가이드보다 우선 적용하고, 지정된 XML 태그(<title>/<meta>/<tags>/<body>) 형식으로만 응답하세요."

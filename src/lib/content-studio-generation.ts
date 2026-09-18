@@ -37,7 +37,10 @@ export function buildContentStudioCandidatePrompt(context: ContentStudioContext)
     const introStart = stripCanonicalGreeting(snapshot.intro).split("\n").find((line) => line.trim())?.trim() ?? "";
     return `${index + 1}. title=${snapshot.title} | formula=${formulaSignature(snapshot.title)} | introStart=${introStart}`;
   });
-  return `[현재 콘텐츠]
+  return `${context.editorialBrief ? `${context.editorialBrief}
+[편집 안전 우선 계약] 위 편집 브리프의 안전 규칙은 아래 경험 프로필, archetype, 1인칭 체험 요구보다 우선합니다. 실제 경험이 제공되지 않았다면 본인이나 가족의 만남, 대화, 건강 변화 등 사건을 지어내지 말고 일반적인 상황과 확인 기준으로 제목과 도입을 쓰세요.
+
+` : ""}[현재 콘텐츠]
 primary query: ${context.primaryQuery}
 entity: ${entityName(context)}
 intent: ${context.intent}

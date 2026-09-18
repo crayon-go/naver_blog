@@ -56,6 +56,7 @@ export interface ContentStudioContext {
   entity: string | { canonicalName: string; aliases?: readonly string[] };
   intent: string;
   angle: string;
+  editorialBrief?: string;
   assignedTitleArchetype: string;
   assignedIntroArchetype: string;
   experienceProfile?: {
@@ -588,6 +589,17 @@ export function buildFallbackStudioCandidates(context: ContentStudioContext): {
     const text = `${base}, ${suffix}`;
     return [...text].slice(0, 30).join("").replace(/[\s,]+$/g, "");
   };
+  if (context.editorialBrief) {
+    return {
+      titles: [rawTitle("fallback-title-1", fitTitle("확인할 기준과 주의점"), titleArchetype)],
+      intros: [rawIntro("fallback-intro-1", `${base}, 어떤 기준을 살펴야 할까요?`, [
+        `${context.primaryQuery}의 판단 기준을 살펴봅니다.`,
+        "상황에 따라 확인할 점은 다를 수 있습니다.",
+        "적용할 수 있는 범위와 주의점을 구분합니다.",
+        "필요한 내용을 차례로 정리하겠습니다.",
+      ].join("\n"), introArchetype)],
+    };
+  }
   const titleSuffixes = [
     "직접 확인한 선택 기준",
     "경험에서 달랐던 점",

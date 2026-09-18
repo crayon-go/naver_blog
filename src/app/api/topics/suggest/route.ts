@@ -54,6 +54,7 @@ import {
   selectDiverseTopicPortfolio,
 } from "@/lib/topic-diversity";
 import { loadRecentDiversityProfile } from "@/lib/topic-diversity-store";
+import { activeEditorialFocus, focusSuggestionInstructions, isEditorialFocusTopic, selectEditorialFocus } from "@/lib/editorial-focus";
 
 // 데이터랩(Playwright) + 자동완성 + LLM이라 넉넉히.
 export const maxDuration = 180;
@@ -74,6 +75,7 @@ interface Suggestion {
 }
 
 export async function POST(req: Request) {
+  const recommendationDate = new Date();
   const { category, count }: SuggestRequest = await req.json().catch(() => ({}));
   if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 10)) {
     return NextResponse.json({ error: "count는 1~10 사이 정수여야 합니다." }, { status: 400 });
@@ -130,7 +132,7 @@ export async function POST(req: Request) {
   const existing = collectExistingTopics();
   const trends = await getTrends(false).catch(() => null);
   // 시즌 캘린더 — 다가오는 명절·시즌을 프롬프트에 알리고, 걸린 후보는 게이트를 우회시킨다(season-calendar.ts).
-  const activeSeasons = activeSeasonEvents();
+  const activeSeasons = activeSeasonEvents(recommendationDate);
 
   // 커버리지 로테이션 — 최근 안 다룬 소재 분류를 카테고리별로 뽑아
   // ① 프롬프트 "우선 분류" 지시 ② 자동완성 탐험 시드에 쓴다.
@@ -181,6 +183,7 @@ export async function POST(req: Request) {
       intentBalance,
       priorityGroupsByCategory,
       activeSeasons,
+      now: recommendationDate,
     });
 
     const stream = anthropic().messages.stream({
@@ -306,6 +309,8 @@ export async function POST(req: Request) {
       diversitySelection = null;
     }
 
+    // Apply the temporary editorial mix only after all eligibility gates, preserving category counts.
+    picked = selectEditorialFocus(picked, [...preliminary].sort((a, b) => b.score - a.score), recommendationDate);
     const enriched = picked.map(({ suggestion: s }) => enrichSuggestion(
       s,
       targetCategories,
@@ -334,6 +339,13 @@ export async function POST(req: Request) {
         return null;
       }
     });
+    const editorialFocus = activeEditorialFocus(recommendationDate);
+    for (const [index, item] of enriched.entries()) {
+      if (!editorialFocus || !isEditorialFocusTopic({ ...item.suggestion, category: item.category }, recommendationDate)) continue;
+      const blueprint = blueprints[index];
+      if (!blueprint) throw new Error("추석 주제의 작성 맥락을 준비하지 못했습니다. 다시 추천해주세요.");
+      blueprint.seasonalContext = { ...blueprint.seasonalContext, editorialFocus: editorialFocus.id, occasion: "추석" };
+    }
     const validBlueprints = blueprints.filter((blueprint) => blueprint !== null);
     const discoverySignals: TopicSignalInput[] = [
       ...(trends?.items ?? []).map((item) => ({
@@ -406,7 +418,9 @@ export async function POST(req: Request) {
           try {
             insertTopicBlueprint(conn, topicId, blueprint);
             blueprintsStored++;
-          } catch {
+          } catch (error) {
+            // Focus provenance is required for consistent writing, not optional shadow data.
+            if (blueprint.seasonalContext.editorialFocus) throw error;
             shadowBlueprintErrors++;
           }
         }
@@ -419,6 +433,12 @@ export async function POST(req: Request) {
       ids: insertedIds,
       dedupeRejected: rejected,
       portfolio: summarizePortfolio(enriched),
+      editorialFocus: editorialFocus ? {
+        id: editorialFocus.id,
+        phase: editorialFocus.phase,
+        targetRatio: 0.8,
+        selected: blueprints.filter((blueprint) => blueprint?.seasonalContext.editorialFocus === editorialFocus.id).length,
+      } : null,
       sources: {
         trends_count: trends?.items.length ?? 0,
         trend_errors: trends?.errors ?? [],
@@ -642,6 +662,7 @@ interface PromptInput {
   priorityGroupsByCategory: Record<string, string[]>;
   // 리드 기간에 들어온 시즌 이벤트(없으면 빈 배열 — 날짜 한 줄만 들어간다).
   activeSeasons: ActiveSeason[];
+  now: Date;
 }
 
 // 카테고리별로 다른 실데이터 신호를 보여준다.
@@ -694,7 +715,9 @@ function buildPrompt(input: PromptInput): string {
   lines.push("- 같은 소재라도 효능/주의/보관/먹는법/원인처럼 검색 의도가 다르면 별도 후보로 허용합니다.");
 
   // 시의성 — 오늘 날짜와 다가오는 이벤트. 종전엔 날짜가 없어 모델이 지금이 몇 월인지도 몰랐다.
-  lines.push(...seasonPromptLines(new Date(), input.activeSeasons));
+  const focusInstructions = focusSuggestionInstructions(input.now);
+  lines.push(...seasonPromptLines(input.now, input.activeSeasons, !focusInstructions));
+  if (focusInstructions) lines.push("", focusInstructions);
 
   // 검색 의도 균형 — 최근 발행분이 "○○법"(how_to)·"원인"에 쏠려 있으면 그 사실을 알려주고
   // 부족한 의도를 채우게 한다. 제목 틀이 굳는 것을 막는 가장 직접적인 지시.

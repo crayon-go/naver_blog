@@ -4543,6 +4543,12 @@ async function testTopicSuggestionShadowContract() {
   assert.match(source, /calculateGenerationTarget\(maxAllocation\)/);
   assert.match(source, /selectTopicPortfolio\(preliminary, allocation\)/);
   assert.match(source, /categoryWeeklyCap\(cat\)/);
+  const focusSelection = source.indexOf("picked = selectEditorialFocus(");
+  assert.ok(source.indexOf("gated.push(s)") < focusSelection && diversePortfolio < focusSelection);
+  assert.ok(focusSelection < topicInsert, "temporary focus applies only to gated new candidates");
+  assert.match(source, /seasonPromptLines\(input.now, input.activeSeasons, !focusInstructions\)/);
+  assert.match(source, /if \(blueprint.seasonalContext.editorialFocus\) throw error/);
+  assert.doesNotMatch(source, /UPDATE topics|UPDATE topic_blueprints|DELETE FROM topics/);
 }
 
 function diversityBlueprint(overrides: Partial<DiversityBlueprintSnapshot> = {}): DiversityBlueprintSnapshot {

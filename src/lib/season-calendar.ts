@@ -220,7 +220,7 @@ export function matchesActiveSeason(text: string, active: ActiveSeason[]): Activ
 }
 
 // 추천 프롬프트에 넣는 섹션. 활성 이벤트가 없으면 날짜 한 줄만.
-export function seasonPromptLines(now: Date = new Date(), active: ActiveSeason[] = activeSeasonEvents(now)): string[] {
+export function seasonPromptLines(now: Date = new Date(), active: ActiveSeason[] = activeSeasonEvents(now), includeQuota = true): string[] {
   const today = kstDate(now);
   const dateTxt = `${today.getUTCFullYear()}년 ${today.getUTCMonth() + 1}월 ${today.getUTCDate()}일`;
   const lines = ["", `## 시의성 (오늘 ${dateTxt} 기준)`];
@@ -229,7 +229,9 @@ export function seasonPromptLines(now: Date = new Date(), active: ActiveSeason[]
     return lines;
   }
   lines.push(
-    "아래 이벤트가 다가옵니다. **카테고리마다 최소 1개(전체 후보의 20~30%)는 이 이벤트에 그 카테고리 소재를 엮어서** 추천하세요.",
+    includeQuota
+      ? "아래 이벤트가 다가옵니다. **카테고리마다 최소 1개(전체 후보의 20~30%)는 이 이벤트에 그 카테고리 소재를 엮어서** 추천하세요."
+      : "아래는 일반 시즌 참고 자료입니다. 추천 비중은 별도의 집중 편집 지침을 우선 적용하세요.",
     "- 대표 키워드를 정면으로 쓰지 말고(예: '추석 음식 칼로리' ❌ 언론·대형 블로그 선점) 상황을 얹은 롱테일로(예: '전 냉장 보관 며칠' ⭕).",
     "- 색인·순위 반영에 며칠 걸리므로 이벤트 당일이 아니라 지금 검색될 질의를 고릅니다.",
     "- 지난 30일 검색량이 낮게 잡혀도 정상입니다(집계가 늦음) — 이 이벤트에 걸린 후보는 검색량 하한을 적용하지 않습니다."

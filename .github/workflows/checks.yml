@@ -50,6 +50,9 @@ jobs:
       - name: Run all tests with temporary data
         run: npm test
 
+      - name: Test temporary editorial focus
+        run: npm run test:editorial
+
       - name: Install test browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
 
