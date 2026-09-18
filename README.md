@@ -7,7 +7,7 @@
 1. **주제 발굴** — 카테고리별 테마 + 네이버 자동완성 + 데이터랩 + 구글 연관어 + 검색광고 검색량·경쟁도를 종합해 추천 (`/api/topics/suggest`)
 2. **글 생성** — Claude(Bedrock)로 건강·리빙 글 작성. 고정 인사말, 짧은 줄바꿈, 인용박스 소제목, 카테고리별 톤 분기, 첫 5줄 후킹 기준 적용 (`/api/draft/[topicId]`)
 3. **품질 체크** — 제목 후보, 첫 5줄 후킹, 본문 분량, 인용구, 근거/안전, 과장 표현을 자동 점검하고 편집 화면에 표시
-4. **이미지 생성** — 대표 이미지 1장(+제목 자막 오버레이) + 마무리를 제외한 소제목별 1장. 본문/섹션 요약과 카테고리별 시각 방향을 프롬프트에 반영. gpt-image-2 우선, 실패 시 gpt-image-1.5 폴백
+4. **이미지 생성** — 대표 이미지 1장(+제목 자막 오버레이) + 마무리를 제외한 소제목별 1장. 본문/섹션 요약과 카테고리별 시각 방향을 프롬프트에 반영. gpt-image-2.5-sunburst 우선, 실패 시 gpt-image-1.5 폴백
 5. **검토** — 편집 화면에서 SEO·품질·이미지·본문을 확인하고 개별 이미지 재생성 (`/edit/[id]`)
 6. **예약 등록/발행** — Playwright로 네이버 SE3 에디터 자동화: 본문 paste + 스티커 + 이미지 삽입 + AI 활용 설정 ON + 예약/즉시 발행. 글 끝 같은 카테고리 관련글 링크 자동 추가
 7. **이웃 자동화** — 서로이웃 신청, 이웃·검색 하트, 이웃·검색 댓글을 관리. 각 기능의 자동실행을 따로 설정하고 작성 이력과 최근 실행 결과를 확인
@@ -32,10 +32,13 @@ AWS_REGION / AWS_BEARER_TOKEN_BEDROCK # Bedrock(Claude) API key 인증
 BEDROCK_MODEL_ID                      # 예: global.anthropic.claude-opus-5
 BEDROCK_CONTENT_STUDIO_MODEL_ID       # 선택: 제목·도입 후보용. 없으면 댓글 모델(Sonnet 5) 사용
 AZURE_OPENAI_ENDPOINT / AZURE_OPENAI_API_KEY  # 이미지 생성(gpt-image)
-AZURE_OPENAI_DEPLOYMENT_15 / AZURE_OPENAI_DEPLOYMENT_2
+AZURE_OPENAI_DEPLOYMENT_2=gpt-image-2.5-sunburst # 기본 이미지 배포명
+AZURE_OPENAI_DEPLOYMENT_15=gpt-image-1.5        # 오류 시 대체 배포명
 ```
 
 제목 자막 오버레이용 폰트(`assets/fonts/Pretendard-Black.otf`)가 포함되어 있어야 한다(배포 시 함께 배포).
+
+`AZURE_OPENAI_ENDPOINT`는 Azure v1의 전체 `/openai/v1/images/generations` 주소 또는 `/openai/v1` 기본 주소를 사용할 수 있다. 기존 resource-root 주소도 지원한다. 대표·본문·개별 재생성은 같은 모델 설정을 사용하며, 기존 이미지 파일과 과거 모델 이력은 변경하지 않는다. 연결 점검은 현재 기본 배포명을 표시하지만 모델 목록 조회로 인증·연결만 확인하며 실제 이미지 생성 성공을 보증하지 않는다. API 키는 Git에서 제외된 `.env.local`에만 저장한다.
 
 ## 실행
 
@@ -163,6 +166,7 @@ npm test
 npm run test:reservation      # 설치된 Playwright Chromium에서 외부 접속 없는 예약 위젯 테스트
 npm run test:editorial        # 추석 기간·비중·작성 맥락·기존 글 보호 테스트
 npm run test:publish          # 외부 서비스 없이 예약 배치 결과·취소·미시도 보고 테스트
+npm run test:images           # 가짜 응답으로 Azure 이미지 URL·모델·폴백·연결 점검 테스트
 npm run check
 npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 멱등 보완
 ```

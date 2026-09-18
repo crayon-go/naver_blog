@@ -900,9 +900,7 @@ function MobileActionBar({
 }
 
 function modelLabel(model: string): string {
-  if (model.includes("image-2")) return "image-2";
-  if (model.includes("image-1.5")) return "image-1.5";
-  return model;
+  return model.replace(/^gpt-image-/, "image-");
 }
 
 function ImageLightbox({ url, onClose }: { url: string; onClose: () => void }) {

@@ -22,7 +22,7 @@ async function removeImageFile(url: string | null | undefined) {
     .catch(() => {});
 }
 
-// gpt-image-1.5: 보통 30~60초.
+// 대표·본문 이미지와 같은 서버 모델 설정을 사용한다.
 export const maxDuration = 300;
 
 // 이미지 1개 재생성. ?section=-1 이면 대표 이미지, 그 외는 해당 소제목.

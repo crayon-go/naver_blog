@@ -247,7 +247,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
           />
         </div>
         <p className="text-[10px] text-zinc-400">
-          gpt-image-2는 최대 10분 걸릴 수 있어요.
+          이미지 생성은 대기 상황에 따라 최대 10분 걸릴 수 있어요.
         </p>
       </div>
     );

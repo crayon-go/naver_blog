@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
+import { resolveAzureImageConfig } from "@/lib/azure-image-config";
 import { HEALTH_TIMEOUT_MS, ServiceHealth, timed } from "../_lib/types";
 
 export const maxDuration = 30;
 
 async function check(): Promise<ServiceHealth> {
-  const endpoint = process.env.AZURE_OPENAI_ENDPOINT;
-  const key = process.env.AZURE_OPENAI_API_KEY;
-  const deployment = process.env.AZURE_OPENAI_DEPLOYMENT;
-  if (!endpoint || !key || !deployment) {
+  const config = resolveAzureImageConfig();
+  if (!config) {
     return {
       id: "azure-openai",
       label: "Azure OpenAI",
@@ -15,14 +14,10 @@ async function check(): Promise<ServiceHealth> {
       detail: "환경변수 미설정",
     };
   }
-  const ep = endpoint.replace(/\/$/, "");
-  const isV1 = /\/openai\/v1$/.test(ep);
-  const url = isV1
-    ? `${ep}/models`
-    : `${ep}/openai/models?api-version=2024-10-21`;
   const result = await timed(async () => {
-    return await fetch(url, {
-      headers: { "api-key": key },
+    return await fetch(config.modelsUrl, {
+      method: "GET",
+      headers: { "api-key": config.key },
       signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
     });
   });
@@ -31,7 +26,7 @@ async function check(): Promise<ServiceHealth> {
       id: "azure-openai",
       label: "Azure OpenAI",
       status: "down",
-      detail: result.err.slice(0, 100),
+      detail: result.err.replaceAll(config.key, "[REDACTED]").slice(0, 100),
       latencyMs: result.ms,
     };
   }
@@ -53,27 +48,12 @@ async function check(): Promise<ServiceHealth> {
       latencyMs: result.ms,
     };
   }
-  try {
-    const data = (await result.value.json()) as { data?: { id?: string }[] };
-    const ids = (data.data ?? []).map((m) => m.id ?? "");
-    const has = ids.some((id) => id.includes(deployment.replace(/[-_]/g, "")) || id === deployment);
-    if (!has && ids.length > 0) {
-      return {
-        id: "azure-openai",
-        label: "Azure OpenAI",
-        status: "warn",
-        detail: `연결 OK이지만 '${deployment}' 모델을 못 찾음. 배포명 확인 필요`,
-        latencyMs: result.ms,
-      };
-    }
-  } catch {
-    // JSON 파싱 실패 무시
-  }
+  // The model catalog does not verify custom deployments or image-generation readiness.
   return {
     id: "azure-openai",
     label: "Azure OpenAI",
     status: "ok",
-    detail: `정상 (${result.ms}ms) — ${deployment}`,
+    detail: `연결·인증 OK (${result.ms}ms) - 주 모델: ${config.primaryDeployment}; 이미지 생성 배포 준비 상태는 미검증`,
     latencyMs: result.ms,
   };
 }

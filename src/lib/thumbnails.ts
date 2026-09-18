@@ -2,39 +2,29 @@
 //   - 대표 이미지 1장 (sectionIndex = -1) — 제목 텍스트 오버레이 합성
 //   - 본문 H2 소제목마다 1장 (sectionIndex = 0..) — "마무리" 섹션 제외
 //
-// 생성 모델: gpt-image-2 우선, 실패/타임아웃 시 gpt-image-1.5로 폴백.
+// 생성 모델: gpt-image-2.5-sunburst 우선, 실패/타임아웃 시 gpt-image-1.5로 폴백.
 // 모든 이미지 1024×1024(정사각형) JPEG, sanitizeAiTraces 후처리(메타·비가시워터마크 제거), 가시 워터마크 없음.
 
 import sharp from "sharp";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { applyTitleOverlay } from "./thumbnail-overlay";
+import { resolveAzureImageConfig } from "./azure-image-config";
 
 const FETCH_TIMEOUT = 30_000;
 // gpt-image-1.5: 보통 30~60초/장. 안전 여유 2분.
 const AZURE15_TIMEOUT = 120_000;
-// gpt-image-2: preview라 큐 폭주 시 5~9분. 10분.
+// 주 모델: 기존 10분 타임아웃 유지.
 const AZURE2_TIMEOUT = 600_000;
 
 // Azure 이미지 생성 저수준 호출 — prompt를 받아 raw 이미지 버퍼를 반환.
-// 자격증명 없으면 null.
 async function callAzureImageRaw(
   prompt: string,
-  version: "1.5" | "2"
+  version: "1.5" | "2",
+  config: NonNullable<ReturnType<typeof resolveAzureImageConfig>>
 ): Promise<{ buffer: Buffer; modelUsed: string } | null> {
-  const endpointRaw = process.env.AZURE_OPENAI_ENDPOINT;
-  const key = process.env.AZURE_OPENAI_API_KEY;
-  if (!endpointRaw || !key) return null;
-
-  const endpoint = endpointRaw.replace(/\/$/, "");
-  const isV1 = /\/openai\/v1$/.test(endpoint);
-  const apiVersion = process.env.AZURE_OPENAI_API_VERSION ?? "2025-04-01-preview";
-  const deployment =
-    version === "2"
-      ? process.env.AZURE_OPENAI_DEPLOYMENT_2 ?? "gpt-image-2"
-      : process.env.AZURE_OPENAI_DEPLOYMENT_15 ??
-        process.env.AZURE_OPENAI_DEPLOYMENT ??
-        "gpt-image-1.5";
+  const { key, isV1 } = config;
+  const deployment = version === "2" ? config.primaryDeployment : config.fallbackDeployment;
 
   const timeoutMs = version === "2" ? AZURE2_TIMEOUT : AZURE15_TIMEOUT;
 
@@ -45,9 +35,7 @@ async function callAzureImageRaw(
   };
   if (isV1) baseBody.model = deployment;
 
-  const url = isV1
-    ? `${endpoint}/images/generations`
-    : `${endpoint}/openai/deployments/${deployment}/images/generations?api-version=${apiVersion}`;
+  const url = config.generationUrl(deployment);
 
   const body = JSON.stringify(baseBody);
 
@@ -66,7 +54,7 @@ async function callAzureImageRaw(
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      throw new Error(`HTTP ${res.status}: ${errText.replaceAll(key, "[REDACTED]").slice(0, 200)}`);
     }
 
     const data = (await res.json()) as { data?: { b64_json?: string; url?: string }[] };
@@ -83,20 +71,28 @@ async function callAzureImageRaw(
   return null;
 }
 
-// gpt-image-2 우선, 실패/타임아웃 시 gpt-image-1.5로 폴백해 raw 버퍼를 얻는다.
+// 설정된 주 모델 우선, 실패/타임아웃 시 기존 1.5 배포로 폴백해 raw 버퍼를 얻는다.
 async function generateRawWithFallback(
   prompt: string
 ): Promise<{ buffer: Buffer; modelUsed: string; fallbackFrom?: string } | null> {
-  const primaryModel = process.env.AZURE_OPENAI_DEPLOYMENT_2 ?? "gpt-image-2";
+  const config = resolveAzureImageConfig();
+  if (!config) return null;
+  const primaryModel = config.primaryDeployment;
   try {
-    const result = await callAzureImageRaw(prompt, "2");
+    const result = await callAzureImageRaw(prompt, "2", config);
     if (result) return { ...result };
   } catch (e) {
-    console.warn("[thumbnails] gpt-image-2 실패, 1.5로 폴백:", e instanceof Error ? e.message : e);
+    const message = e instanceof Error ? e.message : String(e);
+    console.warn(`[thumbnails] ${primaryModel} 실패, ${config.fallbackDeployment}로 폴백:`, message.replaceAll(config.key, "[REDACTED]"));
   }
   // 폴백
-  const fallback = await callAzureImageRaw(prompt, "1.5");
-  return fallback ? { ...fallback, fallbackFrom: primaryModel } : null;
+  try {
+    const fallback = await callAzureImageRaw(prompt, "1.5", config);
+    return fallback ? { ...fallback, fallbackFrom: primaryModel } : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(message.replaceAll(config.key, "[REDACTED]"));
+  }
 }
 
 // =================================
@@ -375,7 +371,7 @@ async function saveThumbnailFile(
 }
 
 // =================================
-// AI 흔적 제거 — Azure(gpt-image-1.5/2) 결과물에만 적용
+// AI 흔적 제거 — Azure 이미지 결과물에만 적용
 // =================================
 // 목적:
 //   - C2PA / EXIF 메타데이터 제거 (provider 표기 + IPTC + XMP)
