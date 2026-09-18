@@ -73,7 +73,11 @@ npm run restore -- --list   # 백업 목록 확인
 - 등록 중인 항목은 변경·삭제할 수 없다. 등록 완료·결과 미확인·실패 이력이 있으면 되돌리기와 삭제를 막는다.
 - 보관 시 등록을 시도한 기록은 남기며, 보관 후 대기 목록으로 되돌려 재등록하는 것도 막는다. 네이버의 예약이나 글을 자동으로 취소·삭제하지 않는다.
 - 자동 예약도 등록을 시도한 이력이 있는 주제는 다시 등록하지 않는다. 실패가 실제 미등록을 뜻한다고 단정할 수 없으므로, 네이버에서 먼저 확인해야 한다.
+- 모든 예약 기록이 실패인 검토 중·검토 완료 카드는 `미발행 확인`으로 잠금을 해제할 수 있다. 네이버 게시글과 예약발행 목록 양쪽에 없음을 직접 확인해야 한다. 확인한 예약 기록이 바뀌었거나 이미지 작업 중이면 해제하지 않는다.
+- 해제는 실패 예약 원본을 작업 로그에 보존한 뒤 활성 예약 목록에서 제거한다. 글·이미지·검토 상태는 유지하며 즉시 발행하지 않는다. 검토 완료 글은 이후 수동 예약이나 다음 자동운전의 예약 대상이 될 수 있다.
 - 주제에 초안이 여러 개면 최신 초안만 예약 대상으로 삼되, 안전 여부는 모든 초안의 등록 이력으로 판단한다.
+
+예약 날짜 선택 후 시·분 입력 실패는 단계·목표 시각·입력 위젯 상태와 선택 가능한 값을 오류에 남긴다. 발행 패널을 임의로 다시 열어 카테고리·공개·날짜 설정을 초기화하지 않는다. 이 진단은 실제 네이버 화면에서 발생한 원인을 자동으로 확정하거나 예약 성공을 보증하지 않는다.
 
 ### 미완료 이미지 자동 재개
 
@@ -145,6 +149,7 @@ DB 연결 시 `schema_migrations`를 확인해 필요한 마이그레이션을 �
 npm run lint
 npm run typecheck
 npm test
+npm run test:reservation      # 설치된 Playwright Chromium에서 외부 접속 없는 예약 위젯 테스트
 npm run check
 npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 멱등 보완
 ```
@@ -159,6 +164,7 @@ npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 �
 - 새 체크아웃에는 Next.js 생성 타입이 없으므로 `next typegen`을 먼저 실행한다. 앱 서버 기동이나 운영 빌드는 하지 않는다.
 - 테스트 필터는 비워 전체 테스트를 실행한다. 직접 지정한 필터가 어떤 테스트에도 맞지 않으면 실패 처리한다.
 - API 키나 운영 데이터가 필요하지 않다. `.env.local`, 네이버 세션, 운영 DB, 백업 파일은 가져오지 않는다. 테스트는 임시 DB·파일과 가짜 API 응답을 사용한다.
+- Playwright Chromium을 설치해 예약 날짜·시·분 입력을 오프라인 HTML로 검사한다. 로그인 세션이나 네이버 접속·발행은 사용하지 않는다.
 - 의존성 다운로드에는 인터넷이 필요하다. 자동 배포·네이버 발행·운영 환경 변경은 포함하지 않는다.
 
 새 체크아웃에서 같은 검사 순서를 확인하려면 다음을 실행한다.
@@ -169,6 +175,8 @@ npm run lint
 NEXT_TELEMETRY_DISABLED=1 ./node_modules/.bin/next typegen
 npm run typecheck -- --incremental false
 TZ=Asia/Seoul TEST_FILTER= npm test
+./node_modules/.bin/playwright install --with-deps chromium
+npm run test:reservation
 ```
 
 ## 구조

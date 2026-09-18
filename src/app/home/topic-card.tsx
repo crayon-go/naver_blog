@@ -91,6 +91,8 @@ export function TopicCard({
   onCancel,
   onRevertScheduled,
   onDelete,
+  onConfirmUnpublished,
+  confirmingUnpublished = false,
 }: {
   topic: TopicRow;
   creating: CreatingState | null;
@@ -103,6 +105,8 @@ export function TopicCard({
   onCancel: () => void;
   onRevertScheduled: () => void;
   onDelete?: () => void;
+  onConfirmUnpublished?: () => void;
+  confirmingUnpublished?: boolean;
 }) {
   const style = categoryStyle(topic.category);
   const deleteBlockReason = topic.reservation_block_reason;
@@ -196,6 +200,16 @@ export function TopicCard({
         <p id={`topic-${topic.id}-reservation-notice`} className={topic.status === "published" ? "sr-only" : "mt-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300"}>
           {deleteBlockReason}
         </p>
+      )}
+      {topic.unpublished_schedule_ids.length > 0 && onConfirmUnpublished && (
+        <button
+          onClick={onConfirmUnpublished}
+          disabled={confirmingUnpublished || Boolean(creating) || Boolean(publishProgress)}
+          title="네이버에 게시글과 예약이 없는 것을 직접 확인한 뒤 예약 잠금만 해제합니다."
+          className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+        >
+          {confirmingUnpublished ? "잠금 해제 중..." : "미발행 확인"}
+        </button>
       )}
       <div className="mt-3 flex items-center justify-end">
         <CardAction

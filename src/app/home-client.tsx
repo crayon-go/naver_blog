@@ -84,6 +84,7 @@ export default function HomeClient({
   const [publishProgressMap, setPublishProgressMap] = useState<Map<number, PublishCardProgress>>(
     () => new Map()
   );
+  const [confirmingUnpublishedIds, setConfirmingUnpublishedIds] = useState<Set<number>>(new Set());
 
   async function fetchTopics() {
     try {
@@ -378,6 +379,32 @@ export default function HomeClient({
       alert(`삭제 실패: ${err instanceof Error ? err.message : String(err)}`);
     }
     await fetchTopics();
+  }
+
+  async function confirmUnpublished(topicId: number) {
+    if (confirmingUnpublishedIds.has(topicId)) return;
+    const scheduleIds = topics.find((topic) => topic.id === topicId)?.unpublished_schedule_ids;
+    if (!scheduleIds?.length) return;
+    if (!confirm("네이버에 게시되지 않았고 예약발행 목록에도 없는 글인가요?\n확인하면 실패 기록은 남기고 검토·예약·삭제를 다시 사용할 수 있습니다. 실제 발행은 하지 않습니다.")) return;
+    setConfirmingUnpublishedIds((prev) => new Set(prev).add(topicId));
+    try {
+      const res = await fetch(`/api/topics/${topicId}/confirm-unpublished`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true, scheduleIds }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+    } catch (error) {
+      alert(`잠금 해제 실패: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      await fetchTopics();
+      setConfirmingUnpublishedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(topicId);
+        return next;
+      });
+    }
   }
 
   async function revertScheduled(topicId: number) {
@@ -739,6 +766,8 @@ export default function HomeClient({
           onCancel={cancelGeneration}
           onRevertScheduled={revertScheduled}
           onDelete={deleteTopic}
+          onConfirmUnpublished={confirmUnpublished}
+          confirmingUnpublishedIds={confirmingUnpublishedIds}
         />
       </main>
     </div>

@@ -10,6 +10,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "NODE_ENV=test tsx scripts/test.ts",
+    "test:reservation": "NODE_ENV=test tsx --test scripts/test-naver-reservation.ts",
     "check": "npm run lint && npm run typecheck && npm run test",
     "seed": "tsx scripts/seed.ts",
     "backup": "tsx scripts/backup.ts",

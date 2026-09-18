@@ -1080,20 +1080,65 @@ async function setReserveTime(page: Page, when: Date) {
   // 4) 날짜 선택 — jQuery UI datepicker.
   await pickDateViaCalendar(page, rounded);
 
-  // 4) 시 select.
+  // Do not reopen after picking the date: that may reset other publish settings.
+  // Allow a bounded render delay, then report the observed controls without guessing a cause.
+  const dateSelector = "[class*='option_time__'] input[class*='input_date__']";
+  const hourSelector = "[class*='option_time__'] select[class*='hour_option__']";
+  const minuteSelector = "[class*='option_time__'] select[class*='minute_option__']";
   const hourStr = String(rounded.getHours()).padStart(2, "0");
-  await page
-    .locator("[class*='option_time__'] select[class*='hour_option__']")
-    .selectOption(hourStr);
-
-  // 5) 분 select.
   const minStr = String(rounded.getMinutes()).padStart(2, "0");
-  await page
-    .locator("[class*='option_time__'] select[class*='minute_option__']")
-    .selectOption(minStr);
+  const timeout = 5_000;
+  let stage = "after-date";
+  try {
+    await page.locator(dateSelector).waitFor({ state: "visible", timeout });
+    if (!(await page.locator(preTimeRadio).isChecked({ timeout }))) {
+      throw new Error("Reservation radio is not checked after date selection");
+    }
+    stage = "hour";
+    await page.locator(hourSelector).selectOption(hourStr, { timeout });
+    stage = "minute";
+    await page.locator(minuteSelector).selectOption(minStr, { timeout });
+  } catch (cause) {
+    const state = await page.evaluate((selectors) => {
+      return Object.fromEntries(Object.entries(selectors).map(([name, selector]) => {
+        const elements = Array.from(document.querySelectorAll<HTMLElement>(selector));
+        return [name, {
+          count: elements.length,
+          elements: elements.slice(0, 5).map((el) => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return {
+              visible: rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none",
+              disabled: el.matches(":disabled"),
+              value: el instanceof HTMLInputElement || el instanceof HTMLSelectElement ? el.value : undefined,
+              checked: el instanceof HTMLInputElement ? el.checked : undefined,
+              options: el instanceof HTMLSelectElement
+                ? Array.from(el.options).slice(0, 60).map((option) => ({ value: option.value, disabled: option.disabled }))
+                : undefined,
+            };
+          }),
+        }];
+      }));
+    }, {
+      panel: "[class*='layer_publish__']",
+      time: "[class*='option_time__']",
+      radio: preTimeRadio,
+      date: dateSelector,
+      hour: hourSelector,
+      minute: minuteSelector,
+      calendar: ".ui-datepicker",
+    }).catch((error: unknown) => ({ diagnosticError: error instanceof Error ? error.message : String(error) }));
+    const targetDate = `${rounded.getFullYear()}-${String(rounded.getMonth() + 1).padStart(2, "0")}-${String(rounded.getDate()).padStart(2, "0")}`;
+    throw new Error(
+      `Reservation time selection failed: stage=${stage}, target=${targetDate} ${hourStr}:${minStr}, state=${JSON.stringify(state)}; ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause }
+    );
+  }
 
   await page.waitForTimeout(300);
 }
+
+export { setReserveTime as __testSetReserveTime };
 
 function roundDownTo10Min(d: Date): Date {
   const r = new Date(d.getTime());

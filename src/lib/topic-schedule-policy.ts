@@ -16,8 +16,16 @@ export function topicScheduleBlockReason(
   if (action === "archive") return null;
 
   // Even a failed submission may have reached Naver. Only pending is known to be unsent.
+  if (canConfirmUnpublished(topicStatus, scheduleStatuses)) {
+    return "예약 등록 실패 이력이 있습니다. 네이버에 게시글과 예약이 없다면 '미발행 확인'으로 잠금을 해제할 수 있습니다.";
+  }
   if (scheduleStatuses.some((status) => status !== "pending") || topicStatus === "published") {
     return "예약 등록을 시도한 이력이 있어 되돌리기와 삭제를 막았습니다. 네이버에서 예약·발행 여부를 확인해주세요. 로컬 기록은 보존됩니다.";
   }
   return null;
+}
+
+export function canConfirmUnpublished(topicStatus: string, scheduleStatuses: readonly string[]): boolean {
+  return (topicStatus === "review" || topicStatus === "review_done") &&
+    scheduleStatuses.length > 0 && scheduleStatuses.every((status) => status === "failed");
 }

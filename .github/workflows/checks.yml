@@ -49,3 +49,9 @@ jobs:
 
       - name: Run all tests with temporary data
         run: npm test
+
+      - name: Install test browser
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Test reservation controls with offline fixtures
+        run: npm run test:reservation
