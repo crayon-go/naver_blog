@@ -7,6 +7,7 @@ import { Send } from "lucide-react";
 import type { PublishCardProgress } from "./types";
 import { publishStepPercent } from "./publish-progress";
 import { formatScheduledAt } from "./topic-utils";
+import { publishReport, type PublishSummaryInput } from "@/lib/publish-summary";
 
 // =================================
 // '발행' 버튼 — review_done 초안을 분배 + 네이버 예약등록까지 한 흐름으로.
@@ -68,6 +69,7 @@ export function PublishButton({
     if (!res.body) throw new Error("응답 스트림을 열 수 없습니다.");
     if (consumingRef.current) return; // 이미 다른 스트림이 소비 중 — 이중 구독 방지.
     consumingRef.current = true;
+    let summary: PublishSummaryInput | undefined;
 
     try {
       await consumeSseResponse(res, ({ type, data }) => {
@@ -117,11 +119,18 @@ export function PublishButton({
           } else if (type === "notice") {
             // 취소 안내 등 — 진행 카운터와 무관. 무시(필요 시 토스트 가능).
           } else if (type === "summary") {
-            const p = data as { success: number; failed: number; total: number };
-            if (showSummaryAlert) {
-              alert(`예약 등록 완료 — 성공 ${p.success} / 실패 ${p.failed} / 총 ${p.total}`);
-            }
+            summary = data as PublishSummaryInput;
           } else if (type === "done" || type === "cancelled") {
+            // Wait for the terminal event so cancellation never gets a completion alert.
+            const p = data as { summary?: PublishSummaryInput; message?: string };
+            const result = type === "done" ? data as PublishSummaryInput : p.summary ?? summary;
+            if (showSummaryAlert) {
+              if (result) alert(publishReport({
+                ...result,
+                stopReason: type === "cancelled" ? "cancelled" : result.stopReason,
+              }).message);
+              else if (type === "cancelled") alert(p.message ?? "예약 등록이 취소되었습니다.");
+            }
             return false;
           } else if (type === "error") {
             const p = data as { message: string };

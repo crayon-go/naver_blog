@@ -20,6 +20,7 @@ import { logOperation } from "./operation-log";
 import { ensureNaverSession } from "./ensure-naver-session";
 import { parseNaverTags } from "./tags";
 import { dataPath } from "./data-path";
+import type { PublishSummary } from "./publish-summary";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -56,13 +57,11 @@ export interface ItemStepEvent {
   step: string;
 }
 
-export interface WorkerSummary {
-  total: number;
-  success: number;
-  failed: number;
-}
+export type WorkerSummary = PublishSummary;
 
 export interface WorkerHooks {
+  onBatchStart?: (total: number) => void;
+  onClaimSkipped?: (count: number) => void;
   onItemStart?: (it: ItemStartEvent) => void;
   onItemStep?: (it: ItemStepEvent) => void;
   onItemDone?: (it: ItemDoneEvent) => void;
@@ -120,6 +119,9 @@ export async function runScheduledRegistrations(
     total: items.length,
     success: 0,
     failed: 0,
+    unattempted: 0,
+    claimSkipped: 0,
+    stopReason: null,
   };
 
   // 세션성 오류 패턴 — 배치 중간에 세션이 풀리면 나오는 에러들.
@@ -154,6 +156,7 @@ export async function runScheduledRegistrations(
     });
   }
   summary.total = registrable.length;
+  hooks.onBatchStart?.(summary.total);
 
   // 관련글 링크를 붙이기 전에, 이미 발행된 예약글들의 URL을 먼저 채운다.
   // (예약 발행은 URL이 비어 저장되므로, 백필해야 관련글 후보로 잡힌다.)
@@ -164,9 +167,16 @@ export async function runScheduledRegistrations(
 
   for (const it of registrable) {
     // 취소 요청을 받았으면 다음 항목을 시작하지 않는다(진행 중 1건은 이미 끝난 상태).
-    if (options.signal?.aborted) break;
+    if (options.signal?.aborted) {
+      summary.stopReason = "cancelled";
+      break;
+    }
     const claimed = claim.run(it.schedule_id);
-    if (claimed.changes === 0) continue;
+    if (claimed.changes === 0) {
+      summary.claimSkipped++;
+      hooks.onClaimSkipped?.(summary.claimSkipped);
+      continue;
+    }
     logOperation({
       kind: "publish",
       status: "started",
@@ -295,6 +305,7 @@ export async function runScheduledRegistrations(
     }
   }
 
+  summary.unattempted = Math.max(0, summary.total - summary.success - summary.failed);
   return summary;
 
   // 실패 후 배치를 계속할지 판단. 세션성 오류면 재로그인을 시도해 복구되면 계속,
@@ -315,9 +326,11 @@ export async function runScheduledRegistrations(
         return false;
       }
       logOperation({ kind: "publish", status: "failed", message: `세션 복구 실패 — 발행 배치 중단: ${sess.message}` });
+      summary.stopReason = "session";
       return true;
     }
     if (consecutive >= 3) {
+      summary.stopReason = "circuit_breaker";
       logOperation({
         kind: "publish",
         status: "failed",

@@ -12,6 +12,7 @@
     "test": "NODE_ENV=test tsx scripts/test.ts",
     "test:reservation": "NODE_ENV=test tsx --test scripts/test-naver-reservation.ts",
     "test:editorial": "NODE_ENV=test tsx --test scripts/test-editorial-focus.ts scripts/test-editorial-writing.ts",
+    "test:publish": "NODE_ENV=test tsx --test scripts/test-publish-summary.ts",
     "check": "npm run lint && npm run typecheck && npm run test",
     "seed": "tsx scripts/seed.ts",
     "backup": "tsx scripts/backup.ts",

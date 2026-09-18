@@ -1339,6 +1339,8 @@ async function testConfirmUnpublished() {
       const before = conn.prepare("SELECT ps.* FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?").get(topicId);
       const row = listTopics().find((topic) => topic.id === topicId) as TopicRow;
       assert.equal(row.unpublished_schedule_ids.length, 1);
+      assert.equal(row.schedule_status, "failed", "review failures remain visible in cards and dashboard");
+      assert.equal(buildDashboardStats([row]).find((stat) => stat.label === "확인 필요")?.value, 1);
       const html = renderToStaticMarkup(createElement(TopicCard, {
         topic: row, creating: null, now: 0, isNew: false, selected: false, publishProgress: null,
         onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onConfirmUnpublished() {},

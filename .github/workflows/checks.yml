@@ -53,6 +53,9 @@ jobs:
       - name: Test temporary editorial focus
         run: npm run test:editorial
 
+      - name: Test publish batch results without external services
+        run: npm run test:publish
+
       - name: Install test browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
 

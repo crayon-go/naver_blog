@@ -198,9 +198,9 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       step("set-reserve-time");
       await setReserveTime(page, input.scheduledAt);
 
-      // 캘린더 외부 클릭 처리로 발행 패널이 닫혔는지 확인 → 닫혔으면 재오픈.
+      // Reopening here can reset the validated date/time to immediate publishing.
       step("ensure-panel-after-reserve");
-      await ensurePublishPanelOpen(page);
+      if (!(await reserveWidgetReady(page))) throw new Error("예약 입력 화면이 닫혔습니다. 설정 유실을 막기 위해 발행을 중단합니다.");
     } else {
       step("set-mode-now");
       await selectRadioByText(page, "현재");
@@ -899,8 +899,9 @@ async function pickDateViaCalendar(page: Page, target: Date) {
   // 통째로 닫아 date input을 unmount 시킨다 → 이 아래 page.click이 30초 타임아웃.
   // (2026-09-03 b655635가 DOM click을 실제 클릭으로 바꾼 뒤 발행 6회 전멸한 원인. 09-04 실측 재현.)
   // 캘린더가 이미 떠 있어도 표시 월은 아래 루프가 헤더를 읽어 보정하므로 닫을 필요가 없다.
-  await page.click(dateInput, { force: true });
-  await page.waitForSelector(".ui-datepicker", { timeout: 5_000 });
+  await page.locator(dateInput).click({ timeout: 5_000 });
+  const calendar = page.locator(".ui-datepicker:visible");
+  await calendar.waitFor({ state: "visible", timeout: 5_000 });
   await page.waitForTimeout(200);
 
   const targetYear = target.getFullYear();
@@ -921,8 +922,8 @@ async function pickDateViaCalendar(page: Page, target: Date) {
       targetTotal > curTotal
         ? "button.ui-datepicker-next"
         : "button.ui-datepicker-prev";
-    const navBtn = await page.$(navSel);
-    if (!navBtn) {
+    const navBtn = calendar.locator(navSel);
+    if (!(await navBtn.count())) {
       throw new Error(`${navSel} 버튼이 없습니다 (현재 ${cur.year}-${cur.month}, 목표 ${targetYear}-${targetMonth}).`);
     }
     const disabled = await navBtn.evaluate((el) =>
@@ -934,33 +935,19 @@ async function pickDateViaCalendar(page: Page, target: Date) {
         `${navSel} 비활성 — 더 이상 이동 불가 (현재 ${cur.year}-${cur.month}, 목표 ${targetYear}-${targetMonth}).`
       );
     }
-    await navBtn.click({ force: true });
+    await navBtn.click({ timeout: 5_000 });
     await page.waitForTimeout(200);
   }
 
-  // 목표 일자 클릭. ui-state-default 중 텍스트가 일치하는 첫 번째.
-  // 다른 달에 노출되는 회색 날짜는 ui-state-default가 안 붙거나 disabled — 그래서 간단히 텍스트 매칭으로 충분.
-  const dayPlan = await page.evaluate((day: number): ClickPlan => {
-    const buttons = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        ".ui-datepicker button.ui-state-default"
-      )
-    );
-    for (const b of buttons) {
-      if ((b.textContent || "").trim() === String(day)) {
-        const r = b.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        b.click();
-        return true;
-      }
-    }
-    return false;
-  }, targetDay);
-  const dayClicked = await applyClickPlan(page, dayPlan);
-
-  if (!dayClicked) {
-    throw new Error(`목표 일자 ${targetDay} 클릭 실패.`);
+  const shown = await readDatepickerYearMonth(page);
+  if (shown?.year !== targetYear || shown.month !== targetMonth) {
+    throw new Error(`목표 월 ${targetYear}-${targetMonth}에 도달하지 못했습니다.`);
   }
+  // A calendar day can have a rectangle outside its scrollable panel. Raw coordinates
+  // clicked the editor underneath in the live incident. Locator clicks scroll and hit-test.
+  await calendar.locator("button.ui-state-default:visible:not(:disabled):not(.ui-state-disabled):not(.ui-datepicker-other-month *):not(.ui-datepicker-unselectable *)")
+    .filter({ hasText: new RegExp(`^\\s*${targetDay}\\s*$`) })
+    .click({ timeout: 5_000 });
   await page.waitForTimeout(400);
 }
 
@@ -969,9 +956,9 @@ async function pickDateViaCalendar(page: Page, target: Date) {
 async function readDatepickerYearMonth(
   page: Page
 ): Promise<{ year: number; month: number } | null> {
-  return await page.evaluate(() => {
-    const monthEl = document.querySelector(".ui-datepicker-month");
-    const yearEl = document.querySelector(".ui-datepicker-year");
+  return await page.locator(".ui-datepicker:visible").evaluate((calendar) => {
+    const monthEl = calendar.querySelector(".ui-datepicker-month");
+    const yearEl = calendar.querySelector(".ui-datepicker-year");
     const monthText = (monthEl?.textContent || "").trim();
     const yearText = (yearEl?.textContent || "").trim();
 
@@ -994,7 +981,7 @@ async function readDatepickerYearMonth(
 
     // 마지막 시도: 헤더 전체 텍스트에서 숫자 month 패턴
     const fullText = (
-      document.querySelector(".ui-datepicker-header")?.textContent || ""
+      calendar.querySelector(".ui-datepicker-header")?.textContent || ""
     ).trim();
     const numMatch = fullText.match(/(\d{1,2})\s*\/?\s*월?\s*(20\d\d)?/);
     if (numMatch) {
@@ -1094,10 +1081,23 @@ async function setReserveTime(page: Page, when: Date) {
     if (!(await page.locator(preTimeRadio).isChecked({ timeout }))) {
       throw new Error("Reservation radio is not checked after date selection");
     }
+    const selectedDate = await page.locator(dateSelector).inputValue({ timeout });
+    const parts = selectedDate.match(/\d+/g)?.map(Number);
+    if (!parts || parts.length !== 3 || parts[0] !== rounded.getFullYear() || parts[1] !== rounded.getMonth() + 1 || parts[2] !== rounded.getDate()) {
+      throw new Error(`예약 날짜가 목표와 다릅니다: ${selectedDate}`);
+    }
     stage = "hour";
     await page.locator(hourSelector).selectOption(hourStr, { timeout });
     stage = "minute";
     await page.locator(minuteSelector).selectOption(minStr, { timeout });
+    await page.waitForTimeout(300);
+    stage = "verify";
+    if (!(await reserveWidgetReady(page)) || !(await page.locator(preTimeRadio).isChecked({ timeout })) ||
+        await page.locator(dateSelector).inputValue({ timeout }) !== selectedDate ||
+        await page.locator(hourSelector).inputValue({ timeout }) !== hourStr ||
+        await page.locator(minuteSelector).inputValue({ timeout }) !== minStr) {
+      throw new Error("예약 날짜·시간이 유지되지 않았습니다. 발행을 중단합니다.");
+    }
   } catch (cause) {
     const state = await page.evaluate((selectors) => {
       return Object.fromEntries(Object.entries(selectors).map(([name, selector]) => {
@@ -1134,8 +1134,6 @@ async function setReserveTime(page: Page, when: Date) {
       { cause }
     );
   }
-
-  await page.waitForTimeout(300);
 }
 
 export { setReserveTime as __testSetReserveTime };

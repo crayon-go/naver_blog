@@ -35,7 +35,7 @@ export type Status = TopicRow["status"];
 
 // 'candidates'  : queued + drafting + review (작업 진행 중)
 // 'review_done' : 검토 완료 — 다음 '발행' 버튼 클릭 대상
-// 'scheduled'   : 네이버에 예약등록 완료, 아직 발행 시각 안 됨
+// 'scheduled'   : 로컬 시간 배정됨. 네이버 등록 여부는 schedule_status로 구분
 // 'published'   : 실제 발행 완료
 export type Section = "candidates" | "review_done" | "scheduled" | "published";
 

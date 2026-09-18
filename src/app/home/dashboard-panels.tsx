@@ -26,7 +26,7 @@ export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
     {
       label: "예약 일정",
       value: count((topic) => topic.status === "scheduled"),
-      description: "네이버 등록 여부는 카드에서 확인",
+      description: `네이버 미등록 ${count((topic) => topic.status === "scheduled" && topic.schedule_status === "pending")}건 포함 · 등록 여부는 카드에서 확인`,
       tone: "amber",
     },
     {

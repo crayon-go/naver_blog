@@ -83,7 +83,7 @@ export function listTopics(): TopicListRow[] {
        FROM topics t
        LEFT JOIN latest_draft ld ON ld.topic_id = t.id
         LEFT JOIN publish_schedules ps ON ps.draft_id = ld.draft_id
-          AND t.status IN ('scheduled', 'published')
+           AND t.status IN ('scheduled', 'published', 'review', 'review_done')
        ORDER BY
          CASE t.status
            WHEN 'review' THEN 1

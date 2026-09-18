@@ -8,7 +8,7 @@ let browser: Browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function withCalendar(afterDate: string, run: (page: Page) => Promise<void>) {
+async function withCalendar(afterDate: string, run: (page: Page) => Promise<void>, setup = "") {
   const context = await browser.newContext({ offline: true, serviceWorkers: "block" });
   const requests: string[] = [];
   await context.route("**/*", (route) => {
@@ -52,7 +52,7 @@ async function withCalendar(afterDate: string, run: (page: Page) => Promise<void
         date.onclick = () => { calendar.hidden = false; };
         document.querySelector('.ui-datepicker-next').onclick = () => {
           window.nextClicks++;
-          document.querySelector('.ui-datepicker-month').textContent = 'October';
+          calendar.querySelector('.ui-datepicker-month').textContent = 'October';
         };
         document.querySelector('.ui-state-default').onclick = () => {
           window.dayClicks++;
@@ -60,6 +60,7 @@ async function withCalendar(afterDate: string, run: (page: Page) => Promise<void
           calendar.hidden = true;
           ${afterDate}
         };
+        ${setup}
       </script>
     `);
     await run(page);
@@ -76,6 +77,67 @@ async function withCalendar(afterDate: string, run: (page: Page) => Promise<void
 }
 
 const target = () => new Date(2026, 9, 18, 9, 27, 45, 123);
+
+test("clipped calendar scrolls to the day instead of clicking the editor underneath", async () => {
+  await withCalendar("", async (page) => {
+    await __testSetReserveTime(page, target());
+    assert.equal(await page.evaluate(() => (window as unknown as { hitEditor: boolean }).hitEditor), true);
+    assert.ok(await page.evaluate(() => (window as unknown as { dayScroll: number }).dayScroll > 0));
+    assert.equal(await page.locator('.input_date__mock').inputValue(), '2026-10-18');
+    assert.equal(await page.locator('.hour_option__mock').inputValue(), '09');
+    assert.equal(await page.locator('.minute_option__mock').inputValue(), '20');
+  }, `
+    const scroll = document.createElement('div');
+    scroll.id = 'calendar-scroll'; scroll.style.cssText = 'height:80px;overflow:auto;width:350px';
+    calendar.before(scroll); scroll.append(calendar);
+    const floor = document.createElement('div'); floor.className = 'se-canvas-bottom'; floor.style.height = '500px'; scroll.after(floor);
+    const day = calendar.querySelector('.ui-state-default'); day.style.cssText = 'display:block;margin-top:180px';
+    day.addEventListener('mousedown', () => { window.dayScroll = scroll.scrollTop; });
+    document.querySelector('.ui-datepicker-next').addEventListener('click', () => {
+      const r = day.getBoundingClientRect(); window.hitEditor = document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === floor;
+    });
+    floor.addEventListener('mousedown', () => { panel.remove(); calendar.remove(); });
+  `);
+});
+
+test("hidden calendars and unavailable duplicate dates are not clicked", async () => {
+  await withCalendar("", async (page) => {
+    await __testSetReserveTime(page, target());
+    assert.equal(await page.locator('.input_date__mock').inputValue(), '2026-10-18');
+  }, `
+    const hidden = calendar.cloneNode(true); hidden.hidden = true;
+    hidden.querySelector('.ui-datepicker-year').textContent = '2020'; calendar.before(hidden);
+    const otherMonth = document.createElement('div'); otherMonth.className = 'ui-datepicker-other-month';
+    otherMonth.innerHTML = '<button class="ui-state-default">18</button>';
+    calendar.prepend(otherMonth);
+    const disabled = document.createElement('button'); disabled.className = 'ui-state-default'; disabled.disabled = true; disabled.textContent = '18'; calendar.prepend(disabled);
+  `);
+});
+
+test("unchanged or incorrect date blocks time selection", async () => {
+  await withCalendar("date.value = '2026. 09. 18';", async (page) => {
+    await assert.rejects(__testSetReserveTime(page, target()), /stage=after-date.*예약 날짜가 목표와 다릅니다/);
+    assert.equal(await page.locator('.hour_option__mock').inputValue(), '00');
+  });
+});
+
+test("date or hour reset by minute change blocks completion", async () => {
+  await withCalendar("minute.onchange = () => { hour.value = '00'; };", async (page) => {
+    await assert.rejects(__testSetReserveTime(page, target()), /stage=verify.*예약 날짜·시간이 유지되지/);
+  });
+});
+
+test("a fully removed panel reports zero controls without reopening", async () => {
+  await withCalendar("panel.before(document.querySelector('#category'), document.querySelector('#visibility')); panel.remove(); calendar.remove();", async (page) => {
+    await assert.rejects(__testSetReserveTime(page, target()), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /stage=after-date/);
+      const snapshot = JSON.parse(error.message.match(/state=(.*); /)![1]);
+      for (const state of Object.values(snapshot) as { count: number }[]) assert.equal(state.count, 0);
+      return true;
+    });
+  });
+});
 
 for (const [name, afterDate] of [
   ["normal date navigation and rounded time", ""],
