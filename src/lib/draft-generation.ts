@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { anthropic, DRAFT_MODEL_ID, draftSystemPrompt, categoryGuide } from "./anthropic";
 import { analyzeDraftQuality } from "./content-quality";
-import { generateContentStudioSelection } from "./content-studio-generation";
+import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
 import {
   replaceBodyIntro,
   type ContentStudioContext,
@@ -52,6 +52,44 @@ interface DraftJSON {
   body_md: string;
 }
 
+class DraftResponseError extends Error {
+  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS", message: string) {
+    super(message);
+  }
+}
+
+function safeDraftFailure(error: unknown, failedStage: "prep" | "studio" | "writer" | "postprocess", cancelled: boolean) {
+  // Only private, controlled errors may supply text. SDK/system messages can
+  // contain credentials, paths, prompts, or response bodies, including in names.
+  const source = error && typeof error === "object" ? error : {};
+  const status = "status" in source ? source.status : null;
+  const httpStatus = typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+  const name = "name" in source ? source.name : null;
+  const errorName = error instanceof DraftResponseError ? "DraftResponseError"
+    : typeof name === "string" && [
+      "Error", "APIError", "APIConnectionError", "APIConnectionTimeoutError", "TimeoutError",
+      "AbortError", "APIUserAbortError", "BadRequestError", "AuthenticationError", "PermissionDeniedError",
+      "NotFoundError", "UnprocessableEntityError", "RateLimitError", "InternalServerError", "SqliteError",
+    ].includes(name) ? name : "UnknownError";
+  const code = "code" in source ? source.code : null;
+  const systemCode = typeof code === "string" && [
+    "EACCES", "EPERM", "ENOENT", "ENOSPC", "EIO", "EROFS", "EMFILE", "ENFILE", "ETIMEDOUT",
+    "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_READONLY", "SQLITE_FULL", "SQLITE_IOERR", "SQLITE_CANTOPEN",
+    "SQLITE_CORRUPT", "SQLITE_NOTADB", "SQLITE_ERROR", "SQLITE_CONSTRAINT", "SQLITE_CONSTRAINT_UNIQUE",
+    "SQLITE_CONSTRAINT_NOTNULL", "SQLITE_CONSTRAINT_FOREIGNKEY", "SQLITE_CONSTRAINT_CHECK",
+  ].includes(code) ? code : null;
+  const errorCode = cancelled ? "CANCELLED"
+    : error instanceof DraftResponseError ? error.code
+    : errorName === "TimeoutError" || errorName === "APIConnectionTimeoutError" || systemCode === "ETIMEDOUT" ? "TIMEOUT"
+    : errorName === "AbortError" || errorName === "APIUserAbortError" ? "ABORTED"
+    : httpStatus !== null ? "HTTP_ERROR"
+    : systemCode ?? (errorName === "APIConnectionError" ? "CONNECTION_ERROR" : "DRAFT_GENERATION_FAILED");
+  const message = cancelled ? "초안 생성이 취소되었습니다."
+    : error instanceof DraftResponseError ? error.message
+    : `초안 생성 실패 (${failedStage}: ${errorCode}${httpStatus !== null ? `, HTTP ${httpStatus}` : ""}).`;
+  return { error: message, errorCode, errorName, httpStatus, failedStage };
+}
+
 export type StartDraftGenerationResult =
   | { ok: true; job: Job; created: boolean }
   | { ok: false; status: 404 | 409; error: string };
@@ -86,8 +124,8 @@ export function startDraftGeneration(topicId: number): StartDraftGenerationResul
 
   void runDraftJob(job, topic, failureStatus).catch((error) => {
     if (job.status === "running") {
-      const message = error instanceof Error ? error.message : String(error);
       const cancelled = (job.meta.abort as AbortController | undefined)?.signal.aborted === true;
+      const failure = safeDraftFailure(error, "prep", cancelled);
       try {
         conn.prepare("UPDATE topics SET status = ? WHERE id = ?").run(failureStatus, topic.id);
         logOperation({
@@ -95,13 +133,17 @@ export function startDraftGeneration(topicId: number): StartDraftGenerationResul
           status: cancelled ? "cancelled" : "failed",
           message: `초안 생성 ${cancelled ? "취소" : "실패"}: ${topic.title}`,
           topicId: topic.id,
-          detail: { error: message },
+          detail: {
+            ...job.meta.generationMetrics as object,
+            elapsedMs: Date.now() - job.startedAt,
+            ...failure,
+          },
         });
       } catch {
         // 로깅 실패가 job 종료 이벤트를 막지 않게 한다.
       }
-      if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: "초안 생성이 취소되었습니다." });
-      else emitFinal(job, "error", "error", { message });
+      if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: failure.error });
+      else emitFinal(job, "error", "error", { message: failure.error });
     }
   });
   return { ok: true, job, created: true };
@@ -156,6 +198,21 @@ export function resolveDraftBlueprint(
 }
 
 async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"]): Promise<void> {
+  const timings = {
+    studioMs: null as number | null,
+    writerMs: null as number | null,
+    connectMs: null as number | null,
+    firstTextMs: null as number | null,
+    postprocessMs: null as number | null,
+    studio: null as ContentStudioGenerationMetrics | null,
+    writerModel: null as string | null,
+    thinkingTokens: null as number | null,
+    thinkingBlocks: null as number | null,
+    stopReason: null as string | null,
+  };
+  job.meta.generationMetrics = timings;
+  let stage: "studioMs" | "writerMs" | "postprocessMs" | null = null;
+  let stageStartedAt = 0;
   const conn = db();
   const recentArchetypes = loadRecentDraftExperienceArchetypes(conn, 30, topic.id);
   const currentPrimaryQuery = topic.keyword?.trim() || topic.title.trim();
@@ -227,21 +284,28 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       recentSnapshots: loadRecentDraftTitleIntroSnapshots(conn, 30, topic.id),
     };
     let studioSelection: ContentStudioSelection | null = null;
+    stage = "studioMs";
+    stageStartedAt = performance.now();
     try {
       studioSelection = await generateContentStudioSelection({
         context: studioContext,
         signal: abortController.signal,
+        onMetrics: (metrics) => { timings.studio = metrics; },
       });
     } catch (error) {
       if (abortController.signal.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
       studioSelection = null;
     }
+    timings.studioMs = performance.now() - stageStartedAt;
+    stage = null;
 
     const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
-    // 본문 JSON만 2만 토큰 가까이 쓰므로 thinking 몫을 더 얹어야 잘리지 않는다
-    // (잘리면 아래에서 에러로 폐기 → 초안 1편이 통째로 버려진다).
+    // XML 본문은 이보다 짧다. 잘림 방지용 여유 상한이지 예상 사용량이 아니다.
     const maxTokens = 40000;
+    stage = "writerMs";
+    stageStartedAt = performance.now();
+    const writerStartedAt = stageStartedAt;
     const llmStream = anthropic().messages.stream(
       {
         model: DRAFT_MODEL_ID,
@@ -254,7 +318,12 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
 
     let outputChars = 0;
     let lastEmit = 0;
+    // Both milestones are measured from writer request start, not job start.
+    llmStream.on("connect", () => {
+      timings.connectMs ??= performance.now() - writerStartedAt;
+    });
     llmStream.on("text", (delta: string) => {
+      if (delta.length) timings.firstTextMs ??= performance.now() - writerStartedAt;
       outputChars += delta.length;
       const now = Date.now();
       if (now - lastEmit > 200) {
@@ -269,11 +338,24 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     });
 
     const message = await llmStream.finalMessage();
+    timings.writerMs = performance.now() - writerStartedAt;
+    Object.assign(timings, {
+      writerModel: message.model,
+      inputTokens: message.usage.input_tokens,
+      outputTokens: message.usage.output_tokens,
+      cacheReadTokens: message.usage.cache_read_input_tokens,
+      cacheCreateTokens: message.usage.cache_creation_input_tokens,
+      thinkingTokens: readThinkingTokens(message.usage),
+      thinkingBlocks: message.content.filter((block) => block.type === "thinking" || block.type === "redacted_thinking").length,
+      stopReason: message.stop_reason,
+    });
+    stage = "postprocessMs";
+    stageStartedAt = performance.now();
     if (message.stop_reason === "max_tokens") {
-      throw new Error(`응답이 max_tokens 한도(${maxTokens})에 걸려 잘렸습니다.`);
+      throw new DraftResponseError("MAX_TOKENS", `응답이 max_tokens 한도(${maxTokens})에 걸려 잘렸습니다.`);
     }
     const textBlock = message.content.find((block) => block.type === "text");
-    if (!textBlock || textBlock.type !== "text") throw new Error("Claude 응답에 텍스트 블록이 없음");
+    if (!textBlock || textBlock.type !== "text") throw new DraftResponseError("NO_TEXT_BLOCK", "Claude 응답에 텍스트 블록이 없음");
 
     const parsed = extractDraftJSON(textBlock.text);
     const normalizedBodyMd = normalizeGeneratedMarkdown(parsed.body_md);
@@ -319,6 +401,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     for (const oldDraftId of oldDraftIds) {
       void fs.rm(dataPath("thumbnails", String(oldDraftId)), { recursive: true, force: true }).catch(() => {});
     }
+    timings.postprocessMs = performance.now() - stageStartedAt;
+    stage = null;
     logOperation({
       kind: "draft",
       status: "success",
@@ -326,11 +410,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       topicId: topic.id,
       draftId,
       detail: {
+        ...timings,
         elapsedMs: Date.now() - job.startedAt,
-        inputTokens: message.usage.input_tokens,
-        outputTokens: message.usage.output_tokens,
-        cacheReadTokens: message.usage.cache_read_input_tokens,
-        cacheCreateTokens: message.usage.cache_creation_input_tokens,
         experienceArchetype: experiencePlan.archetype,
         structureId: blueprint.structureArchetype.id,
         studioModel: studioSelection?.model ?? null,
@@ -351,9 +432,12 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       },
     });
   } catch (error) {
+    if (stage) timings[stage] = performance.now() - stageStartedAt;
     if (job.status !== "running") return;
-    const message = error instanceof Error ? error.message : String(error);
     const cancelled = abortController.signal.aborted || (error instanceof Error && error.name === "AbortError");
+    const failure = safeDraftFailure(error,
+      stage === "studioMs" ? "studio" : stage === "writerMs" ? "writer" : stage === "postprocessMs" ? "postprocess" : "prep",
+      cancelled);
     try {
       conn.prepare("UPDATE topics SET status = ? WHERE id = ?").run(failureStatus, topic.id);
       logOperation({
@@ -361,13 +445,17 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
         status: cancelled ? "cancelled" : "failed",
         message: `초안 생성 ${cancelled ? "취소" : "실패"}: ${topic.title}`,
         topicId: topic.id,
-        detail: { error: message },
+        detail: {
+          ...timings,
+          elapsedMs: Date.now() - job.startedAt,
+          ...failure,
+        },
       });
     } catch {
       // 로깅 실패가 job 종료 이벤트를 막지 않게 한다.
     }
-    if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: "초안 생성이 취소되었습니다." });
-    else emitFinal(job, "error", "error", { message });
+    if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: failure.error });
+    else emitFinal(job, "error", "error", { message: failure.error });
   }
 }
 
@@ -450,8 +538,8 @@ function extractDraftJSON(text: string): DraftJSON {
   const metaDescription = pick("meta");
   const bodyMd = pick("body");
   if (!title || !bodyMd) {
-    throw new Error(
-      `필수 태그 누락. title=${title ? "✓" : "✗"}, body=${bodyMd ? "✓" : "✗"}. raw 응답 앞부분: ${text.slice(0, 200)}`
+    throw new DraftResponseError("MISSING_XML_TAGS",
+      `필수 태그 누락. title=${title ? "✓" : "✗"}, body=${bodyMd ? "✓" : "✗"}.`
     );
   }
   return {

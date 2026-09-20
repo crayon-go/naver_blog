@@ -13,12 +13,25 @@ import { isInformationalIntent } from "./topic-strategy";
 export const CONTENT_STUDIO_CANDIDATE_SYSTEM_PROMPT = `당신은 블로그 본문을 쓰는 작가가 아니라 제목과 도입 후보만 만드는 편집자입니다.
 주어진 계약에 맞는 후보를 다양하게 만들고, 설명 없이 지정된 XML만 출력하세요.`;
 
+export interface ContentStudioGenerationMetrics {
+  status: "success" | "failed" | "cancelled";
+  elapsedMs: number;
+  model: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheCreateTokens: number | null;
+  thinkingTokens: number | null;
+  stopReason: string | null;
+}
+
 interface CandidateGenerationRequest {
   system: string;
   prompt: string;
   model: string;
   maxTokens: number;
   signal?: AbortSignal;
+  onMetrics?: (metrics: ContentStudioGenerationMetrics) => void;
 }
 
 export type ContentStudioCandidateGenerator = (request: CandidateGenerationRequest) => Promise<string>;
@@ -92,18 +105,56 @@ ${isInformationalIntent(context.intent)
 </candidates>`;
 }
 
+// Provider extensions are not guaranteed by the SDK or every model.
+export function readThinkingTokens(usage: unknown): number | null {
+  if (!usage || typeof usage !== "object" || !("output_tokens_details" in usage)) return null;
+  const details = usage.output_tokens_details;
+  if (!details || typeof details !== "object" || !("thinking_tokens" in details)) return null;
+  const count = details.thinking_tokens;
+  return typeof count === "number" && Number.isFinite(count) && count >= 0 ? count : null;
+}
+
 async function defaultGenerate(request: CandidateGenerationRequest): Promise<string> {
-  const response = await anthropic().messages.create({
-    model: request.model,
-    max_tokens: request.maxTokens,
-    system: request.system,
-    messages: [{ role: "user", content: request.prompt }],
-  }, { signal: request.signal });
-  return response.content
-    .filter((block) => block.type === "text")
-    .map((block) => (block as { text: string }).text)
-    .join("")
-    .trim();
+  const startedAt = performance.now();
+  const metrics: ContentStudioGenerationMetrics = {
+    status: "failed", elapsedMs: 0, model: null,
+    inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheCreateTokens: null,
+    thinkingTokens: null, stopReason: null,
+  };
+  try {
+    const response = await anthropic().messages.create({
+      model: request.model,
+      max_tokens: request.maxTokens,
+      thinking: { type: "disabled" },
+      system: request.system,
+      messages: [{ role: "user", content: request.prompt }],
+    }, { signal: request.signal });
+    Object.assign(metrics, {
+      status: "success",
+      model: response.model,
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+      cacheReadTokens: response.usage.cache_read_input_tokens ?? null,
+      cacheCreateTokens: response.usage.cache_creation_input_tokens ?? null,
+      thinkingTokens: readThinkingTokens(response.usage),
+      stopReason: response.stop_reason,
+    });
+    return response.content
+      .filter((block) => block.type === "text")
+      .map((block) => (block as { text: string }).text)
+      .join("")
+      .trim();
+  } catch (error) {
+    metrics.status = request.signal?.aborted || isAbortError(error) ? "cancelled" : "failed";
+    throw error;
+  } finally {
+    metrics.elapsedMs = performance.now() - startedAt;
+    try {
+      request.onMetrics?.(metrics);
+    } catch {
+      // Observability must not change selection, fallback, or cancellation.
+    }
+  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -114,10 +165,12 @@ export async function generateContentStudioSelection({
   context,
   signal,
   generate = defaultGenerate,
+  onMetrics,
 }: {
   context: ContentStudioContext;
   signal?: AbortSignal;
   generate?: ContentStudioCandidateGenerator;
+  onMetrics?: CandidateGenerationRequest["onMetrics"];
 }): Promise<ContentStudioSelection> {
   try {
     if (signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
@@ -125,11 +178,10 @@ export async function generateContentStudioSelection({
       system: CONTENT_STUDIO_CANDIDATE_SYSTEM_PROMPT,
       prompt: buildContentStudioCandidatePrompt(context),
       model: CONTENT_STUDIO_MODEL_ID,
-      // Sonnet 5는 thinking이 기본 on이고 max_tokens가 thinking+텍스트 합계 상한이다.
-      // 후보 XML 자체는 ~2000토큰인데 thinking까지 합치면 4000을 거의 다 쓴다(실측 3499).
-      // 잘리면 XML 파싱 실패 → fallback으로 새므로 여유를 크게 둔다(상한이라 미사용분 과금 ❌).
+      // Keep XML truncation headroom; this is a ceiling, not expected spend.
       maxTokens: 12000,
       signal,
+      onMetrics,
     });
     return createContentStudioSelection(
       parseContentStudioXml(raw),

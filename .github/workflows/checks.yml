@@ -65,6 +65,9 @@ jobs:
       - name: Test bounded automatic execution with fake services
         run: npm run test:autopilot
 
+      - name: Test text generation timing and request settings
+        run: npm run test:generation-timing
+
       - name: Install test browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
 
