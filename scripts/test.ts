@@ -2815,7 +2815,7 @@ function testDraftGenerationStateGuard() {
 
 async function testAutopilotGenerationBoundary() {
   const source = await fs.readFile(path.join(process.cwd(), "src", "lib", "autopilot.ts"), "utf8");
-  assert.match(source, /startDraftGeneration\(t\.id\)/);
+  assert.match(source, /startDraftGeneration\(id\)/);
   assert.match(source, /startImageGeneration\(draft\.draft_id, \{ onlyMissing: true \}\)/);
   assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/draft\//);
   assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/drafts\/.*thumbnails/);

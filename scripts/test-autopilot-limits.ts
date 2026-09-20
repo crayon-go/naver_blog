@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { getAutopilotPreview, runAutopilotOnce } from "../src/lib/autopilot";
+import { getAutopilotPreview, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
@@ -127,25 +127,40 @@ function workerServices() {
   };
 }
 
-function fakeAutopilot(date = now) {
+function fakeAutopilot(date = now, deferred = false) {
   const drafts: number[] = [];
   const imageDrafts: number[] = [];
   const suggestions: number[] = [];
   const publishScopes: PublishScope[] = [];
-  const active = new Set<number>();
-  let maxActive = 0;
+  const active = { draft: new Set<Job>(), images: new Set<Job>() };
+  const maxima = { draft: 0, images: 0, total: 0 };
+  const pending: { stage: "draft" | "images"; id: number; job: Job; finish: (error?: string) => void }[] = [];
+  const track = (stage: "draft" | "images", id: number, job: Job, write: () => void) => {
+    active[stage].add(job);
+    maxima[stage] = Math.max(maxima[stage], active[stage].size);
+    maxima.total = Math.max(maxima.total, active.draft.size + active.images.size);
+    assert.ok(active[stage].size <= 2, `${stage} provider job cap`);
+    assert.ok(maxima.total <= 4, "combined job cap");
+    const item = { stage, id, job, finish(error?: string) {
+      assert.equal(isAutopilotRunning(), true, "run guard covers every write");
+      assert.ok(active[stage].delete(job), "each job completes once");
+      pending.splice(pending.indexOf(item), 1);
+      if (!error) write();
+      else db().prepare("UPDATE topics SET status = ? WHERE id = ?").run(stage === "draft" ? "queued" : "review", id);
+      emitFinal(job, error ? "error" : "done", error ? "error" : "done", { message: error });
+    } };
+    pending.push(item);
+    if (!deferred) setImmediate(() => item.finish());
+  };
   const worker = workerServices();
   const services: NonNullable<Parameters<typeof runAutopilotOnce>[0]> = {
     startDraftGeneration(id) {
       drafts.push(id);
-      active.add(id);
-      maxActive = Math.max(maxActive, active.size);
       const job = getOrCreateJob(`draft:${id}`, "draft").job;
       db().prepare("UPDATE topics SET status = 'drafting' WHERE id = ?").run(id);
-      setImmediate(() => {
+      track("draft", id, job, () => {
         draft(id);
         db().prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ?").run(id);
-        emitFinal(job, "done", "done", {});
       });
       return { ok: true, job, created: true };
     },
@@ -153,18 +168,14 @@ function fakeAutopilot(date = now) {
       assert.equal(options?.onlyMissing, true);
       imageDrafts.push(draftId);
       const id = (db().prepare("SELECT topic_id FROM drafts WHERE id = ?").get(draftId) as { topic_id: number }).topic_id;
-      active.add(id);
-      maxActive = Math.max(maxActive, active.size);
       const lease = tryAcquireDraftImageLock(draftId, "offline image");
       assert.ok(lease);
       const job = getOrCreateJob(`thumbnails:${draftId}`, "thumbnails").job;
-      setImmediate(() => {
+      track("images", id, job, () => {
         images(draftId);
         db().prepare("UPDATE topics SET status = 'review' WHERE id = ?").run(id);
-        active.delete(id);
-        emitFinal(job, "done", "done", {});
-        setImmediate(() => releaseDraftImageLock(lease));
       });
+      job.emitter.once("final", () => setImmediate(() => releaseDraftImageLock(lease)));
       return { ok: true, job, created: true };
     },
     async waitForGenerationJob(job) { await waitForJobFinal(job); },
@@ -173,13 +184,353 @@ function fakeAutopilot(date = now) {
       return Array.from({ length: need }, () => topic());
     },
     async runPublishViaJob(runScope) {
+      assert.equal(active.draft.size + active.images.size, 0, "all generation writes finish before publish");
+      assert.ok(imageDrafts.every((id) => !globalThis.__draftImageLocks__?.has(id)), "owned lease cleanup finishes before publish");
+      assert.equal(isAutopilotRunning(), true);
       publishScopes.push(runScope);
       planAndPersistSchedules(date, runScope);
       return runScheduledRegistrations({}, { scope: runScope }, worker.services);
     },
   };
-  return { services, drafts, imageDrafts, suggestions, publishScopes, worker, maxActive: () => maxActive };
+  return { services, drafts, imageDrafts, suggestions, publishScopes, worker, maxima, pending };
 }
+
+async function finishPending(fake: ReturnType<typeof fakeAutopilot>) {
+  for (let batch = 0; fake.pending.length > 0; batch++) {
+    assert.ok(batch < 10, "dispatcher cannot open replacement backlog");
+    for (const item of [...fake.pending]) item.finish();
+    await immediate();
+  }
+}
+
+test("independent queues start third/fourth writers with both images blocked, and await all writes", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot(now, true);
+  const run = runAutopilotOnce(fake.services, now);
+  await immediate();
+  assert.deepEqual(fake.drafts, ids.slice(0, 2));
+  fake.pending.find((item) => item.id === ids[0])!.finish();
+  await immediate();
+  assert.deepEqual(fake.drafts, ids.slice(0, 3), "a single writer completion frees its slot immediately");
+  fake.pending.find((item) => item.id === ids[1])!.finish();
+  await immediate();
+  assert.deepEqual(fake.drafts, ids.slice(0, 4));
+  assert.deepEqual(fake.pending.map((item) => item.stage).sort(), ["draft", "draft", "images", "images"]);
+  assert.deepEqual(fake.maxima, { draft: 2, images: 2, total: 4 });
+  for (const item of fake.pending.filter((item) => item.stage === "draft")) item.finish();
+  await immediate();
+  assert.deepEqual(fake.drafts, ids.slice(0, 6), "writers keep going within the fixed selection");
+  for (const item of fake.pending.filter((item) => item.stage === "draft")) item.finish();
+  await immediate();
+  assert.equal(fake.imageDrafts.length, 2, "queued images cannot exceed their independent cap");
+  assert.equal(fake.publishScopes.length, 0);
+  assert.ok(statuses(ids.slice(0, 6)).every((status) => status === "thumbnailing"));
+  assert.equal(isAutopilotRunning(), true);
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(fake.drafts.length, 6, "run flag blocks overlapping AUTO");
+  fake.pending.find((item) => item.stage === "images" && item.id === ids[0])!.finish();
+  await immediate();
+  assert.deepEqual(statuses([ids[0]]), ["review"], "even ready output waits for both queues before promotion");
+  assert.equal(fake.publishScopes.length, 0);
+  await finishPending(fake);
+  await run;
+  assert.equal(fake.worker.calls.length, 6);
+  assert.deepEqual(statuses(ids.slice(6)), Array(3).fill("queued"));
+  assert.equal(isAutopilotRunning(), false);
+});
+
+for (const change of ["ready", "replaced", "archived", "scheduled", "drafting", "deleted"] as const) {
+  test(`queued images revalidate current topic/latest draft after wait: ${change}`, async () => {
+    const ids = Array.from({ length: 6 }, () => topic());
+    const fake = fakeAutopilot(now, true);
+    const run = runAutopilotOnce(fake.services, now);
+    await immediate();
+    for (let pair = 0; pair < 3; pair++) {
+      for (const item of fake.pending.filter((item) => item.stage === "draft")) item.finish();
+      await immediate();
+    }
+    assert.equal(fake.imageDrafts.length, 2);
+    const old = db().prepare("SELECT * FROM drafts WHERE topic_id = ?").get(ids[2]) as { id: number };
+    let replacement = 0;
+    if (change === "ready") {
+      images(old.id);
+      db().prepare("UPDATE topics SET status = 'review_done' WHERE id = ?").run(ids[2]);
+    } else if (change === "replaced") {
+      replacement = draft(ids[2]);
+    } else if (change === "deleted") {
+      db().prepare("DELETE FROM topics WHERE id = ?").run(ids[2]);
+    } else {
+      db().prepare("UPDATE topics SET status = ? WHERE id = ?").run(change, ids[2]);
+    }
+    fake.pending.find((item) => item.stage === "images")!.finish();
+    await immediate();
+    assert.equal(fake.imageDrafts.includes(old.id), false, "never use the captured draft or regenerate ready/ineligible work");
+    if (replacement) assert.ok(fake.imageDrafts.includes(replacement), "replacement latest draft is used");
+    await finishPending(fake);
+    await run;
+    assert.equal(fake.drafts.length, 6, "skipped queued image does not create replacement writing");
+    assert.deepEqual(fake.suggestions, []);
+    if (change !== "deleted") assert.deepEqual(db().prepare("SELECT * FROM drafts WHERE id = ?").get(old.id), old);
+  });
+}
+
+for (const conflict of ["draft", "images", "lease", "publish", "attached"] as const) {
+  test(`foreign ${conflict} conflict stops both queues without owning or aborting manual work`, async () => {
+    const ids = Array.from({ length: 9 }, () => topic());
+    const fake = fakeAutopilot(now, true);
+    const run = runAutopilotOnce(fake.services, now);
+    await immediate();
+    for (const item of [...fake.pending]) item.finish();
+    await immediate();
+    assert.deepEqual(fake.maxima, { draft: 2, images: 2, total: 4 });
+    let foreign = conflict === "lease" || conflict === "attached" ? undefined : getOrCreateJob(
+      conflict === "publish" ? "publish:run" : `manual:${conflict}`,
+      conflict === "publish" ? "publish-run" : conflict === "images" ? "thumbnails" : "draft",
+      { abortable: true }
+    ).job;
+    const lease = conflict === "lease" ? tryAcquireDraftImageLock(999999, "manual") : null;
+    if (conflict === "attached") {
+      // Simulate a start-service attach race after the dispatcher's global guard.
+      fake.services.startImageGeneration = () => {
+        foreign = getOrCreateJob("manual:attached", "thumbnails", { abortable: true }).job;
+        return { ok: true, created: false, job: foreign };
+      };
+    }
+    try {
+      fake.pending.find((item) => item.stage === "draft")!.finish();
+      if (conflict === "attached") fake.pending.find((item) => item.stage === "images")!.finish();
+      await immediate();
+      assert.equal(isAutopilotRunning(), true, "owned work is still draining");
+      await finishPending(fake);
+      await run;
+      assert.equal(fake.drafts.length, 4);
+      assert.equal(fake.imageDrafts.length, 2);
+      assert.equal(foreign?.abort?.signal.aborted ?? false, false);
+      if (foreign) assert.equal(foreign.status, "running", "AUTO neither waits for nor finalizes attached/manual work");
+      if (lease) assert.equal(globalThis.__draftImageLocks__?.get(lease.draftId), lease);
+      if (conflict === "publish") assert.deepEqual(fake.publishScopes, []);
+      assert.deepEqual(statuses(ids.slice(4)), Array(5).fill("queued"));
+    } finally {
+      if (foreign) emitFinal(foreign, "done", "done", {});
+      if (lease) releaseDraftImageLock(lease);
+    }
+  });
+}
+
+test("image timeout with both providers active stops dispatch and preserves saved text/partial files", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot(now, true);
+  let timeout!: () => void;
+  const wait = fake.services.waitForGenerationJob;
+  fake.services.waitForGenerationJob = async (job, ms, label) => {
+    if (job.kind === "thumbnails" && !timeout) {
+      await Promise.race([wait(job, ms, label), new Promise<never>((_resolve, reject) => {
+        timeout = () => reject(new Error("offline image timeout"));
+      })]);
+    } else await wait(job, ms, label);
+  };
+  let ended = false;
+  const run = runAutopilotOnce(fake.services, now).then(() => { ended = true; });
+  await immediate();
+  for (const item of [...fake.pending]) item.finish();
+  await immediate();
+  assert.deepEqual(fake.maxima, { draft: 2, images: 2, total: 4 });
+  const firstDraft = fake.imageDrafts[0];
+  db().prepare("UPDATE drafts SET body_md = 'intro\n\n## Section\nbody' WHERE id = ?").run(firstDraft);
+  const savedText = db().prepare("SELECT * FROM drafts WHERE id = ?").get(firstDraft);
+  images(firstDraft);
+  const partialFile = path.join(root, "thumbnails", String(firstDraft), "test.jpg");
+  const partial = fs.readFileSync(partialFile);
+  timeout();
+  await immediate();
+  for (const item of fake.pending.filter((item) => item.stage === "draft")) item.finish();
+  await immediate();
+  assert.equal(ended, false);
+  assert.equal(isAutopilotRunning(), true);
+  assert.equal(fake.drafts.length, 4);
+  assert.equal(fake.imageDrafts.length, 2);
+  assert.equal(fake.publishScopes.length, 0);
+  fake.pending.find((item) => item.stage === "images" && item.id === ids[0])!.finish("late partial failure");
+  await finishPending(fake);
+  await run;
+  assert.equal(finalLog().summary.draftFailed, 1, "timeout is counted once");
+  assert.deepEqual(db().prepare("SELECT * FROM drafts WHERE id = ?").get(firstDraft), savedText);
+  assert.deepEqual(fs.readFileSync(partialFile), partial);
+  for (const id of ids.slice(2, 4)) {
+    assert.ok(db().prepare("SELECT body_md FROM drafts WHERE topic_id = ?").get(id));
+    assert.deepEqual(statuses([id]), ["thumbnailing"]);
+  }
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(statuses(ids.slice(4)), Array(5).fill("queued"));
+});
+
+test("ordinary writer/image failures each count once and never replace selected work", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot(now, true);
+  const run = runAutopilotOnce(fake.services, now);
+  await immediate();
+  fake.pending[0].finish("offline writer failure");
+  fake.pending[0].finish();
+  await immediate();
+  fake.pending.find((item) => item.stage === "images")!.finish("offline image failure");
+  await finishPending(fake);
+  await run;
+  assert.deepEqual(fake.drafts, ids.slice(0, 6));
+  assert.equal(fake.imageDrafts.length, 5);
+  assert.equal(fake.worker.calls.length, 4);
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(statuses(ids.slice(6)), Array(3).fill("queued"));
+  assert.equal(finalLog().summary.draftFailed, 2);
+  assert.equal(finalLog().summary.drafted, 4);
+});
+
+test("partial budget shrink skips excess writers but finishes all four eligible image pipelines", async () => {
+  const ids = Array.from({ length: 6 }, () => topic());
+  const fake = fakeAutopilot(now, true);
+  const run = runAutopilotOnce(fake.services, now);
+  try {
+    await immediate();
+    for (const item of [...fake.pending]) item.finish();
+    await immediate();
+    assert.deepEqual(fake.pending.map((item) => item.stage).sort(), ["draft", "draft", "images", "images"]);
+    schedule("2026-09-21", "submitted", 7);
+    schedule("2026-09-21", "submitted", 12);
+    const manual = schedules();
+    assert.equal(publishDayBudget(scope()).newRemaining, 4);
+
+    fake.pending.find((item) => item.id === ids[2])!.finish();
+    await immediate();
+    assert.deepEqual(fake.drafts, ids.slice(0, 4), "fifth/sixth writers are pruned, not launched");
+    fake.pending.find((item) => item.id === ids[3])!.finish();
+    await immediate();
+    assert.equal(fake.imageDrafts.length, 2, "eligible images still wait for their own slots");
+    for (const item of [...fake.pending]) item.finish();
+    await immediate();
+    assert.deepEqual(fake.pending.map((item) => item.id), ids.slice(2, 4), "budget pruning must not pause eligible queued images");
+    assert.equal(fake.imageDrafts.length, 4);
+    assert.equal(fake.publishScopes.length, 0);
+    assert.equal(isAutopilotRunning(), true);
+    await finishPending(fake);
+    await run;
+
+    assert.equal(fake.worker.calls.length, 4);
+    assert.deepEqual(fake.publishScopes[0].topicIds, ids.slice(0, 4));
+    assert.deepEqual(statuses(ids), ["scheduled", "scheduled", "scheduled", "scheduled", "queued", "queued"]);
+    assert.equal(publishDayBudget(scope()).occupied, 6, "two manual plus four AUTO fill exactly the target day");
+    assert.equal(schedules().length, 6);
+    assert.deepEqual(schedules().slice(0, 2), manual);
+    assert.deepEqual(fake.suggestions, []);
+    assert.equal(finalLog().summary.draftFailed, 0);
+    assert.equal(finalLog().status, "success");
+  } finally {
+    await finishPending(fake);
+    await run;
+  }
+});
+
+for (const [guard, query] of [
+  ["publishDayBudget", "SELECT status, COUNT(*) AS count FROM publish_schedules"],
+  ["loadPendingTopics", "SELECT t.id, t.title, t.status, d.id AS draft_id"],
+  ["reviewCompletionIssues", "SELECT d.id AS draft_id, d.title, d.body_md, dbi.payload AS images_payload"],
+] as const) {
+  test(`${guard} pre-job read error stops both queues and drains owned work, not an item failure`, async (t) => {
+    const ids = Array.from({ length: 6 }, () => topic());
+    const fake = fakeAutopilot(now, true);
+    let ended = false;
+    const run = runAutopilotOnce(fake.services, now).then(() => { ended = true; });
+    await immediate();
+    for (const item of [...fake.pending]) item.finish();
+    await immediate();
+    assert.deepEqual(fake.pending.map((item) => item.stage).sort(), ["draft", "draft", "images", "images"]);
+
+    const conn = db();
+    const prepare = conn.prepare;
+    let injected = false;
+    const fault = t.mock.method(conn, "prepare", (sql: string) => {
+      if (!injected && sql.includes(query)) {
+        injected = true;
+        throw new Error(`offline ${guard} read failure`);
+      }
+      return prepare.call(conn, sql);
+    });
+    try {
+      fake.pending.find((item) => item.id === ids[2])!.finish();
+      await immediate();
+      assert.equal(injected, true);
+      fault.mock.restore();
+      assert.deepEqual(fake.drafts, ids.slice(0, 4), "no later writer may launch after a guard error");
+      assert.equal(fake.imageDrafts.length, 2);
+      assert.equal(ended, false);
+      assert.equal(isAutopilotRunning(), true);
+      assert.deepEqual(fake.pending.map((item) => item.stage).sort(), ["draft", "images", "images"]);
+      await runAutopilotOnce(fake.services, now);
+      assert.equal(fake.drafts.length, 4, "run guard stays held while draining");
+      fake.pending.find((item) => item.stage === "draft")!.finish();
+      await immediate();
+      assert.equal(fake.imageDrafts.length, 2, "saved drafts cannot enter the image queue after a fatal guard error");
+      assert.equal(ended, false);
+      assert.equal(fake.publishScopes.length, 0);
+      await finishPending(fake);
+      await run;
+      assert.equal(ended, true);
+      assert.equal(isAutopilotRunning(), false);
+      assert.deepEqual(statuses(ids.slice(2)), ["thumbnailing", "thumbnailing", "queued", "queued"]);
+      assert.equal(finalLog().summary.draftFailed, 0, "guard errors are not ordinary per-item failures");
+      assert.equal(finalLog().status, "warn");
+      assert.equal(fake.worker.calls.length, 2, "only drained ready output may publish");
+      const errors = conn.prepare("SELECT message FROM operation_logs WHERE status = 'failed'").all() as { message: string }[];
+      assert.equal(errors.filter((row) => row.message.includes(`offline ${guard} read failure`)).length, 1);
+    } finally {
+      fault.mock.restore();
+      await finishPending(fake);
+      await run;
+    }
+  });
+}
+
+test("manual fill of the fixed target budget stops new writers and queued images", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot(now, true);
+  const run = runAutopilotOnce(fake.services, now);
+  await immediate();
+  for (const item of [...fake.pending]) item.finish();
+  await immediate();
+  assert.equal(fake.drafts.length, 4);
+  for (let i = 0; i < 6; i++) schedule("2026-09-21", "submitted", 7 + i);
+  const before = schedules();
+  setSetting("daily_publish_count", "9");
+  await finishPending(fake);
+  await run;
+  assert.equal(fake.drafts.length, 4);
+  assert.equal(fake.imageDrafts.length, 2);
+  assert.deepEqual(fake.publishScopes, []);
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(schedules(), before, "no spill into another day or expanded live daily setting");
+  assert.deepEqual(statuses(ids.slice(4)), Array(5).fill("queued"));
+});
+
+test("synthetic fixed durations: independent queues beat two coupled lanes (not live performance)", async () => {
+  Array.from({ length: 6 }, () => topic());
+  const fake = fakeAutopilot(now, true);
+  const run = runAutopilotOnce(fake.services, now);
+  const durations = { draft: 10, images: 30 };
+  const due = new Map<Job, number>();
+  let clock = 0;
+  await immediate();
+  while (fake.pending.length > 0) {
+    for (const item of fake.pending) if (!due.has(item.job)) due.set(item.job, clock + durations[item.stage]);
+    clock = Math.min(...fake.pending.map((item) => due.get(item.job)!));
+    for (const item of [...fake.pending]) if (due.get(item.job) === clock) item.finish();
+    await immediate();
+  }
+  await run;
+  const coupled = Math.ceil(6 / 2) * (durations.draft + durations.images);
+  assert.equal(coupled, 120);
+  assert.equal(clock, 100);
+  assert.ok(clock < coupled);
+  assert.deepEqual(fake.maxima, { draft: 2, images: 2, total: 4 });
+  assert.equal(fake.worker.calls.length, 6);
+});
 
 test("9 queued -> exactly 6 generated/registered; repeated filled run is a no-op", async () => {
   const ids = Array.from({ length: 9 }, () => topic());
@@ -190,7 +541,7 @@ test("9 queued -> exactly 6 generated/registered; repeated filled run is a no-op
   await runAutopilotOnce(fake.services, now);
   assert.deepEqual(fake.drafts, ids.slice(0, 6));
   assert.equal(fake.imageDrafts.length, 6);
-  assert.equal(fake.maxActive(), 2);
+  assert.deepEqual(fake.maxima, { draft: 2, images: 2, total: 4 });
   assert.equal(fake.worker.calls.length, 6);
   assert.deepEqual(fake.worker.backfills, [{ publishedOnly: true }]);
   assert.deepEqual(statuses(ids.slice(6)), ["queued", "queued", "queued"]);

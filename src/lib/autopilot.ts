@@ -3,7 +3,7 @@
 // saved incomplete drafts, then queued topics; suggest only the remaining deficit.
 // Failed saved-image recovery releases stock capacity; new-generation failures
 // do not trigger further replacements or drain backlog in the same run.
-// Two owned draft -> image lanes feed scoped promotion/planning/registration.
+// Independent owned draft/image queues feed scoped promotion/planning/registration.
 //
 // 이웃 하트·댓글·신청 자동화는 여기서 다루지 않는다 — 자동화별 스케줄
 // (automation-schedule.ts, 이웃 자동화 페이지의 각 패널)로 분리됐다(2026-08-28).
@@ -257,7 +257,7 @@ export function getAutopilotPreview(now: Date = new Date()): AutopilotPreview {
     label: "초안·이미지 생성",
     count: newDraftCount,
     enabled: newDraftCount > 0,
-    detail: newDraftCount > 0 ? "선택된 대기 주제만 최대 2건씩 처리합니다." : "새로 작성할 대기 주제가 없습니다.",
+    detail: newDraftCount > 0 ? "글 작성과 이미지 생성을 각각 최대 2건씩 처리합니다. 이미지 대기 중에도 다음 글을 작성합니다." : "새로 작성할 대기 주제가 없습니다.",
     warnings: newDraftCount > 3 ? ["여러 건 처리 시 이미지 생성 시간이 길 수 있습니다."] : [],
   });
   plan.push({
@@ -503,7 +503,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     if (generation.paused) hasFailures = true;
 
     // A timed-out service still owns its background job/lease. Keep the run guard
-    // until both lanes actually finish, without launching any further work.
+    // until both queues actually finish, without launching any further work.
     stageStarted = Date.now();
     await drainOwnedGeneration(generation);
     stageElapsedMs.generationDrain = Date.now() - stageStarted;
@@ -685,7 +685,7 @@ async function drainOwnedGeneration(run: GenerationRun) {
   }
 }
 
-// Two draft -> image lanes. Ownership, not just job kind, determines conflicts.
+// Two writers and two image pipelines, independently bounded within selected stock.
 async function generateSelectedTopics(
   services: AutopilotServices,
   topics: ReturnType<typeof loadPendingTopics>,
@@ -694,29 +694,25 @@ async function generateSelectedTopics(
 ): Promise<{ total: number; failed: number }> {
   let failed = 0;
   let completed = 0;
-  let cursor = 0;
-  const lane = async () => {
-    while (cursor < topics.length && canLaunchGeneration(run)) {
-      const t = topics[cursor++];
-      if (scope.topicIds.indexOf(t.id) >= publishDayBudget(scope).newRemaining) { run.paused = true; return; }
-      // Re-read after any await: a manual edit/schedule must not be overwritten.
-      const current = loadPendingTopics().find((topic) => topic.id === t.id);
-      if (!current || current.status === "drafting") continue;
-      if (reviewCompletionIssues(t.id).length === 0) continue;
-      let job: Job | undefined;
-      try {
-        if (!(current.draft_title?.trim() && current.body_md?.trim())) {
-          if (current.status !== "queued") continue;
-          const result = services.startDraftGeneration(t.id);
+  const queues = { draft: topics.map((topic) => topic.id), images: [] as number[] };
+  const active = { draft: new Set<Promise<void>>(), images: new Set<Promise<void>>() };
+  const process = async (draft: ReturnType<typeof loadPendingTopics>[number], stage: keyof typeof queues) => {
+    const id = draft.id;
+    let job: Job | undefined;
+    try {
+      if (stage === "draft") {
+        if (!(draft.draft_title?.trim() && draft.body_md?.trim())) {
+          if (draft.status !== "queued") return;
+          const result = services.startDraftGeneration(id);
           if (!result.ok) throw new Error(result.error);
           if (!result.created) { run.paused = true; return; }
           job = result.job;
           run.jobs.add(job);
-          await services.waitForGenerationJob(job, 6 * 60 * 1000, `초안(토픽 ${t.id})`);
-          if (!canLaunchGeneration(run)) return;
+          await services.waitForGenerationJob(job, 6 * 60 * 1000, `초안(토픽 ${id})`);
         }
-        const draft = loadPendingTopics().find((topic) => topic.id === t.id);
-        if (!draft?.draft_id || !draft.draft_title?.trim() || !draft.body_md?.trim()) throw new Error("저장된 초안 없음");
+        queues.images.push(id);
+      } else {
+        if (!draft.draft_id || !draft.draft_title?.trim() || !draft.body_md?.trim()) throw new Error("저장된 초안 없음");
         const result = services.startImageGeneration(draft.draft_id, { onlyMissing: true });
         if (!result.ok) throw new Error(result.error);
         if (!result.created) { run.paused = true; return; }
@@ -725,19 +721,45 @@ async function generateSelectedTopics(
         const lease = globalThis.__draftImageLocks__?.get(draft.draft_id);
         if (lease) run.leases.add(lease);
         await services.waitForGenerationJob(job, 13 * 60 * 1000, `이미지(draft ${draft.draft_id})`);
-        if (reviewCompletionIssues(t.id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않았습니다.");
+        if (reviewCompletionIssues(id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않았습니다.");
         completed++;
-      } catch (err) {
-        failed++;
-        logFail(`초안·이미지(토픽 ${t.id})`, err);
-        if (job?.status === "running" || err instanceof GenerationTimeoutError) run.paused = true;
       }
+    } catch (err) {
+      failed++;
+      if (job?.status === "running" || err instanceof GenerationTimeoutError) run.paused = true;
+      logFail(`초안·이미지(토픽 ${id})`, err);
     }
   };
-  await Promise.all([lane(), lane()].map((promise) => promise.catch((err) => {
+  let fatal: unknown;
+  try {
+    while (!run.paused) {
+      for (const stage of ["images", "draft"] as const) {
+        while (queues[stage].length > 0 && active[stage].size < 2 && canLaunchGeneration(run)) {
+          const id = queues[stage].shift()!;
+          const index = scope.topicIds.indexOf(id);
+          if (index < 0 || index >= publishDayBudget(scope).newRemaining) continue;
+          // Re-read at dispatch, outside the per-item catch: guard failures stop both queues.
+          const draft = loadPendingTopics().find((topic) => topic.id === id);
+          if (!draft || draft.status === "drafting" || reviewCompletionIssues(id).length === 0) continue;
+          const task = process(draft, stage).catch((err) => {
+            run.paused = true;
+            fatal = err;
+          }).finally(() => { active[stage].delete(task); });
+          active[stage].add(task);
+        }
+      }
+      const pending = [...active.draft, ...active.images];
+      if (pending.length === 0) break;
+      await Promise.race(pending);
+    }
+  } catch (err) {
     run.paused = true;
     throw err;
-  })));
+  } finally {
+    // Waiters never escape this dispatcher, even on an unexpected guard/DB error.
+    await Promise.all([...active.draft, ...active.images]);
+  }
+  if (fatal) throw fatal;
   return { total: completed + failed, failed };
 }
 
