@@ -59,6 +59,9 @@ jobs:
       - name: Test Azure image generation with mocked responses
         run: npm run test:images
 
+      - name: Test Bedrock application profile configuration
+        run: npm run test:profiles
+
       - name: Install test browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
 

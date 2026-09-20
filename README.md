@@ -29,12 +29,22 @@ NAVER_CLIENT_ID / NAVER_CLIENT_SECRET # 데이터랩 검색어트렌드 API
 NAVER_SEARCHAD_ACCESS_LICENSE / NAVER_SEARCHAD_SECRET_KEY / NAVER_SEARCHAD_CUSTOMER_ID
                                       # 선택: 검색광고 키워드 검색량·경쟁도 조회
 AWS_REGION / AWS_BEARER_TOKEN_BEDROCK # Bedrock(Claude) API key 인증
-BEDROCK_MODEL_ID                      # 예: global.anthropic.claude-opus-5
+BEDROCK_MODEL_ID                      # 선택: 권한이 있는 Opus application inference profile ARN
+BEDROCK_COMMENT_MODEL_ID              # 선택: 권한이 있는 Sonnet application inference profile ARN
 BEDROCK_CONTENT_STUDIO_MODEL_ID       # 선택: 제목·도입 후보용. 없으면 댓글 모델(Sonnet 5) 사용
 AZURE_OPENAI_ENDPOINT / AZURE_OPENAI_API_KEY  # 이미지 생성(gpt-image)
 AZURE_OPENAI_DEPLOYMENT_2=gpt-image-2.5-sunburst # 기본 이미지 배포명
 AZURE_OPENAI_DEPLOYMENT_15=gpt-image-1.5        # 오류 시 대체 배포명
 ```
+
+Bedrock은 **호출 권한이 있는 application inference profile ARN**을 권장한다. 예: `arn:aws:bedrock:<region>:<account-id>:application-inference-profile/<profile-id>` (자리표시자를 실제 설정값으로 교체). SDK의 `model` 문자열에 그대로 전달하며, 계정별 ARN을 소스에 하드코딩하거나 요청 형식을 별도로 바꾸지 않는다.
+
+- 본문(Opus): `BEDROCK_MODEL_ID` > `ANTHROPIC_DEFAULT_OPUS_MODEL` > `global.anthropic.claude-opus-5`.
+- 댓글(Sonnet): `BEDROCK_COMMENT_MODEL_ID` > `COMMENT_MODEL_ID` > `ANTHROPIC_DEFAULT_SONNET_MODEL` > `global.anthropic.claude-sonnet-5`.
+- 제목·도입 후보(Sonnet): `BEDROCK_CONTENT_STUDIO_MODEL_ID` > 위에서 선택된 댓글 모델. Fable/Haiku 설정은 변경하지 않는다.
+- 리전: `BEDROCK_REGION` > `AWS_REGION` > SDK 기본값. 사용 권한이 있는 프로파일을 호출할 수 있는 리전을 설정한다.
+
+앱은 `.zshrc`를 읽거나 실행하지 않는다. 그곳의 `ANTHROPIC_DEFAULT_OPUS_MODEL`·`ANTHROPIC_DEFAULT_SONNET_MODEL`은 시작 프로세스에 이미 `export`된 경우에만 상속된다. `.env.local`의 명시적 `BEDROCK_*` 모델 변수는 이 표준 변수보다 우선한다. 단, 동일한 변수 이름은 Next.js의 `process.env` 우선 규칙을 따른다. 폴백을 사용하려면 변수를 빈 문자열로 두지 말고 생략한다.
 
 제목 자막 오버레이용 폰트(`assets/fonts/Pretendard-Black.otf`)가 포함되어 있어야 한다(배포 시 함께 배포).
 
@@ -167,6 +177,7 @@ npm run test:reservation      # 설치된 Playwright Chromium에서 외부 접�
 npm run test:editorial        # 추석 기간·비중·작성 맥락·기존 글 보호 테스트
 npm run test:publish          # 외부 서비스 없이 예약 배치 결과·취소·미시도 보고 테스트
 npm run test:images           # 가짜 응답으로 Azure 이미지 URL·모델·폴백·연결 점검 테스트
+npm run test:profiles         # 환경 파일 없이 모델 우선순위·리전·SDK ARN 전달 오프라인 테스트
 npm run check
 npm run content:backfill       # 기존 topics의 entity·Blueprint shadow를 멱등 보완
 ```

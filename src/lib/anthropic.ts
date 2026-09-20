@@ -18,17 +18,21 @@ export function anthropic(): AnthropicBedrock {
 // Bedrock에서 사용할 모델 ID.
 // on-demand 호출 ❌ — inference profile ID를 써야 함. `global.` 접두사가 global
 // cross-region 프로파일이고, 5세대는 날짜/버전 suffix가 없다(`-v1:0` 붙이면 실패).
+// 운영 계정이 application profile을 요구하면 BEDROCK_* 또는 상속된 표준 모델 변수에 해당 ARN을 지정한다.
 //
 // ⚠️ Opus 5 / Sonnet 5는 `thinking`을 생략하면 adaptive thinking이 켜진다
 // (Opus 4.7·Haiku 4.5는 꺼짐이 기본이었음). max_tokens가 thinking + 응답 텍스트
 // 합계 상한이므로, 호출부 max_tokens에 thinking 몫의 여유를 둬야 잘리지 않는다.
 export const DRAFT_MODEL_ID =
-  process.env.BEDROCK_MODEL_ID ?? "global.anthropic.claude-opus-5";
+  process.env.BEDROCK_MODEL_ID ??
+  process.env.ANTHROPIC_DEFAULT_OPUS_MODEL ??
+  "global.anthropic.claude-opus-5";
 
 // 댓글·콘텐츠 스튜디오용. Haiku 계열에서 Sonnet 5로 상향(2026-08).
 export const COMMENT_MODEL_ID =
   process.env.BEDROCK_COMMENT_MODEL_ID ??
   process.env.COMMENT_MODEL_ID ??
+  process.env.ANTHROPIC_DEFAULT_SONNET_MODEL ??
   "global.anthropic.claude-sonnet-5";
 
 export const CONTENT_STUDIO_MODEL_ID =
