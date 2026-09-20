@@ -195,7 +195,7 @@ async function runDraft(f: ReturnType<typeof fixture>) {
   return { log, detail, job: result.job, downstreamLogs };
 }
 
-test("default studio disables thinking, preserves contract, and reports allowlisted actual usage", async () => {
+test("default studio preserves provider thinking defaults, contract, and allowlisted actual usage", async () => {
   const { api, state, context } = fixture();
   const reports: ContentStudioGenerationMetrics[] = [];
   const controller = new AbortController();
@@ -204,7 +204,7 @@ test("default studio disables thinking, preserves contract, and reports allowlis
   assert.equal(selection.titles.length, 8);
   assert.equal(selection.intros.length, 6);
   const { request, options } = state.requests[0];
-  assert.equal(JSON.stringify(request.thinking), '{"type":"disabled"}');
+  assert.equal("thinking" in request, false);
   assert.equal(request.max_tokens, 12000);
   assert.equal(request.model, api.CONTENT_STUDIO_MODEL_ID);
   assert.equal(options.signal, controller.signal);

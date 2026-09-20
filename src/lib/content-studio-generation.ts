@@ -125,7 +125,6 @@ async function defaultGenerate(request: CandidateGenerationRequest): Promise<str
     const response = await anthropic().messages.create({
       model: request.model,
       max_tokens: request.maxTokens,
-      thinking: { type: "disabled" },
       system: request.system,
       messages: [{ role: "user", content: request.prompt }],
     }, { signal: request.signal });
