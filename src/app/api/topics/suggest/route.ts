@@ -64,6 +64,8 @@ interface SuggestRequest {
   category?: string;
   // 추천 개수 (기본: 카테고리당 5개, 전체 시 카테고리당 3개)
   count?: number;
+  // Exact slot budget across all automatic categories; exclusive with category/count.
+  total?: number;
 }
 
 interface Suggestion {
@@ -76,7 +78,19 @@ interface Suggestion {
 
 export async function POST(req: Request) {
   const recommendationDate = new Date();
-  const { category, count }: SuggestRequest = await req.json().catch(() => ({}));
+  const body: unknown = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "요청은 JSON 객체여야 합니다." }, { status: 400 });
+  }
+  const { category, count, total } = body as SuggestRequest;
+  if ("total" in body) {
+    if (typeof total !== "number" || !Number.isInteger(total) || total < 1 || total > 10) {
+      return NextResponse.json({ error: "total은 1~10 사이 정수여야 합니다." }, { status: 400 });
+    }
+    if ("count" in body || "category" in body) {
+      return NextResponse.json({ error: "total은 count 또는 category와 함께 사용할 수 없습니다." }, { status: 400 });
+    }
+  }
   if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 10)) {
     return NextResponse.json({ error: "count는 1~10 사이 정수여야 합니다." }, { status: 400 });
   }
@@ -102,7 +116,7 @@ export async function POST(req: Request) {
     weeklyLimits[cat] = remaining;
     if (remaining === 0) cappedOut.push(cat);
   }
-  const allocation = allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits);
+  const allocation = allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits, total);
   // 배분이 0인 카테고리는 LLM에게 아예 요청하지 않는다(후보를 만들어도 버려질 몫).
   const targetCategories = requestedCategories.filter((cat) => (allocation[cat] ?? 0) > 0);
   // 뽑을 게 없으면 LLM 호출 없이 종료한다.
@@ -124,7 +138,8 @@ export async function POST(req: Request) {
 
   // 예약 발행 글의 URL을 채운다(관련글 후보 확보). 발행/이웃 자동화 중이면 세션 충돌을 피해 건너뛴다.
   // 대상이 0개면 backfill 내부에서 브라우저를 안 띄우므로 비용이 없다.
-  if (!runningPublishJob() && !runningNeighborJob()) {
+  // Exact-total automatic runs must not mutate older, out-of-scope publish records.
+  if (total === undefined && !runningPublishJob() && !runningNeighborJob()) {
     await backfillPostUrls().catch(() => {});
   }
 
@@ -321,6 +336,19 @@ export async function POST(req: Request) {
       intentBalance,
       volumes.get(normalizeAdKeyword(s.keyword || s.title))
     ));
+
+    // Fail closed before any writes if a selector ever violates the exact-total contract.
+    if (total !== undefined) {
+      const selectedCounts: Record<string, number> = {};
+      for (const item of enriched) {
+        selectedCounts[item.category] = (selectedCounts[item.category] ?? 0) + 1;
+      }
+      if (enriched.length > total || Object.entries(selectedCounts).some(
+        ([cat, selected]) => selected > (allocation[cat] ?? 0)
+      )) {
+        throw new Error("Suggestion selection exceeds the requested allocation");
+      }
+    }
 
     const blueprints = enriched.map((item) => {
       const existingBlueprint = blueprintBySuggestion.get(item.suggestion);

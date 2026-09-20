@@ -582,19 +582,24 @@ export function allocateCategoryCounts(
   categories: readonly string[],
   perCategory: number,
   recentCounts?: Readonly<Record<string, number>>,
-  limits?: Readonly<Record<string, number>>
+  limits?: Readonly<Record<string, number>>,
+  total?: number
 ): Record<string, number> {
+  if (total !== undefined && (!Number.isInteger(total) || total < 0)) {
+    throw new RangeError("total must be a non-negative integer");
+  }
   const base = Math.max(0, Math.floor(perCategory));
   const out: Record<string, number> = {};
   for (const category of categories) out[category] = 0;
-  if (base === 0 || categories.length === 0) return out;
+  if ((total === undefined && base === 0) || categories.length === 0) return out;
 
   const weights = new Map(categories.map((c) => [c, categorySuggestWeight(c)]));
   const weightSum = [...weights.values()].reduce((sum, w) => sum + w, 0);
   if (weightSum <= 0) return out;
 
   // 이번 회차 총량 — 가중치 합에 비례한다(가중치가 전부 1.0이면 카테고리 수 × base = 종전과 동일).
-  const slots = Math.max(1, Math.round(base * weightSum));
+  // An explicit total replaces only the slot budget, not weights, history, or limits.
+  const slots = total ?? Math.max(1, Math.round(base * weightSum));
   const hasRoom = (category: string) => {
     const limit = limits?.[category];
     return limit == null || out[category] < limit;

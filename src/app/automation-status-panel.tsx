@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { useUiPoll } from "./use-ui-poll";
 
 // 메인 페이지 "이웃 자동실행 현황" — 5종 자동화를 한 줄씩, 한눈에.
 // 켜짐/꺼짐 · 예정 시각 · 진행 중(경과·현재 단계) · 마지막 실행(시작→완료·소요·결과 개수).
@@ -57,41 +58,58 @@ interface AutopilotRow {
   runs: RunEntry[];
 }
 
-export function AutomationStatusPanel() {
+export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Promise<boolean> } = {}) {
   const [schedules, setSchedules] = useState<Record<string, ScheduleInfo>>({});
   const [runs, setRuns] = useState<Record<string, RunEntry[]>>({});
   const [autopilot, setAutopilot] = useState<AutopilotRow | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const wasAutopilotRunning = useRef(false);
+  const lastFinishedRunId = useRef<number | null | undefined>(undefined);
+  const topicRefreshPending = useRef(false);
+  const autopilotRunning = autopilot?.runs?.[0]?.status === "running";
+  const anyRunning =
+    autopilotRunning || Object.values(runs).some((list) => list.some((run) => run.status === "running"));
 
-  const load = useCallback(async () => {
+  const load = useUiPoll(async (signal) => {
     try {
-      const res = await fetch("/api/neighbors/schedules", { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch("/api/neighbors/schedules", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         schedules: ScheduleInfo[];
         runs?: Record<string, RunEntry[]>;
         autopilot?: AutopilotRow;
       };
+      if (!Array.isArray(data.schedules) || !data.runs || !Object.values(data.runs).every(Array.isArray) ||
+          !data.autopilot || typeof data.autopilot.enabled !== "boolean" || !Number.isInteger(data.autopilot.hour) ||
+          !Array.isArray(data.autopilot.runs)) {
+        throw new Error("실행 상태 응답이 올바르지 않습니다.");
+      }
+      if (signal.aborted) return;
       setSchedules(Object.fromEntries(data.schedules.map((s) => [s.kind, s])));
-      if (data.runs) setRuns(data.runs);
-      if (data.autopilot) setAutopilot(data.autopilot);
+      setRuns(data.runs);
+      setAutopilot(data.autopilot);
       setLoaded(true);
-    } catch {
-      // 조회 실패는 치명적이지 않음
+      setError(null);
+      const nowRunning = data.autopilot.runs[0]?.status === "running";
+      // A run can start and finish between polls. Ignore the synthetic running ID.
+      const finishedId = data.autopilot.runs.find((run) =>
+        Number.isInteger(run.id) && run.id > 0 &&
+        (run.status === "success" || run.status === "failed" || run.status === "cancelled")
+      )?.id ?? null;
+      const completed = (wasAutopilotRunning.current && !nowRunning) ||
+        (lastFinishedRunId.current !== undefined && finishedId !== null && finishedId !== lastFinishedRunId.current);
+      wasAutopilotRunning.current = nowRunning;
+      lastFinishedRunId.current = finishedId;
+      if (completed) topicRefreshPending.current = true;
+      if (topicRefreshPending.current && onCompleted) {
+        const applied = await onCompleted().catch(() => false);
+        if (!signal.aborted && applied) topicRefreshPending.current = false;
+      }
+    } catch (error) {
+      if (!signal.aborted) setError(`실행 상태 조회 실패: ${error instanceof Error ? error.message : String(error)}. 현재 상태는 알 수 없습니다.`);
     }
-  }, []);
-
-  const autopilotRunning = autopilot?.runs?.[0]?.status === "running";
-  const anyRunning =
-    autopilotRunning || Object.values(runs).some((list) => list.some((run) => run.status === "running"));
-  useEffect(() => {
-    const initial = window.setTimeout(load, 0);
-    const timer = window.setInterval(load, anyRunning ? 10_000 : 30_000);
-    return () => {
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
-    };
-  }, [load, anyRunning]);
+  }, anyRunning || error ? 5_000 : 30_000);
 
   const enabledCount =
     KIND_ORDER.filter((kind) => schedules[kind]?.enabled).length + (autopilot?.enabled ? 1 : 0);
@@ -106,13 +124,14 @@ export function AutomationStatusPanel() {
           <CardDescription>글 발행과 하트·댓글·신청 자동화 6종의 오늘 상태.</CardDescription>
         </div>
         <div className="flex items-center gap-1.5">
-          {runningCount > 0 && (
+          {error && <Badge tone="zinc">상태 미확인</Badge>}
+          {!error && runningCount > 0 && (
             <Badge tone="amber">
               <span className="mr-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
               진행 중 {runningCount}
             </Badge>
           )}
-          <Badge tone={enabledCount > 0 ? "emerald" : "zinc"}>켜짐 {enabledCount}/6</Badge>
+          {loaded && <Badge tone={error ? "zinc" : enabledCount > 0 ? "emerald" : "zinc"}>{error ? "마지막 확인: " : ""}켜짐 {enabledCount}/6</Badge>}
           <Link
             href="/neighbors"
             className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
@@ -122,8 +141,14 @@ export function AutomationStatusPanel() {
         </div>
       </CardHeader>
       <CardContent>
+        {error && (
+          <div role="alert" className="mb-3 text-xs text-amber-700 dark:text-amber-300">
+            <p>{error}{loaded ? " 아래 설정은 마지막 서버 확인값입니다." : ""}</p>
+            <button onClick={load} className="mt-1 underline">상태 다시 확인</button>
+          </div>
+        )}
         {!loaded ? (
-          <div className="py-4 text-center text-sm text-zinc-400">불러오는 중...</div>
+          !error && <div className="py-4 text-center text-sm text-zinc-400">불러오는 중...</div>
         ) : (
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {autopilot && (
@@ -138,6 +163,7 @@ export function AutomationStatusPanel() {
                   lastKeyword: null,
                 }}
                 lastRun={autopilot.runs[0] ?? null}
+                stale={!!error}
               />
             )}
             {KIND_ORDER.map((kind) => (
@@ -146,6 +172,7 @@ export function AutomationStatusPanel() {
                 label={KIND_LABELS[kind]}
                 schedule={schedules[kind]}
                 lastRun={runs[kind]?.[0] ?? null}
+                stale={!!error}
               />
             ))}
           </div>
@@ -159,20 +186,22 @@ function AutomationRow({
   label,
   schedule,
   lastRun,
+  stale,
 }: {
   label: string;
   schedule?: ScheduleInfo;
   lastRun: RunEntry | null;
+  stale: boolean;
 }) {
   const enabled = schedule?.enabled ?? false;
-  const running = lastRun?.status === "running";
+  const running = !stale && lastRun?.status === "running";
 
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2.5 text-sm first:pt-0 last:pb-0">
       <span
         className={cn(
           "relative top-0.5 h-2 w-2 shrink-0 rounded-full",
-          running ? "animate-pulse bg-amber-500" : enabled ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
+          stale ? "bg-zinc-300 dark:bg-zinc-600" : running ? "animate-pulse bg-amber-500" : enabled ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
         )}
       />
       <span className="w-28 shrink-0 font-semibold text-zinc-800 dark:text-zinc-100">{label}</span>
@@ -180,7 +209,7 @@ function AutomationRow({
         {enabled && schedule ? `매일 ${pad2(schedule.hour)}:${pad2(schedule.minute)}` : "꺼짐"}
       </span>
       <span className="min-w-0 flex-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-        {running && lastRun ? <RunningText run={lastRun} /> : <LastRunText enabled={enabled} schedule={schedule} run={lastRun} />}
+        {stale ? `현재 상태 미확인${lastRun ? ` · 마지막 확인: ${runLabel(lastRun.status)}` : ""}` : running && lastRun ? <RunningText run={lastRun} /> : <LastRunText enabled={enabled} schedule={schedule} run={lastRun} />}
       </span>
     </div>
   );

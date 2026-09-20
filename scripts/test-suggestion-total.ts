@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import {
+  SUGGEST_CATEGORIES,
+  allocateCategoryCounts,
+  categorySuggestWeight,
+  categoryWeeklyCap,
+} from "../src/lib/anthropic";
+import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
+import { selectTopicPortfolio } from "../src/lib/topic-strategy";
+import {
+  buildRecentDiversityProfile,
+  calculateGenerationTarget,
+  selectDiverseTopicPortfolio,
+} from "../src/lib/topic-diversity";
+import { selectEditorialFocus } from "../src/lib/editorial-focus";
+
+const categories = [...SUGGEST_CATEGORIES];
+const weightSum = categories.reduce((sum, cat) => sum + categorySuggestWeight(cat), 0);
+const sumCounts = (counts: Record<string, number>) => Object.values(counts).reduce((sum, n) => sum + n, 0);
+const tests: { name: string; fn: () => void | Promise<void> }[] = [
+  { name: "exact totals 1..10 replace the weighted budget, including the 6-to-9 regression", fn: () => {
+    assert.ok(Math.abs(weightSum - 4.65) < 1e-9);
+    assert.equal(sumCounts(allocateCategoryCounts(categories, Math.ceil(6 / weightSum))), 9);
+    for (let total = 1; total <= 10; total++) {
+      for (const base of [0, 1, 3, 10]) {
+        const allocation = allocateCategoryCounts(categories, base, {}, {}, total);
+        assert.equal(sumCounts(allocation), total);
+        assert.ok(Object.values(allocation).every((n) => Number.isInteger(n) && n >= 0));
+      }
+    }
+    assert.deepEqual(allocateCategoryCounts([], 3, {}, {}, 6), {});
+    assert.equal(sumCounts(allocateCategoryCounts(categories, 3, {}, {}, 0)), 0);
+    for (const total of [-1, 1.5, NaN, Infinity]) {
+      assert.throws(() => allocateCategoryCounts(categories, 3, {}, {}, total), RangeError);
+    }
+  } },
+  { name: "exact totals retain recent-count balance and weighted convergence", fn: () => {
+    const recent = Object.fromEntries(categories.map((cat) => [cat, 0]));
+    for (let round = 0; round < 100; round++) {
+      const total = round % 10 + 1;
+      const snapshot = { ...recent };
+      const allocation = allocateCategoryCounts(categories, 3, recent, {}, total);
+      assert.deepEqual(recent, snapshot);
+      assert.equal(sumCounts(allocation), total);
+      for (const cat of categories) recent[cat] += allocation[cat];
+    }
+    for (const cat of categories) {
+      assert.ok(Math.abs(recent[cat] / sumCounts(recent) - categorySuggestWeight(cat) / weightSum) < 0.01);
+    }
+    const overused = categories[0];
+    assert.equal(allocateCategoryCounts(categories, 3, { [overused]: 100 }, {}, 6)[overused], 0);
+  } },
+  { name: "weekly caps redistribute slots and capacity shortages never overfill", fn: () => {
+    const caps = Object.fromEntries(categories.flatMap((cat) => {
+      const cap = categoryWeeklyCap(cat);
+      return cap === null ? [] : [[cat, cap]];
+    }));
+    assert.deepEqual(Object.values(caps).sort(), [1, 2]);
+    const exhausted = Object.fromEntries(Object.keys(caps).map((cat) => [cat, 0]));
+    const recent = Object.fromEntries(categories.map((cat) => [cat, caps[cat] ?? 13]));
+    for (let total = 1; total <= 10; total++) {
+      for (const limits of [caps, exhausted]) {
+        const snapshot = { ...limits };
+        const allocation = allocateCategoryCounts(categories, 3, recent, limits, total);
+        assert.equal(sumCounts(allocation), total);
+        assert.deepEqual(limits, snapshot);
+        for (const [cat, limit] of Object.entries(limits)) assert.ok(allocation[cat] <= limit);
+      }
+      const limits = Object.fromEntries(categories.map((cat, i) => [cat, i < 2 ? i + 1 : 0]));
+      const allocation = allocateCategoryCounts(categories, 3, recent, limits, total);
+      assert.equal(sumCounts(allocation), Math.min(total, 3));
+      for (const cat of categories) assert.ok(allocation[cat] <= limits[cat]);
+    }
+    const allFull = Object.fromEntries(categories.map((cat) => [cat, 0]));
+    assert.equal(sumCounts(allocateCategoryCounts(categories, 3, recent, allFull, 6)), 0);
+  } },
+  { name: "manual count keeps its shipped weighted semantics", fn: () => {
+    for (let count = 1; count <= 10; count++) {
+      assert.equal(sumCounts(allocateCategoryCounts(categories, count)), Math.round(count * weightSum));
+      for (const cat of categories) {
+        const expected = Math.max(1, Math.round(count * categorySuggestWeight(cat)));
+        assert.deepEqual(allocateCategoryCounts([cat], count, { [cat]: 100 }), { [cat]: expected });
+        const limit = categoryWeeklyCap(cat) ?? 10;
+        assert.equal(allocateCategoryCounts([cat], count, {}, { [cat]: limit })[cat], Math.min(expected, limit));
+      }
+    }
+    assert.equal(sumCounts(allocateCategoryCounts(categories, 0)), 0);
+    assert.equal(sumCounts(allocateCategoryCounts(categories, 3)), 14);
+  } },
+  { name: "oversized model pools remain within category quotas through diversity and seasonal focus", fn: () => {
+    const pool = categories.flatMap((category) => Array.from({ length: 40 }, (_, i) => ({
+      category,
+      strategy: (["trend", "longtail", "evergreen"] as const)[i % 3],
+      score: 100 - i,
+      suggestion: { title: `${i % 2 ? "\uCD94\uC11D" : "normal"} ${category} ${i}` },
+    })));
+    const dates = [new Date("2026-09-20T00:00:00+09:00"), new Date("2026-10-01T00:00:00+09:00")];
+    for (let total = 1; total <= 10; total++) {
+      const allocation = allocateCategoryCounts(categories, 3, {}, {}, total);
+      const baseline = selectTopicPortfolio(pool, allocation);
+      const diverse = selectDiverseTopicPortfolio(pool.map((item, originalIndex) => ({
+        item, category: item.category, strategy: item.strategy, baselineScore: item.score,
+        blueprint: null, originalIndex,
+      })), allocation, buildRecentDiversityProfile([], total)).selected;
+      for (const picked of [baseline, diverse]) {
+        for (const date of dates) {
+          const focused = selectEditorialFocus(picked, pool, date);
+          assert.equal(focused.length, total);
+          for (const cat of categories) {
+            assert.equal(focused.filter((item) => item.category === cat).length, allocation[cat]);
+          }
+        }
+      }
+      const scarce = selectTopicPortfolio(pool.slice(0, 1), allocation);
+      assert.ok(selectEditorialFocus(scarce, pool.slice(0, 1), dates[0]).length <= 1);
+    }
+    const allocation = allocateCategoryCounts(categories, 3, {}, {}, 6);
+    assert.equal(calculateGenerationTarget(Math.max(...Object.values(allocation))), 3);
+  } },
+  { name: "API rejects malformed and ambiguous totals before database or fetch", fn: async () => {
+    const bodies = [
+      ...[0, -1, 11, 1.5, "6", null, true, [], {}].map((total) => JSON.stringify({ total })),
+      ...[null, 0, 3].map((count) => JSON.stringify({ total: 6, count })),
+      ...[null, "", categories[0]].map((category) => JSON.stringify({ total: 6, category })),
+      '{"total": 1e400}', '{"total":', "null", "[]", '"6"', "6", "",
+      ...[0, 11, 1.5, "3", null].map((count) => JSON.stringify({ count })),
+    ];
+    for (const body of bodies) {
+      const response = await suggestTopics(new Request("http://localhost/api/topics/suggest", { method: "POST", body }));
+      assert.equal(response.status, 400, body);
+      assert.equal(typeof (await response.json()).error, "string");
+    }
+  } },
+  { name: "API accepts totals 1..10 and existing manual requests at the isolated DB boundary", fn: async () => {
+    // No data directory is configured: the real db() guard stops accepted requests before any I/O.
+    const bodies = [
+      ...Array.from({ length: 10 }, (_, i) => ({ total: i + 1 })),
+      {}, { count: 2 }, { category: categories[0] }, { category: categories[0], count: 5 },
+    ];
+    for (const body of bodies) {
+      await assert.rejects(suggestTopics(new Request("http://localhost/api/topics/suggest", {
+        method: "POST", body: JSON.stringify(body),
+      })), /NAVER_BLOG_DATA_DIR/);
+    }
+  } },
+  { name: "source contract skips global URL backfill in total mode but retains manual backfill", fn: async () => {
+    const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+    assert.equal([...source.matchAll(/\bbackfillPostUrls\s*\(/g)].length, 1);
+    assert.match(source, /if \(total === undefined && !runningPublishJob\(\) && !runningNeighborJob\(\)\) \{\s*await backfillPostUrls\(\)\.catch\(\(\) => \{\}\);\s*\}/);
+  } },
+  { name: "source contract budgets before generation and guards before all persistence", fn: async () => {
+    const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+    const settings = await fs.readFile(path.join(process.cwd(), "src/app/api/settings/route.ts"), "utf8");
+    assert.match(settings, /!Number\.isInteger\(count\) \|\| count < 1 \|\| count > 10/);
+    assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts, weeklyLimits, total\)/);
+    assert.match(source, /const requestedCategories = category \? \[category\] : \[\.\.\.SUGGEST_CATEGORIES\]/);
+    assert.match(source, /const perCategory = count \?\? \(category \? 5 : 3\)/);
+    assert.match(source, /recentTopicCountsByCategory\(14\)/);
+    assert.match(source, /recentTopicCountsByCategory\(7\)/);
+    assert.match(source, /weeklyLimits\[cat\] = remaining/);
+    assert.match(source, /requestedCategories\.filter\(\(cat\) => \(allocation\[cat\] \?\? 0\) > 0\)/);
+    assert.match(source, /Math\.max\(\.\.\.targetCategories\.map\(\(cat\) => allocation\[cat\] \?\? 0\)\)/);
+    assert.match(source, /calculateGenerationTarget\(maxAllocation\)/);
+    assert.match(source, /perCategory: generationPerCategory/);
+    assert.match(source, /selectTopicPortfolio\(preliminary, allocation\)/);
+    assert.match(source, /selectDiverseTopicPortfolio\(diversityCandidates, allocation, recentProfile\)/);
+    const ordered = [
+      'if ("total" in body)', 'if ("count" in body || "category" in body)',
+      "const balanceCounts =", "weeklyLimits[cat] = remaining", "const allocation =",
+      "if (targetCategories.length === 0)", "calculateGenerationTarget(maxAllocation)",
+      "await backfillPostUrls()", "await getTrends(false)", "anthropic().messages.stream(",
+      "findNearDuplicate(", "await fetchKeywordVolumes(", "gated.push(s)",
+      "selectTopicPortfolio(", "selectDiverseTopicPortfolio(", "picked = selectEditorialFocus(",
+      "if (enriched.length > total", 'throw new Error("Suggestion selection exceeds',
+      "const tx = conn.transaction(", "upsertContentEntity(conn", "INSERT INTO topics (", "insertedIds.push(topicId)",
+    ];
+    let previous = -1;
+    for (const token of ordered) {
+      const index = source.indexOf(token);
+      assert.ok(index > previous, `${token} must follow the preceding step`);
+      previous = index;
+    }
+    assert.match(source, /selected > \(allocation\[cat\] \?\? 0\)/);
+    assert.match(source, /of enriched\.entries\(\)/);
+    assert.match(source, /added: insertedIds\.length,\s*ids: insertedIds,/);
+    assert.doesNotMatch(source, /insertedIds\.slice|DELETE FROM topics|UPDATE topics/);
+    assert.match(source, /matchesActiveSeason\(/);
+    assert.match(source, /volume\.monthlyTotal < 10/);
+    assert.match(source, /volume\.monthlyTotal < 500/);
+    assert.match(source, /competition\.opportunityScore < 40/);
+  } },
+];
+
+async function main() {
+  const originalEnv = { ...process.env };
+  const originalFetch = globalThis.fetch;
+  let fetches = 0;
+  Object.assign(process.env, { NODE_ENV: "test" });
+  delete process.env.NAVER_BLOG_DATA_DIR;
+  globalThis.fetch = async () => {
+    fetches++;
+    throw new Error("Network is forbidden in suggestion-total tests");
+  };
+  try {
+    for (const test of tests) {
+      await test.fn();
+      console.log(`PASS ${test.name}`);
+    }
+    assert.equal(fetches, 0);
+    console.log(`\n${tests.length}/${tests.length} tests passed (no network, model, or database I/O)`);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of ["NODE_ENV", "NAVER_BLOG_DATA_DIR"]) {
+      if (originalEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnv[key];
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+  process.exitCode = 1;
+});

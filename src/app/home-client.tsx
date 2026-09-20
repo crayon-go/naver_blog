@@ -85,15 +85,20 @@ export default function HomeClient({
     () => new Map()
   );
   const [confirmingUnpublishedIds, setConfirmingUnpublishedIds] = useState<Set<number>>(new Set());
+  const topicsRead = useRef(0);
 
-  async function fetchTopics() {
+  async function fetchTopics(): Promise<boolean> {
+    const ticket = ++topicsRead.current;
     try {
-      const res = await fetch("/api/topics", { cache: "no-store" });
-      if (!res.ok) return; // API 오류 시 기존 목록 유지 (화면 깨짐 방지)
+      const res = await fetch("/api/topics", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return false; // API 오류 시 기존 목록 유지 (화면 깨짐 방지)
       const data = (await res.json()) as TopicRow[];
-      if (Array.isArray(data)) setTopics(data);
+      if (ticket !== topicsRead.current || !Array.isArray(data)) return false;
+      setTopics(data);
+      return true;
     } catch {
       // 네트워크 오류 — 기존 목록 유지
+      return false;
     }
   }
 
@@ -713,7 +718,7 @@ export default function HomeClient({
             <div role="group" aria-label="설정 및 점검" className="flex min-w-0 flex-wrap items-center justify-end gap-2 [&>div>.absolute]:max-h-[calc(100dvh-24rem)] [&>div>.absolute]:overflow-y-auto [&>div>.absolute]:overscroll-contain sm:[&>div>.absolute]:max-h-[calc(100dvh-16rem)]">
               <span className="mr-1 whitespace-nowrap text-xs font-semibold text-zinc-500">설정·점검</span>
               <PublishSettingsControl />
-              <AutopilotControl />
+              <AutopilotControl onCompleted={fetchTopics} />
               <HealthIndicator />
               <NaverSessionControl />
               <ScheduleQueueControl />
@@ -724,7 +729,7 @@ export default function HomeClient({
 
       <main className="mx-auto max-w-7xl space-y-8 px-6 py-7">
         <DashboardSummary stats={dashboardStats} />
-        <AutomationStatusPanel />
+        <AutomationStatusPanel onCompleted={fetchTopics} />
         <TopicFilterBar
           query={topicQuery}
           status={statusFilter}

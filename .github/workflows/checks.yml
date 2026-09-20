@@ -62,8 +62,14 @@ jobs:
       - name: Test Bedrock application profile configuration
         run: npm run test:profiles
 
+      - name: Test bounded automatic execution with fake services
+        run: npm run test:autopilot
+
       - name: Install test browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
 
       - name: Test reservation controls with offline fixtures
         run: npm run test:reservation
+
+      - name: Test automatic execution UI with mocked responses
+        run: npm run test:autopilot-ui

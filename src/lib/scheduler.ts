@@ -21,6 +21,7 @@
 //   3) 슬롯 ↔ 초안 1:1 매칭 → publish_schedules INSERT + topic.status='scheduled'
 
 import { db, type AppSettings, getSettings } from "./db";
+import { PUBLISH_LEAD_TIME_MS, publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 
 interface AvailableSlot {
   scheduledAt: Date;
@@ -87,12 +88,18 @@ function isRestDay(day: Date): boolean {
   return day.getDay() === restDow;
 }
 
-export function planAndPersistSchedules(now: Date = new Date()): ScheduleResult {
+export function nextPublishingDate(now: Date = new Date()): string {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  while (isRestDay(day)) day.setDate(day.getDate() + 1);
+  return ymd(day);
+}
+
+export function planAndPersistSchedules(now: Date = new Date(), scope?: PublishScope): ScheduleResult {
   const conn = db();
   const settings: AppSettings = getSettings();
 
   // 1) review_done 초안 (오래된 순으로)
-  const drafts = conn
+  let drafts = conn
     .prepare(
       `SELECT d.id as draft_id, d.topic_id, t.category
        FROM drafts d
@@ -101,25 +108,29 @@ export function planAndPersistSchedules(now: Date = new Date()): ScheduleResult 
          AND d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
          AND NOT EXISTS (
            SELECT 1 FROM publish_schedules ps JOIN drafts previous ON previous.id = ps.draft_id
-           WHERE previous.topic_id = t.id AND ps.status <> 'pending'
+           WHERE previous.topic_id = t.id AND (? = 1 OR ps.status <> 'pending')
          )
        ORDER BY d.id ASC`
     )
-    .all() as DraftToSchedule[];
+    .all(scope ? 1 : 0) as DraftToSchedule[];
+  if (scope) {
+    const selected = new Set(scope.topicIds);
+    drafts = drafts.filter((draft) => selected.has(draft.topic_id));
+  }
 
   if (drafts.length === 0) {
     return { scheduled: 0, remaining: 0, startedFrom: now.toISOString() };
   }
 
   // 2) 가용 슬롯 생성 (내일부터 미래로)
-  const slots = collectAvailableSlots(conn, settings, now, drafts.length);
+  const slots = collectAvailableSlots(conn, settings, now, drafts.length, scope);
 
   // 3) 슬롯 < 초안: 일부만 배치. 슬롯 >= 초안: 정확히 초안 수 만큼.
   const usable = slots.slice(0, drafts.length);
   const orderedDrafts = orderDraftsForCategoryDiversity(
     drafts,
     usable,
-    existingCategoriesByDay(conn, now)
+    existingCategoriesByDay(conn, scope ? new Date(publishDayBounds(scope)[0]) : now)
   );
 
   // 4) transaction으로 INSERT + UPDATE
@@ -141,15 +152,16 @@ export function planAndPersistSchedules(now: Date = new Date()): ScheduleResult 
      AND ? = (SELECT MAX(d.id) FROM drafts d WHERE d.topic_id = t.id)
      AND NOT EXISTS (
        SELECT 1 FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id
-       WHERE d.topic_id = t.id AND ps.status <> 'pending'
+       WHERE d.topic_id = t.id AND (? = 1 OR ps.status <> 'pending')
      )`
   );
 
   const tx = conn.transaction((pairs: { draft: DraftToSchedule; slot: AvailableSlot }[]) => {
     let scheduled = 0;
     for (const { draft, slot } of pairs) {
-      if (!canSchedule.get(draft.topic_id, draft.draft_id)) continue;
-      deleteOldPending.run(draft.topic_id);
+      if (scope && publishDayBudget(scope).newRemaining === 0) break;
+      if (!canSchedule.get(draft.topic_id, draft.draft_id, scope ? 1 : 0)) continue;
+      if (!scope) deleteOldPending.run(draft.topic_id);
       insertSchedule.run(
         draft.draft_id,
         slot.scheduledAt.toISOString(),
@@ -269,7 +281,8 @@ function collectAvailableSlots(
   conn: ReturnType<typeof db>,
   settings: AppSettings,
   now: Date,
-  needed: number
+  needed: number,
+  scope?: PublishScope
 ): AvailableSlot[] {
   const out: AvailableSlot[] = [];
 
@@ -281,13 +294,28 @@ function collectAvailableSlots(
        WHERE status IN ('pending','processing','submitted','submitted_unverified')
          AND scheduled_at >= ?`
     )
-    .all(now.toISOString()) as { scheduled_at: string }[];
+    .all(scope ? publishDayBounds(scope)[0] : now.toISOString()) as { scheduled_at: string }[];
   for (const row of existingRows) {
     const d = new Date(row.scheduled_at);
     const key = ymd(d);
     const minutes = existingByDay.get(key) ?? [];
     minutes.push(d.getHours() * 60 + d.getMinutes());
     existingByDay.set(key, minutes);
+  }
+
+  if (scope) {
+    const [start] = publishDayBounds(scope);
+    const day = new Date(start);
+    if (scope.targetDate < ymd(now) || isRestDay(day)) return [];
+    const cap = Math.min(settings.daily_publish_count, scope.dailyLimit);
+    const existing = existingByDay.get(scope.targetDate) ?? [];
+    const cutoff = new Date(now.getTime() + PUBLISH_LEAD_TIME_MS);
+    if (scope.targetDate < ymd(cutoff)) return [];
+    // Strictly beyond the worker's cutoff, including when it lands on a grid point.
+    const earliestMinute = scope.targetDate === ymd(cutoff)
+      ? (Math.floor((cutoff.getHours() * 60 + cutoff.getMinutes()) / MINUTE_GRID) + 1) * MINUTE_GRID
+      : 0;
+    return pickSlotsForDay(day, now, cap, existing, Math.min(needed, Math.max(0, cap - existing.length)), earliestMinute);
   }
 
   for (let dayOffset = 1; dayOffset <= MAX_LOOKAHEAD_DAYS && out.length < needed; dayOffset++) {
@@ -319,7 +347,8 @@ function pickSlotsForDay(
   now: Date,
   capacity: number,
   existingMinutes: number[],
-  remaining: number
+  remaining: number,
+  earliestMinute?: number
 ): AvailableSlot[] {
   if (capacity <= 0 || remaining <= 0) return [];
 
@@ -341,10 +370,12 @@ function pickSlotsForDay(
   });
   intervals.sort((a, b) => a.startMin - b.startMin);
 
-  // 3) 오늘이면 이미 지난 구간은 버린다.
+  // AUTO clips ongoing windows to its cutoff; manual calls keep the old interval rule.
   const isToday = ymd(day) === ymd(now);
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const candidates = isToday ? intervals.filter((iv) => nowMin < iv.startMin) : intervals;
+  const candidates = earliestMinute !== undefined
+    ? intervals.map((iv) => ({ ...iv, startMin: Math.max(iv.startMin, earliestMinute) })).filter((iv) => iv.startMin < iv.endMin)
+    : isToday ? intervals.filter((iv) => nowMin < iv.startMin) : intervals;
 
   // 4) 기존 예약·이번에 뽑은 시각 모두에서 MIN_GAP_MIN 이상 떨어진 시각만 채택.
   //    기존 예약이 늦은 시간에 있으면 그 구간은 자연히 비고 빈 앞 구간이 채워진다.

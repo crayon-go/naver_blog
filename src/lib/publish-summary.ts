@@ -8,11 +8,12 @@ export interface PublishSummary {
   unattempted: number;
   claimSkipped: number;
   stopReason: PublishStopReason | null;
+  unallocated?: number;
 }
 
 // A running server's SSE history can still contain the previous count-only payload.
 export type PublishSummaryInput = Pick<PublishSummary, "total" | "success" | "failed"> &
-  Partial<Pick<PublishSummary, "unattempted" | "claimSkipped" | "stopReason">>;
+  Partial<Pick<PublishSummary, "unattempted" | "claimSkipped" | "stopReason" | "unallocated">>;
 
 export function publishReport(input: PublishSummaryInput) {
   const summary: PublishSummary = {
@@ -22,10 +23,11 @@ export function publishReport(input: PublishSummaryInput) {
     unattempted: Math.max(0, input.total - input.success - input.failed),
     claimSkipped: input.claimSkipped ?? 0,
     stopReason: input.stopReason ?? null,
+    ...(input.unallocated === undefined ? {} : { unallocated: Math.max(0, input.unallocated) }),
   };
   const { total, success, failed, unattempted, claimSkipped, stopReason } = summary;
   const cancelled = stopReason === "cancelled";
-  const interrupted = stopReason !== null || unattempted > 0;
+  const interrupted = stopReason !== null || unattempted > 0 || (summary.unallocated ?? 0) > 0;
   const status = cancelled ? "cancelled" as const
     : failed > 0 && success === 0 ? "failed" as const
     : failed > 0 || interrupted ? "warn" as const
@@ -40,6 +42,7 @@ export function publishReport(input: PublishSummaryInput) {
   if (stopReason === "error") reasons.push("작업 오류로 중단");
   if (claimSkipped > 0) reasons.push(`선점 실패로 ${claimSkipped}건 건너뜀`);
   if (unattempted > claimSkipped && stopReason === null) reasons.push("중단 사유 미기록");
+  if (summary.unallocated) reasons.push(`예약 시간 부족으로 ${summary.unallocated}건 미배정`);
   return {
     summary,
     status,

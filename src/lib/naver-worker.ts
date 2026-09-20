@@ -21,6 +21,7 @@ import { ensureNaverSession } from "./ensure-naver-session";
 import { parseNaverTags } from "./tags";
 import { dataPath } from "./data-path";
 import type { PublishSummary } from "./publish-summary";
+import { PUBLISH_LEAD_TIME_MS, publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -68,6 +69,7 @@ export interface WorkerHooks {
 }
 
 export interface WorkerOptions {
+  scope?: PublishScope;
   headed?: boolean;
   // 취소 신호. 다음 항목을 시작하기 전 검사 — 진행 중 1건은 끝까지 처리 후 멈춘다.
   signal?: AbortSignal;
@@ -76,9 +78,12 @@ export interface WorkerOptions {
 
 export async function runScheduledRegistrations(
   hooks: WorkerHooks = {},
-  options: WorkerOptions = {}
+  options: WorkerOptions = {},
+  services = { publishToNaver, backfillPostUrls, ensureNaverSession, resolveNaverCategoryNo }
 ): Promise<WorkerSummary> {
   const conn = db();
+  const scope = options.scope;
+  const bounds = scope ? publishDayBounds(scope) : [null, null];
 
   const items = conn
     .prepare(
@@ -91,9 +96,11 @@ export async function runScheduledRegistrations(
        JOIN topics t ON t.id = d.topic_id
        LEFT JOIN draft_body_images dbi ON dbi.draft_id = d.id
        WHERE ps.status = 'pending'
+         AND (? IS NULL OR (ps.scheduled_at >= ? AND ps.scheduled_at < ?))
        ORDER BY ps.scheduled_at ASC, ps.id ASC`
     )
-    .all() as PendingItem[];
+    .all(bounds[0], ...bounds) as PendingItem[];
+  if (scope) items.splice(publishDayBudget(scope).remoteRemaining);
 
   const updateOk = conn.prepare(
     `UPDATE publish_schedules
@@ -108,7 +115,8 @@ export async function runScheduledRegistrations(
   const claim = conn.prepare(
     `UPDATE publish_schedules
      SET status='processing', error_message=NULL
-     WHERE id=? AND status='pending'`
+      WHERE id=? AND status='pending'
+        AND (? IS NULL OR (scheduled_at >= ? AND scheduled_at < ?))`
   );
   const restoreTopicForRetry = conn.prepare(
     `UPDATE topics SET status='review_done' WHERE id=?`
@@ -136,14 +144,14 @@ export async function runScheduledRegistrations(
   // 막는다. (2026-09-04 실측: 발행이 며칠 막히면 어제 계획한 '내일' 슬롯이 오늘 과거가 된다.)
   // 그래서 시도하지 않고 슬롯을 버리고 토픽을 review_done으로 돌린다 → 다음 실행의
   // planAndPersistSchedules가 내일 이후로 다시 잡는다.
-  const PAST_DUE_MARGIN_MS = 20 * 60 * 1000;
-  const dueCutoff = Date.now() + PAST_DUE_MARGIN_MS;
+  const dueCutoff = Date.now() + PUBLISH_LEAD_TIME_MS;
   const registrable: PendingItem[] = [];
   for (const it of items) {
     if (new Date(it.scheduled_at).getTime() > dueCutoff) {
       registrable.push(it);
       continue;
     }
+    if (scope) continue; // AUTO never cleans up unrelated/stale schedules.
     dropStaleSchedule.run(it.schedule_id);
     restoreTopicForRetry.run(it.topic_id);
     logOperation({
@@ -155,14 +163,16 @@ export async function runScheduledRegistrations(
       detail: { scheduledAt: it.scheduled_at },
     });
   }
-  summary.total = registrable.length;
+  // Scoped stale rows remain intact, but must still be reported as unattempted.
+  summary.total = scope ? items.length : registrable.length;
   hooks.onBatchStart?.(summary.total);
 
   // 관련글 링크를 붙이기 전에, 이미 발행된 예약글들의 URL을 먼저 채운다.
   // (예약 발행은 URL이 비어 저장되므로, 백필해야 관련글 후보로 잡힌다.)
   // 대상이 0개면 브라우저를 안 띄우므로 비용이 없다. 실패해도 발행은 계속 진행.
   if (registrable.length > 0) {
-    await backfillPostUrls().catch(() => {});
+    // AUTO enriches elapsed posts only, under the enclosing publish operation lock.
+    await services.backfillPostUrls(scope ? { publishedOnly: true } : undefined).catch(() => {});
   }
 
   for (const it of registrable) {
@@ -171,7 +181,10 @@ export async function runScheduledRegistrations(
       summary.stopReason = "cancelled";
       break;
     }
-    const claimed = claim.run(it.schedule_id);
+    const claimed = conn.transaction(() => {
+      if (scope && publishDayBudget(scope).remoteRemaining === 0) return { changes: 0 };
+      return claim.run(it.schedule_id, bounds[0], ...bounds);
+    }).immediate();
     if (claimed.changes === 0) {
       summary.claimSkipped++;
       hooks.onClaimSkipped?.(summary.claimSkipped);
@@ -195,7 +208,7 @@ export async function runScheduledRegistrations(
     });
 
     try {
-      const { categoryNo, matched } = resolveNaverCategoryNo(it.topic_category);
+      const { categoryNo, matched } = services.resolveNaverCategoryNo(it.topic_category);
       // 매핑 실패 시 기본 카테고리로 조용히 발행되면 잘못된 카테고리에 글이 쌓인다.
       // (신규 카테고리를 코드에만 추가하고 네이버에 안 만든 경우) → 발행을 중단하고 원인을 남긴다.
       if (!matched) {
@@ -217,7 +230,7 @@ export async function runScheduledRegistrations(
       // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
       const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
 
-      const result = await publishToNaver({
+      const result = await services.publishToNaver({
         blogId: requireBlogId(),
         title: it.draft_title,
         bodyHtml: html,
@@ -319,7 +332,7 @@ export async function runScheduledRegistrations(
         message: "세션성 오류 감지 — 자동 재로그인 후 배치 계속을 시도합니다.",
         detail: { error: errorMsg.slice(0, 200) },
       });
-      const sess = await ensureNaverSession().catch(() => ({ ok: false as const, message: "세션 확인 실패", reloggedIn: false }));
+      const sess = await services.ensureNaverSession().catch(() => ({ ok: false as const, message: "세션 확인 실패", reloggedIn: false }));
       if (sess.ok) {
         consecutiveFailures = 0; // 복구됨 — 카운터 리셋하고 다음 항목 진행
         logOperation({ kind: "publish", status: "progress", message: `세션 복구 완료(${sess.reloggedIn ? "재로그인" : "세션 유효"}) — 발행을 계속합니다.` });

@@ -44,6 +44,7 @@ import { planAndPersistSchedules } from "./scheduler";
 import { runScheduledRegistrations } from "./naver-worker";
 import { ensureNaverSession } from "./ensure-naver-session";
 import { publishReport } from "./publish-summary";
+import type { PublishScope } from "./publish-scope";
 import {
   currentNaverOperation,
   releaseNaverOperation,
@@ -81,10 +82,12 @@ interface PublishServices {
 
 export function startPublishJob(services: PublishServices = {
   ensureNaverSession, planAndPersistSchedules, getSettings, runScheduledRegistrations, logOperation,
-}): StartPublishJobResult {
+}, scope?: PublishScope): StartPublishJobResult {
   // 같은 key가 이미 실행 중 → 재접속.
   const existing = runningPublishJob();
-  if (existing) return { job: existing, created: false };
+  if (existing) return scope
+    ? { created: false, conflict: "예약 발행" }
+    : { job: existing, created: false };
 
   const lease = tryAcquireNaverOperation("publish", "예약 발행");
   if (!lease) {
@@ -101,6 +104,7 @@ export function startPublishJob(services: PublishServices = {
       withHistory: true,
       abortable: true,
     }).job;
+    if (scope) job.meta.publishScope = scope;
 
     services.logOperation({
       kind: "publish",
@@ -115,12 +119,12 @@ export function startPublishJob(services: PublishServices = {
   const signal = job.abort!.signal;
 
   // 백그라운드 실행 — 클라이언트 fetch와 무관하게 완주한다.
-  runWithNaverOperation(lease, () => runPublish(job, signal, services))
+  runWithNaverOperation(lease, () => runPublish(job, signal, services, scope))
     .then((result) => {
       if (job.status !== "running") return;
       const cancelled = signal.aborted;
       const report = publishReport({ ...result, stopReason: cancelled ? "cancelled" : result.stopReason });
-      const { summary } = report;
+      const summary = report.summary;
       setSnapshot(job, { total: summary.total, done: summary.success, failed: summary.failed });
       services.logOperation({
         kind: "publish",
@@ -141,6 +145,7 @@ export function startPublishJob(services: PublishServices = {
       const report = publishReport({
         total: s.total, success: s.done, failed: s.failed,
         claimSkipped: s.claimSkipped,
+        ...(s.unallocated === undefined ? {} : { unallocated: s.unallocated }),
         stopReason: cancelled ? "cancelled" : "error",
       });
       services.logOperation({
@@ -165,6 +170,7 @@ export interface PublishSnapshot {
   done: number;
   failed: number;
   claimSkipped?: number;
+  unallocated?: number;
   current?: { draft_id: number; title: string; scheduled_at: string };
 }
 
@@ -177,15 +183,15 @@ function setSnapshot(job: Job, next: PublishSnapshot) {
 }
 
 // 실제 발행 본체 — 분배 후 항목별 등록을 진행하며 이벤트를 emit한다.
-async function runPublish(job: Job, signal: AbortSignal, services: PublishServices) {
+async function runPublish(job: Job, signal: AbortSignal, services: PublishServices, scope?: PublishScope) {
   // 0) 세션 확인 — 만료됐고 자격증명 있으면 자동 재로그인. 분배 전에 막아야 슬롯 낭비가 없다
   //    (만료 세션으로 등록하면 전건 실패하고 scheduled 상태만 남아 다음에 재시도됨).
   const sess = await services.ensureNaverSession({ onStep: (m) => emitProgress(job, "step", { message: m }) });
   if (!sess.ok) throw new Error(sess.message);
 
   // 1) 분배 — review_done 초안을 가용 슬롯에 INSERT.
-  const plan = services.planAndPersistSchedules(new Date());
-  setSnapshot(job, { total: plan.scheduled, done: 0, failed: 0 });
+  const plan = services.planAndPersistSchedules(new Date(), scope);
+  setSnapshot(job, { total: plan.scheduled, done: 0, failed: 0, ...(scope ? { unallocated: plan.remaining } : {}) });
   emitProgress(job, "plan", plan);
 
   const settings = services.getSettings();
@@ -194,7 +200,7 @@ async function runPublish(job: Job, signal: AbortSignal, services: PublishServic
   //    signal을 worker에 전달 — 취소 시 다음 항목을 시작하지 않는다(진행 중 1건은 완주).
   const summary = await services.runScheduledRegistrations(
     {
-      onBatchStart: (total) => setSnapshot(job, { total, done: 0, failed: 0 }),
+      onBatchStart: (total) => setSnapshot(job, { total, done: 0, failed: 0, ...(scope ? { unallocated: plan.remaining } : {}) }),
       onClaimSkipped: (count) => setSnapshot(job, { ...snapshot(job), claimSkipped: count }),
       onItemStart: (it) => {
         setSnapshot(job, { ...snapshot(job), current: { draft_id: it.draft_id, title: it.title, scheduled_at: it.scheduled_at } });
@@ -215,10 +221,10 @@ async function runPublish(job: Job, signal: AbortSignal, services: PublishServic
         emitProgress(job, "item-done", { ...it, _total: next.total, _done: next.done, _failed: next.failed });
       },
     },
-    { headed: settings.publish_headed, signal }
+    { headed: settings.publish_headed, signal, scope }
   );
 
-  return summary;
+  return { ...summary, ...(scope ? { unallocated: plan.remaining } : {}) };
 }
 
 // 진행 중 발행 job 취소 (best-effort). 다음 항목부터 멈춘다 — 현재 처리 중 1건은 완주.

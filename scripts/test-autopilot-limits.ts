@@ -1,0 +1,825 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, beforeEach, mock, test } from "node:test";
+import { db, setSetting, getSettings } from "../src/lib/db";
+import { getAutopilotPreview, runAutopilotOnce } from "../src/lib/autopilot";
+import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
+import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
+import { runScheduledRegistrations } from "../src/lib/naver-worker";
+import { startPublishJob } from "../src/lib/publish-job";
+import { emitFinal, getOrCreateJob, removeJob, waitForJobFinal, type Job } from "../src/lib/job-registry";
+import { releaseDraftImageLock, tryAcquireDraftImageLock } from "../src/lib/draft-image-lock";
+import { currentNaverOperation, runNaverOperation } from "../src/lib/naver-operation-lock";
+import { startImageGeneration } from "../src/lib/image-generation";
+import { logOperation } from "../src/lib/operation-log";
+import { backfillPostUrls } from "../src/lib/post-url-backfill";
+import type { BlogPostListItem } from "../src/lib/blog-post-list";
+
+const now = new Date(2026, 8, 20, 6);
+const immediate = () => new Promise<void>((resolve) => setImmediate(resolve));
+let root: string;
+let originalFetch: typeof fetch;
+
+before(() => {
+  Object.assign(process.env, { NODE_ENV: "test" });
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "autopilot-limits-"));
+  process.env.NAVER_BLOG_DATA_DIR = root;
+  process.env.NAVER_BLOG_ID = "offline-test";
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("Network forbidden in offline tests"); };
+  mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+});
+
+beforeEach(() => {
+  mock.timers.setTime(now.getTime());
+  assert.equal(globalThis.__autopilotExecuting__ ?? false, false);
+  assert.equal(globalThis.__draftImageLocks__?.size ?? 0, 0);
+  assert.equal(currentNaverOperation(), undefined);
+  for (const job of globalThis.__naverJobRegistry__?.values() ?? []) {
+    assert.notEqual(job.status, "running");
+    removeJob(job.key);
+  }
+  db().exec("DELETE FROM topics; DELETE FROM operation_logs; DELETE FROM settings");
+  setSetting("daily_publish_count", "6");
+});
+
+after(() => {
+  globalThis.fetch = originalFetch;
+  mock.timers.reset();
+  db().close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function topic(status = "queued") {
+  return Number(db().prepare("INSERT INTO topics (title, category, status) VALUES ('offline topic', 'test', ?)").run(status).lastInsertRowid);
+}
+
+function draft(topicId: number) {
+  return Number(db().prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, 'offline title', 'offline body', '[]')").run(topicId).lastInsertRowid);
+}
+
+function images(draftId: number) {
+  const dir = path.join(root, "thumbnails", String(draftId));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "test.jpg"), "offline image");
+  const image = { sectionIndex: -1, heading: "cover", status: "done", imageUrl: `/api/drafts/${draftId}/thumbnails/images/test.jpg` };
+  db().prepare("INSERT OR REPLACE INTO draft_body_images (draft_id, payload) VALUES (?, ?)").run(draftId, JSON.stringify({ images: [image] }));
+}
+
+function ready(status = "review_done") {
+  const id = topic(status);
+  const draftId = draft(id);
+  images(draftId);
+  return { id, draftId };
+}
+
+function scope(topicIds: number[] = [], date = now): PublishScope {
+  return { targetDate: nextPublishingDate(date), dailyLimit: 6, topicIds };
+}
+
+function schedule(date: string, status = "pending", hour = 7, title?: string) {
+  const row = ready("scheduled");
+  if (title) db().prepare("UPDATE drafts SET title = ? WHERE id = ?").run(title, row.draftId);
+  const scheduleId = Number(db().prepare(
+    "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', ?)"
+  ).run(row.draftId, new Date(`${date}T${String(hour).padStart(2, "0")}:00:00`).toISOString(), status).lastInsertRowid);
+  return { ...row, scheduleId };
+}
+
+function statuses(ids: number[]) {
+  return ids.map((id) => (db().prepare("SELECT status FROM topics WHERE id = ?").get(id) as { status: string }).status);
+}
+
+function schedules() {
+  return db().prepare("SELECT * FROM publish_schedules ORDER BY id").all();
+}
+
+function finalLog() {
+  const row = db().prepare("SELECT status, detail FROM operation_logs WHERE json_extract(detail, '$.jobKind') = 'autopilot' AND json_extract(detail, '$.endedAt') IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { status: string; detail: string };
+  return { ...JSON.parse(row.detail), status: row.status };
+}
+
+function workerServices() {
+  let active = 0;
+  const calls: string[] = [];
+  const backfills: Parameters<typeof backfillPostUrls>[0][] = [];
+  return {
+    calls,
+    backfills,
+    services: {
+      async publishToNaver(input: Parameters<typeof import("../src/lib/naver-publisher").publishToNaver>[0]) {
+        assert.equal(++active, 1, "browser uploads stay serial");
+        calls.push(input.scheduledAt!.toISOString());
+        await immediate();
+        active--;
+        return { ok: true as const, lastStep: "offline" };
+      },
+      async backfillPostUrls(options?: Parameters<typeof backfillPostUrls>[0]) {
+        assert.deepEqual(options, { publishedOnly: true });
+        backfills.push(options);
+        return { pending: 0, filled: 0, unmatched: 0, ran: false };
+      },
+      async ensureNaverSession() { throw new Error("Unexpected session retry"); },
+      resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
+    },
+  };
+}
+
+function fakeAutopilot(date = now) {
+  const drafts: number[] = [];
+  const imageDrafts: number[] = [];
+  const suggestions: number[] = [];
+  const publishScopes: PublishScope[] = [];
+  const active = new Set<number>();
+  let maxActive = 0;
+  const worker = workerServices();
+  const services: NonNullable<Parameters<typeof runAutopilotOnce>[0]> = {
+    startDraftGeneration(id) {
+      drafts.push(id);
+      active.add(id);
+      maxActive = Math.max(maxActive, active.size);
+      const job = getOrCreateJob(`draft:${id}`, "draft").job;
+      db().prepare("UPDATE topics SET status = 'drafting' WHERE id = ?").run(id);
+      setImmediate(() => {
+        draft(id);
+        db().prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ?").run(id);
+        emitFinal(job, "done", "done", {});
+      });
+      return { ok: true, job, created: true };
+    },
+    startImageGeneration(draftId, options) {
+      assert.equal(options?.onlyMissing, true);
+      imageDrafts.push(draftId);
+      const id = (db().prepare("SELECT topic_id FROM drafts WHERE id = ?").get(draftId) as { topic_id: number }).topic_id;
+      active.add(id);
+      maxActive = Math.max(maxActive, active.size);
+      const lease = tryAcquireDraftImageLock(draftId, "offline image");
+      assert.ok(lease);
+      const job = getOrCreateJob(`thumbnails:${draftId}`, "thumbnails").job;
+      setImmediate(() => {
+        images(draftId);
+        db().prepare("UPDATE topics SET status = 'review' WHERE id = ?").run(id);
+        active.delete(id);
+        emitFinal(job, "done", "done", {});
+        setImmediate(() => releaseDraftImageLock(lease));
+      });
+      return { ok: true, job, created: true };
+    },
+    async waitForGenerationJob(job) { await waitForJobFinal(job); },
+    async runSuggest(need) {
+      suggestions.push(need);
+      return Array.from({ length: need }, () => topic());
+    },
+    async runPublishViaJob(runScope) {
+      publishScopes.push(runScope);
+      planAndPersistSchedules(date, runScope);
+      return runScheduledRegistrations({}, { scope: runScope }, worker.services);
+    },
+  };
+  return { services, drafts, imageDrafts, suggestions, publishScopes, worker, maxActive: () => maxActive };
+}
+
+test("9 queued -> exactly 6 generated/registered; repeated filled run is a no-op", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  const preview = getAutopilotPreview(now);
+  assert.equal(preview.targetDate, "2026-09-21");
+  assert.equal(preview.plan.find((step) => step.type === "draft-images")?.count, 6);
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, ids.slice(0, 6));
+  assert.equal(fake.imageDrafts.length, 6);
+  assert.equal(fake.maxActive(), 2);
+  assert.equal(fake.worker.calls.length, 6);
+  assert.deepEqual(fake.worker.backfills, [{ publishedOnly: true }]);
+  assert.deepEqual(statuses(ids.slice(6)), ["queued", "queued", "queued"]);
+  assert.equal(publishDayBudget(scope()).occupied, 6);
+  assert.equal(schedules().length, 6);
+  assert.deepEqual(fake.suggestions, []);
+  assert.equal(finalLog().summary.drafted, 6);
+  for (const value of Object.values(finalLog().stageElapsedMs)) assert.equal(typeof value, "number");
+  const snapshot = schedules();
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(schedules(), snapshot);
+  assert.equal(fake.drafts.length, 6);
+  assert.equal(fake.publishScopes.length, 1);
+  assert.equal(finalLog().summary.published, 0);
+});
+
+test("existing target schedules reduce work; day-after backlog and registered records stay untouched", async () => {
+  schedule("2026-09-21", "submitted", 7);
+  schedule("2026-09-21", "pending", 12);
+  for (let i = 0; i < 3; i++) schedule("2026-09-22", "pending", 7 + i * 2);
+  const protectedRows = schedules().filter((row) => (row as { status: string }).status === "submitted" || (row as { scheduled_at: string }).scheduled_at >= new Date("2026-09-22T00:00:00").toISOString());
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(fake.drafts.length, 4);
+  assert.equal(fake.worker.calls.length, 5, "resume target pending plus four new");
+  assert.equal(publishDayBudget(scope()).occupied, 6);
+  assert.deepEqual(statuses(ids.slice(4)), Array(5).fill("queued"));
+  for (const row of protectedRows) assert.deepEqual(schedules().find((item) => (item as { id: number }).id === (row as { id: number }).id), row);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM publish_schedules WHERE status = 'pending'").get() as { n: number }).n, 3);
+});
+
+test("legacy 9 registered (6 target, 3 day after) causes no work or mutations", async () => {
+  for (let i = 0; i < 6; i++) schedule("2026-09-21", "submitted", 7 + i * 2);
+  for (let i = 0; i < 3; i++) schedule("2026-09-22", "submitted_unverified", 7 + i * 2);
+  const saved = topic("review");
+  draft(saved);
+  const queued = Array.from({ length: 9 }, () => topic());
+  const before = schedules();
+  const fake = fakeAutopilot();
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, []);
+  assert.deepEqual(fake.imageDrafts, []);
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(fake.publishScopes, []);
+  assert.deepEqual(schedules(), before);
+  assert.deepEqual(statuses([saved, ...queued]), ["review", ...Array(9).fill("queued")]);
+});
+
+test("recommendations fill only the selected deficit", async () => {
+  const stock = Array.from({ length: 5 }, () => ready("review"));
+  const fake = fakeAutopilot();
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.suggestions, [1]);
+  assert.equal(fake.drafts.length, 1);
+  assert.equal(fake.imageDrafts.length, 1);
+  assert.equal(fake.worker.calls.length, 6);
+  assert.deepEqual(statuses(stock.map((row) => row.id)), Array(5).fill("scheduled"));
+});
+
+test("ready stock wins over saved work, which wins over queued work", async () => {
+  const queued = Array.from({ length: 9 }, () => topic());
+  const saved = Array.from({ length: 3 }, () => { const id = topic("review"); return { id, draftId: draft(id) }; });
+  const stock = Array.from({ length: 4 }, () => ready("review"));
+  const fake = fakeAutopilot();
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, []);
+  assert.deepEqual(fake.imageDrafts, saved.slice(0, 2).map((row) => row.draftId));
+  assert.equal(fake.worker.calls.length, 6);
+  assert.deepEqual(statuses(queued), Array(9).fill("queued"));
+  assert.deepEqual(statuses([saved[2].id]), ["review"]);
+  assert.deepEqual(statuses(stock.map((row) => row.id)), Array(4).fill("scheduled"));
+});
+
+test("weekly rest day chooses one eligible target and never spills after a filled target", async () => {
+  let date = new Date(now);
+  for (let i = 0; i < 40; i++) {
+    const tomorrow = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+    if (new Date(`${nextPublishingDate(date)}T00:00:00`).getTime() > tomorrow.getTime()) break;
+    date = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 6);
+  }
+  const target = nextPublishingDate(date);
+  const tomorrow = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  assert.ok(new Date(`${target}T00:00:00`) > tomorrow);
+  const ids = Array.from({ length: 9 }, () => ready().id);
+  const runScope = scope(ids, date);
+  assert.equal(getAutopilotPreview(date).targetDate, target);
+  const fake = fakeAutopilot(date);
+  await runAutopilotOnce(fake.services, date);
+  assert.equal(fake.worker.calls.length, 6);
+  await runAutopilotOnce(fake.services, date);
+  assert.equal(fake.publishScopes.length, 1);
+  assert.equal(planAndPersistSchedules(date, runScope).scheduled, 0);
+  assert.equal(schedules().length, 6);
+  for (const row of schedules() as { scheduled_at: string }[]) {
+    const at = new Date(row.scheduled_at);
+    assert.equal(at.getDate(), new Date(`${target}T00:00:00`).getDate());
+  }
+  assert.equal(statuses(ids).filter((status) => status === "review_done").length, 3);
+});
+
+test("manual additions during suggestion are not adopted by AUTO", async () => {
+  Array.from({ length: 5 }, () => ready());
+  const fake = fakeAutopilot();
+  let manual = 0;
+  let suggested = 0;
+  fake.services.runSuggest = async () => {
+    manual = topic();
+    suggested = topic();
+    return [suggested];
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, [suggested]);
+  assert.deepEqual(statuses([manual]), ["queued"]);
+});
+
+test("scoped planner counts all occupied states and does not delete other-day stale pending", () => {
+  for (const [i, status] of ["submitted", "submitted_unverified", "processing", "pending"].entries()) schedule("2026-09-21", status, 7 + i * 3);
+  const stale = schedule("2026-09-19");
+  db().prepare("UPDATE topics SET status = 'review_done' WHERE id = ?").run(stale.id);
+  const ids = Array.from({ length: 9 }, () => ready().id);
+  const before = schedules();
+  assert.equal(planAndPersistSchedules(now, scope([stale.id, ...ids])).scheduled, 2);
+  assert.equal(planAndPersistSchedules(now, scope(ids)).scheduled, 0);
+  for (const row of before) assert.deepEqual(schedules().find((item) => (item as { id: number }).id === (row as { id: number }).id), row);
+});
+
+test("scoped worker respects remote cap across repeated runs and does not touch other days", async () => {
+  for (const [i, status] of ["submitted", "submitted_unverified", "processing"].entries()) schedule("2026-09-21", status, 7 + i);
+  for (let i = 0; i < 9; i++) schedule("2026-09-21", "pending", 10 + i);
+  schedule("2026-09-19");
+  schedule("2026-09-22");
+  const before = schedules();
+  const worker = workerServices();
+  const result = await runScheduledRegistrations({}, { scope: scope() }, worker.services);
+  assert.equal(result.success, 3);
+  assert.equal(worker.calls.length, 3);
+  assert.equal((await runScheduledRegistrations({}, { scope: scope() }, worker.services)).total, 0);
+  const allowed = new Set((before as { id: number; status: string; scheduled_at: string }[]).filter((row) => row.status === "pending" && row.scheduled_at >= new Date("2026-09-21T00:00:00").toISOString() && row.scheduled_at < new Date("2026-09-22T00:00:00").toISOString()).slice(0, 3).map((row) => row.id));
+  for (const row of before as { id: number }[]) if (!allowed.has(row.id)) assert.deepEqual(schedules().find((item) => (item as { id: number }).id === row.id), row);
+});
+
+test("unscoped manual planner and worker retain multi-day and stale-cleanup behavior", async () => {
+  Array.from({ length: 9 }, () => ready());
+  assert.equal(planAndPersistSchedules(now).scheduled, 9);
+  assert.equal(publishDayBudget(scope()).occupied, 6);
+  const stale = schedule("2026-09-19");
+  const worker = workerServices();
+  let backfilled = false;
+  const result = await runScheduledRegistrations({}, {}, {
+    ...worker.services,
+    async backfillPostUrls() {
+      backfilled = true;
+      return { pending: 0, filled: 0, unmatched: 0, ran: false };
+    },
+  });
+  assert.equal(result.success, 9);
+  assert.equal(backfilled, true);
+  assert.equal(worker.calls.length, 9);
+  assert.equal(db().prepare("SELECT id FROM publish_schedules WHERE id = ?").get(stale.scheduleId), undefined);
+  assert.deepEqual(statuses([stale.id]), ["review_done"]);
+});
+
+test("manual publisher is not attached as AUTO progress; optional scope reaches planner and worker", async () => {
+  const manual = getOrCreateJob("publish:run", "publish-run").job;
+  assert.equal(startPublishJob(undefined, scope()).job, undefined);
+  assert.equal(startPublishJob().job, manual, "manual attach API remains unchanged");
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, []);
+  assert.equal(finalLog().summary.published, 0);
+  assert.deepEqual(statuses(ids), Array(9).fill("queued"));
+  const stock = ready("review");
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.publishScopes, []);
+  assert.deepEqual(statuses([stock.id]), ["review"]);
+  assert.equal(finalLog().summary.published, 0);
+  emitFinal(manual, "done", "done", { success: 99, total: 99, failed: 0 });
+  removeJob(manual.key);
+  const runScope = scope();
+  const result = startPublishJob({
+    async ensureNaverSession() { return { ok: true, message: "offline", reloggedIn: false }; },
+    planAndPersistSchedules(_now, received) {
+      assert.equal(received, runScope);
+      return { scheduled: 0, remaining: 0, startedFrom: now.toISOString() };
+    },
+    getSettings,
+    async runScheduledRegistrations(_hooks, options) {
+      assert.equal(options?.scope, runScope);
+      assert.ok(currentNaverOperation(), "global publish lock is held");
+      return { success: 0, failed: 0, total: 0, unattempted: 0, claimSkipped: 0, stopReason: null };
+    },
+    logOperation() { return 0; },
+  }, runScope);
+  assert.ok(result.job);
+  await waitForJobFinal(result.job);
+  await immediate();
+});
+
+test("foreign generation or image lease defers all new work", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  const job = getOrCreateJob("draft:foreign", "draft").job;
+  await runAutopilotOnce(fake.services, now);
+  emitFinal(job, "done", "done", {});
+  const lease = tryAcquireDraftImageLock(999999, "manual edit");
+  assert.ok(lease);
+  await runAutopilotOnce(fake.services, now);
+  releaseDraftImageLock(lease);
+  assert.deepEqual(fake.drafts, []);
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(statuses(ids), Array(9).fill("queued"));
+});
+
+test("manual third job pauses both owned lanes before images or more queued work", async () => {
+  Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  let foreign: Job | undefined;
+  const start = fake.services.startDraftGeneration;
+  fake.services.startDraftGeneration = (id) => {
+    const result = start(id);
+    if (fake.drafts.length === 2) foreign = getOrCreateJob("draft:manual-third", "draft").job;
+    return result;
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(fake.drafts.length, 2);
+  assert.deepEqual(fake.imageDrafts, []);
+  assert.equal(finalLog().summary.drafted, 0);
+  assert.ok(foreign);
+  emitFinal(foreign, "done", "done", {});
+});
+
+test("timeout stops queued launches and retains run guard through other lane and background lease", async () => {
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  const jobs: Job[] = [];
+  fake.services.startDraftGeneration = (id) => {
+    fake.drafts.push(id);
+    const job = getOrCreateJob(`draft:${id}`, "draft").job;
+    jobs.push(job);
+    return { ok: true, created: true, job };
+  };
+  fake.services.waitForGenerationJob = async (job) => {
+    if (job === jobs[0]) { await immediate(); throw new Error("fake timeout while still running"); }
+    await waitForJobFinal(job);
+  };
+  let ended = false;
+  const run = runAutopilotOnce(fake.services, now).then(() => { ended = true; });
+  await immediate();
+  await immediate();
+  assert.equal(jobs.length, 2);
+  assert.equal(ended, false);
+  assert.equal(globalThis.__autopilotExecuting__, true);
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(jobs.length, 2, "second run cannot overlap owned work");
+  emitFinal(jobs[1], "done", "done", {});
+  await immediate();
+  assert.equal(ended, false);
+  emitFinal(jobs[0], "done", "done", {});
+  await run;
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(fake.imageDrafts, []);
+  assert.deepEqual(statuses(ids.slice(2)), Array(7).fill("queued"));
+
+  // An image final event can precede lease cleanup. Neither finalization nor a
+  // second automatic run may race into that cleanup window.
+  db().exec("DELETE FROM topics");
+  const saved = topic("review");
+  const draftId = draft(saved);
+  let imageLease: ReturnType<typeof tryAcquireDraftImageLock> = null;
+  let imageJob: Job | undefined;
+  fake.services.startImageGeneration = () => {
+    imageLease = tryAcquireDraftImageLock(draftId, "owned timeout");
+    assert.ok(imageLease);
+    imageJob = getOrCreateJob(`thumbnails:${draftId}`, "thumbnails").job;
+    return { ok: true, created: true, job: imageJob };
+  };
+  fake.services.waitForGenerationJob = async () => { throw new Error("image timeout"); };
+  ended = false;
+  const imageRun = runAutopilotOnce(fake.services, now).then(() => { ended = true; });
+  await immediate();
+  assert.ok(imageJob);
+  emitFinal(imageJob, "done", "done", {});
+  await immediate();
+  assert.equal(ended, false);
+  assert.equal(globalThis.__autopilotExecuting__, true);
+  assert.ok(imageLease);
+  releaseDraftImageLock(imageLease);
+  await imageRun;
+  assert.deepEqual(fake.suggestions, []);
+});
+
+test("ready 1 + failed saved recovery 1 recommends 1 and publishes 2 without losing saved work", async () => {
+  setSetting("daily_publish_count", "2");
+  const stock = ready("review");
+  const saved = ready("review");
+  const original = fs.readFileSync(path.join(root, "thumbnails", String(saved.draftId), "test.jpg"));
+  db().prepare("UPDATE drafts SET body_md = 'intro\n\n## Section\nbody' WHERE id = ?").run(saved.draftId);
+  const originalDraft = db().prepare("SELECT * FROM drafts WHERE id = ?").get(saved.draftId);
+  const fake = fakeAutopilot();
+  const generateNewImages = fake.services.startImageGeneration;
+  let calls = 0;
+  fake.services.startImageGeneration = (id, options) => {
+    if (id !== saved.draftId) return generateNewImages(id, options);
+    calls++;
+    return startImageGeneration(id, {
+      ...options,
+      generate: async function* (_context, sections) {
+        assert.deepEqual(sections.map((section) => section.sectionIndex), [0]);
+        yield { sectionIndex: 0, heading: "Section", status: "failed", error: "offline failure" };
+      },
+    });
+  };
+  const preview = getAutopilotPreview(now);
+  assert.equal(preview.publishCandidates, 1, "incomplete saved work is not usable stock");
+  assert.equal(preview.plan.find((step) => step.type === "resume-images")?.count, 1);
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(calls, 1);
+  assert.deepEqual(fake.suggestions, [1]);
+  assert.equal(fake.drafts.length, 1);
+  assert.equal(fake.worker.calls.length, 2);
+  assert.deepEqual(statuses([stock.id, saved.id]), ["scheduled", "review"]);
+  assert.equal(fake.publishScopes[0].topicIds.includes(saved.id), false);
+  assert.deepEqual(db().prepare("SELECT * FROM drafts WHERE id = ?").get(saved.draftId), originalDraft);
+  assert.deepEqual(fs.readFileSync(path.join(root, "thumbnails", String(saved.draftId), "test.jpg")), original);
+  const payload = JSON.parse((db().prepare("SELECT payload FROM draft_body_images WHERE draft_id = ?").get(saved.draftId) as { payload: string }).payload);
+  assert.equal(payload.images.find((image: { sectionIndex: number }) => image.sectionIndex === -1).status, "done");
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(calls, 1, "filled target must not retry old failed stock");
+  assert.deepEqual(fake.suggestions, [1]);
+});
+
+test("a full ready budget skips old incomplete stock even on the next run", async () => {
+  setSetting("daily_publish_count", "2");
+  const saved = topic("review");
+  draft(saved);
+  const stock = Array.from({ length: 2 }, () => ready("review"));
+  const fake = fakeAutopilot();
+  // Leave ready stock unregistered to exercise next-run selection priority.
+  fake.services.runPublishViaJob = async () => ({ success: 0, failed: 0, total: 0 });
+  await runAutopilotOnce(fake.services, now);
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.imageDrafts, []);
+  assert.deepEqual(fake.drafts, []);
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(statuses([saved, ...stock.map((row) => row.id)]), ["review", "review_done", "review_done"]);
+});
+
+test("failed recovery attempts stay within the initial budget and release at most that many new slots", async () => {
+  setSetting("daily_publish_count", "2");
+  const saved = Array.from({ length: 9 }, () => { const id = topic("review"); return { id, draftId: draft(id) }; });
+  const fake = fakeAutopilot();
+  const generateNewImages = fake.services.startImageGeneration;
+  const recoveryIds: number[] = [];
+  fake.services.startImageGeneration = (id, options) => {
+    if (!saved.some((row) => row.draftId === id)) return generateNewImages(id, options);
+    recoveryIds.push(id);
+    const job = getOrCreateJob(`thumbnails:${id}`, "thumbnails").job;
+    const lease = tryAcquireDraftImageLock(id, "failed recovery cleanup");
+    assert.ok(lease);
+    setImmediate(() => {
+      emitFinal(job, "error", "error", { message: "offline recovery failure" });
+      setImmediate(() => releaseDraftImageLock(lease));
+    });
+    return { ok: true, job, created: true };
+  };
+  const suggest = fake.services.runSuggest;
+  fake.services.runSuggest = async (need) => {
+    assert.equal(globalThis.__draftImageLocks__?.size, 0, "replenishment waits for recovery leases");
+    assert.equal([...globalThis.__naverJobRegistry__!.values()].some((job) => job.status === "running"), false);
+    return suggest(need);
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(recoveryIds, saved.slice(0, 2).map((row) => row.draftId));
+  assert.deepEqual(fake.suggestions, [2]);
+  assert.equal(fake.drafts.length, 2);
+  assert.equal(fake.worker.calls.length, 2);
+  assert.deepEqual(statuses(saved.map((row) => row.id)), Array(9).fill("review"));
+});
+
+test("failed NEW generation never opens replacement work or drains remaining queued backlog", async () => {
+  setSetting("daily_publish_count", "2");
+  const ids = Array.from({ length: 9 }, () => topic());
+  const fake = fakeAutopilot();
+  fake.services.startImageGeneration = (id) => {
+    fake.imageDrafts.push(id);
+    const job = getOrCreateJob(`thumbnails:${id}`, "thumbnails").job;
+    emitFinal(job, "error", "error", { message: "offline new image failure" });
+    return { ok: true, job, created: true };
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, ids.slice(0, 2));
+  assert.equal(fake.imageDrafts.length, 2);
+  assert.deepEqual(fake.suggestions, []);
+  assert.deepEqual(fake.worker.calls, []);
+  assert.deepEqual(statuses(ids.slice(2)), Array(7).fill("queued"));
+});
+
+test("default suggestion request sends exact {total: need}, not weighted per-category count", async () => {
+  const offlineFetch = globalThis.fetch;
+  const bodies: unknown[] = [];
+  globalThis.fetch = async (_url, options) => {
+    bodies.push(JSON.parse(String(options?.body)));
+    // Simulate the day filling during the request so default real generation
+    // and publishing services are never invoked by this boundary test.
+    for (let i = 0; i < 6; i++) schedule("2026-09-21", "submitted", 7 + i);
+    return Response.json({ added: 0 });
+  };
+  try {
+    await runAutopilotOnce(undefined, now);
+    assert.deepEqual(bodies, [{ total: 6 }]);
+  } finally {
+    globalThis.fetch = offlineFetch;
+  }
+});
+
+for (const scenario of [
+  { label: "midnight rollover retains all six future slots", planningAt: new Date(2026, 8, 21, 0, 5), allocated: 6 },
+  { label: "late target day reports five unallocated without spilling", planningAt: new Date(2026, 8, 21, 20, 10), allocated: 1 },
+  { label: "expired target reports six unallocated without mutating schedules", planningAt: new Date(2026, 8, 22, 0, 5), allocated: 0 },
+]) {
+  test(`real publish-job date flow: ${scenario.label}`, async () => {
+    const started = new Date(2026, 8, 20, 23, 55);
+    mock.timers.setTime(started.getTime());
+    schedule("2026-09-22", "pending");
+    schedule("2026-09-23", "submitted");
+    const protectedRows = schedules() as { id: number }[];
+    const ids = Array.from({ length: 9 }, () => topic());
+    const fake = fakeAutopilot();
+    const wait = fake.services.waitForGenerationJob;
+    fake.services.waitForGenerationJob = async (job, timeout, label) => {
+      await wait(job, timeout, label);
+      if (job.kind === "thumbnails") mock.timers.setTime(scenario.planningAt.getTime());
+    };
+    let planned = false;
+    fake.services.runPublishViaJob = async (runScope) => {
+      assert.equal(runScope.targetDate, "2026-09-21");
+      const result = startPublishJob({
+        async ensureNaverSession() { return { ok: true, message: "offline", reloggedIn: false }; },
+        planAndPersistSchedules(planningNow, receivedScope) {
+          assert.equal(planningNow?.getTime(), scenario.planningAt.getTime(), "publish job uses its real current Date, not the run-start Date");
+          assert.equal(receivedScope, runScope);
+          const plan = planAndPersistSchedules(planningNow, receivedScope);
+          assert.equal(plan.scheduled, scenario.allocated);
+          assert.equal(plan.remaining, 6 - scenario.allocated);
+          planned = true;
+          return plan;
+        },
+        getSettings,
+        runScheduledRegistrations(hooks, options) {
+          return runScheduledRegistrations(hooks, options, fake.worker.services);
+        },
+        logOperation,
+      }, runScope);
+      assert.ok(result.job);
+      return (await waitForJobFinal(result.job)).data as { success: number; failed: number; total: number; unallocated: number };
+    };
+    await runAutopilotOnce(fake.services);
+    assert.equal(planned, true);
+    assert.equal(fake.drafts.length, 6);
+    assert.equal(fake.worker.calls.length, scenario.allocated);
+    for (const scheduledAt of fake.worker.calls) {
+      const at = new Date(scheduledAt);
+      assert.equal(at.getDate(), 21);
+      assert.ok(at.getTime() > scenario.planningAt.getTime() + 20 * 60 * 1000);
+    }
+    assert.deepEqual(statuses(ids.slice(6)), ["queued", "queued", "queued"]);
+    assert.equal(statuses(ids.slice(0, 6)).filter((status) => status === "review_done").length, 6 - scenario.allocated);
+    for (const row of protectedRows) assert.deepEqual(schedules().find((item) => (item as { id: number }).id === row.id), row);
+    assert.equal(schedules().length, protectedRows.length + scenario.allocated);
+    const final = finalLog();
+    assert.equal(final.targetDate, "2026-09-21");
+    assert.equal(final.summary.published, scenario.allocated);
+    assert.equal(final.summary.unallocated, 6 - scenario.allocated);
+    assert.equal(final.status, scenario.allocated === 6 ? "success" : "warn");
+    const publishLog = db().prepare("SELECT status, detail FROM operation_logs WHERE json_extract(detail, '$.summary.unallocated') IS NOT NULL AND json_extract(detail, '$.jobKind') IS NULL ORDER BY id DESC LIMIT 1").get() as { status: string; detail: string };
+    assert.equal(publishLog.status, final.status);
+    assert.equal(JSON.parse(publishLog.detail).summary.unallocated, 6 - scenario.allocated);
+  });
+}
+
+test("same-day scoped planning counts elapsed reservations and preserves their spacing", () => {
+  for (const hour of [7, 8, 9, 10, 12]) schedule("2026-09-21", "submitted", hour);
+  const protectedRows = schedules() as { id: number }[];
+  const ids = Array.from({ length: 3 }, () => ready().id);
+  const planningNow = new Date(2026, 8, 21, 12, 5);
+  const plan = planAndPersistSchedules(planningNow, scope(ids));
+  assert.equal(plan.scheduled, 1);
+  assert.equal(plan.remaining, 2);
+  assert.equal(publishDayBudget(scope()).occupied, 6);
+  const added = (schedules() as { id: number; scheduled_at: string }[]).filter((row) => !protectedRows.some((previous) => previous.id === row.id));
+  assert.equal(added.length, 1);
+  assert.ok(new Date(added[0].scheduled_at).getHours() >= 14, "elapsed noon reservation still excludes nearby lunch slots");
+  for (const row of protectedRows) assert.deepEqual(schedules().find((item) => (item as { id: number }).id === row.id), row);
+});
+
+test("expired scoped pending schedules stay untouched and are counted as unattempted", async () => {
+  schedule("2026-09-21", "pending");
+  const before = schedules();
+  mock.timers.setTime(new Date(2026, 8, 22, 0, 5).getTime());
+  const worker = workerServices();
+  const result = await runScheduledRegistrations({}, { scope: scope() }, worker.services);
+  assert.equal(result.total, 1);
+  assert.equal(result.unattempted, 1);
+  assert.equal(result.success, 0);
+  assert.deepEqual(worker.calls, []);
+  assert.deepEqual(schedules(), before);
+});
+
+function postListing(...titles: string[]): Map<string, BlogPostListItem> {
+  return new Map(titles.map((title, index) => {
+    const logNo = String(1000 + index);
+    return [logNo, { logNo, title, sympathy: null, comment: null, readCount: null, categoryName: null, addDate: null }];
+  }));
+}
+
+test("scoped worker enriches elapsed posts under the publish lock before selecting related URLs", async () => {
+  const published = schedule("2026-09-19", "submitted", 7, 'Past "Published"');
+  db().prepare("UPDATE topics SET status = 'published' WHERE id = ?").run(published.id);
+  const elapsed = schedule("2026-09-19", "submitted_unverified", 8, "Elapsed Post");
+  const future = schedule("2026-09-21", "submitted", 7, "Future Submitted");
+  // Even a prematurely marked published topic must not bypass the time filter.
+  db().prepare("UPDATE topics SET status = 'published' WHERE id = ?").run(future.id);
+  schedule("2026-09-22", "submitted_unverified", 7, "Future Unverified");
+  schedule("2026-09-22", "pending", 8, "Other Day Pending");
+  for (const status of ["pending", "processing", "failed"]) schedule("2026-09-19", status, 9, `Old ${status}`);
+  const before = schedules() as { id: number; naver_post_url: string | null }[];
+  const beforeTopics = db().prepare("SELECT * FROM topics ORDER BY id").all();
+  const next = schedule("2026-09-21", "pending", 12, "New Post");
+  const worker = workerServices();
+  let collections = 0;
+  let related: string[] = [];
+  const result = await runNaverOperation("publish", "offline publish", () => runScheduledRegistrations({}, { scope: scope() }, {
+    ...worker.services,
+    backfillPostUrls(options) {
+      assert.deepEqual(options, { publishedOnly: true });
+      return backfillPostUrls(options, {
+        async collectPosts(blogId) {
+          collections++;
+          assert.equal(blogId, "offline-test");
+          assert.equal(currentNaverOperation()?.owner, "publish", "maintenance reuses the enclosing publish lock");
+          return postListing("past published", "elapsed post", "Future Submitted", "Future Unverified", "Other Day Pending", "Old pending", "Old processing", "Old failed");
+        },
+      });
+    },
+    async publishToNaver(input) {
+      related = input.relatedUrls ?? [];
+      return worker.services.publishToNaver(input);
+    },
+  }));
+  assert.equal(result.success, 1);
+  assert.equal(collections, 1);
+  assert.deepEqual(related.sort(), ["https://blog.naver.com/offline-test/1000", "https://blog.naver.com/offline-test/1001"]);
+  const after = schedules() as { id: number; naver_post_url: string | null }[];
+  for (const row of before) {
+    const url = row.id === published.scheduleId ? related[0] : row.id === elapsed.scheduleId ? related[1] : row.naver_post_url;
+    assert.deepEqual(after.find((item) => item.id === row.id), { ...row, naver_post_url: url }, "only eligible URL fields may change");
+  }
+  assert.deepEqual(db().prepare("SELECT * FROM topics WHERE id <> ? ORDER BY id").all(next.id), beforeTopics);
+  assert.equal(after.find((row) => row.id === next.scheduleId)?.naver_post_url, null, "new reserve result still needs enrichment after publication");
+});
+
+test("published-only backfill skips future rows without collecting; manual backfill remains unrestricted", async () => {
+  schedule("2026-09-21", "submitted", 7, "Future One");
+  schedule("2026-09-22", "submitted_unverified", 7, "Future Two");
+  const before = schedules();
+  let collections = 0;
+  const services = {
+    async collectPosts() {
+      collections++;
+      return postListing("Future One", "Future Two");
+    },
+  };
+  assert.deepEqual(await backfillPostUrls({ publishedOnly: true }, services), { pending: 0, filled: 0, unmatched: 0, ran: false });
+  assert.equal(collections, 0);
+  assert.deepEqual(schedules(), before);
+  assert.equal((await backfillPostUrls(undefined, services)).filled, 2);
+  assert.equal(collections, 1);
+});
+
+test("published-only URL writes recheck dates, statuses and missing URLs after collection", async () => {
+  const moved = schedule("2026-09-19", "submitted", 7, "Moved");
+  const changed = schedule("2026-09-19", "submitted_unverified", 7, "Changed");
+  const enriched = schedule("2026-09-19", "submitted", 7, "Enriched");
+  let concurrentState: unknown[] = [];
+  const result = await backfillPostUrls({ publishedOnly: true }, {
+    async collectPosts() {
+      db().prepare("UPDATE publish_schedules SET scheduled_at = ? WHERE id = ?").run(new Date("2026-09-21T07:00:00").toISOString(), moved.scheduleId);
+      db().prepare("UPDATE publish_schedules SET status = 'processing' WHERE id = ?").run(changed.scheduleId);
+      db().prepare("UPDATE publish_schedules SET naver_post_url = 'https://example.invalid/manual' WHERE id = ?").run(enriched.scheduleId);
+      concurrentState = schedules();
+      return postListing("Moved", "Changed", "Enriched");
+    },
+  });
+  assert.equal(result.pending, 3);
+  assert.equal(result.filled, 0);
+  assert.deepEqual(schedules(), concurrentState);
+});
+
+for (const publishedOnly of [false, true]) {
+  test(`backfill in-flight scope ${publishedOnly ? "published-only" : "unrestricted"}: same mode joins, other mode defers`, async () => {
+    schedule("2026-09-19", "submitted", 7, "Elapsed");
+    const future = schedule("2026-09-21", "submitted_unverified", 7, "Future");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let collections = 0;
+    const services = {
+      async collectPosts() {
+        collections++;
+        await gate;
+        return postListing("Elapsed", "Future");
+      },
+    };
+    const first = backfillPostUrls({ publishedOnly }, services);
+    const joined = backfillPostUrls({ publishedOnly }, services);
+    try {
+      await assert.rejects(backfillPostUrls({ publishedOnly: !publishedOnly }, services), /scope conflict/);
+      assert.equal(collections, 1);
+    } finally {
+      release();
+    }
+    const results = await Promise.all([first, joined]);
+    assert.deepEqual(results[0], results[1]);
+    assert.equal(results[0].filled, publishedOnly ? 1 : 2);
+    const futureRow = db().prepare("SELECT naver_post_url FROM publish_schedules WHERE id = ?").get(future.scheduleId) as { naver_post_url: string | null };
+    assert.equal(futureRow.naver_post_url, publishedOnly ? null : "https://blog.naver.com/offline-test/1001");
+    assert.equal(currentNaverOperation(), undefined);
+    await backfillPostUrls({ publishedOnly: !publishedOnly }, services);
+    assert.equal(collections, publishedOnly ? 2 : 1, "deferred mode can run separately after the active scope finishes");
+  });
+}

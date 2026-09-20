@@ -113,6 +113,17 @@ test("report: remainder uses counts and is never negative", () => {
   assert.equal(publishReport({ total: 0, success: 1, failed: 0 }).summary.unattempted, 0);
 });
 
+test("report: missing allocation is not successful completion", () => {
+  for (const success of [0, 3]) {
+    const report = publishReport({ total: success, success, failed: 0, unallocated: 6 - success });
+    assert.equal(report.status, "warn");
+    assert.equal(report.summary.unallocated, 6 - success);
+    assert.match(report.message, /예약 등록 중단/);
+    assert.match(report.message, /미배정/);
+    assert.doesNotMatch(report.message, /완료|대상 없음/);
+  }
+});
+
 for (const scenario of cases.filter((item) => !item.name.startsWith("count-only"))) {
   test(`fake worker job: ${scenario.name}`, { timeout: 2_000 }, async () => {
     const logs: OperationLogInput[] = [];

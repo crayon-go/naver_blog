@@ -2661,9 +2661,13 @@ async function testAutopilotImageRecovery() {
     async waitForGenerationJob(job) { await waitForJobFinal(job); },
     async runSuggest(need) {
       suggestions.push(need);
+      const added: number[] = [];
       for (let i = 0; i < need; i++) {
-        topicIds.push(Number(conn.prepare("INSERT INTO topics (title, category, status) VALUES ('replacement', '생활건강::몸 건강정보', 'queued')").run().lastInsertRowid));
+        const id = Number(conn.prepare("INSERT INTO topics (title, category, status) VALUES ('replacement', '생활건강::몸 건강정보', 'queued')").run().lastInsertRowid);
+        topicIds.push(id);
+        added.push(id);
       }
+      return added;
     },
     async runPublishViaJob() { return { success: 0, failed: 0, total: 0 }; },
   };
@@ -2681,13 +2685,14 @@ async function testAutopilotImageRecovery() {
     assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(late.topicId), { status: "review_done" });
     assert.equal(getAutopilotPreview().publishCandidates, 2);
 
-    // Next run retries only the failed draft, not the completed drafts or their images.
+    // Ready stock fills the budget, so another run must not drain incomplete backlog.
     await runAutopilotOnce(services);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(suggestions, [1]);
-    assert.equal(imageCalls.filter((id) => id === failed.draftId).length, 2);
+    assert.equal(imageCalls.filter((id) => id === failed.draftId).length, 1);
     assert.equal(imageCalls.filter((id) => id === late.draftId).length, 1);
     recoverFailing = true;
+    conn.prepare("UPDATE settings SET value = '3' WHERE key = 'daily_publish_count'").run();
     await runAutopilotOnce(services);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(reviewCompletionIssues(failed.topicId), []);
@@ -2722,8 +2727,9 @@ async function testAutopilotImageRecovery() {
     removeJob(jobKey("thumbnails", failed.draftId));
     let timedOutJob: ReturnType<typeof getOrCreateJob>["job"] | undefined;
     let timedOutLease: ReturnType<typeof tryAcquireDraftImageLock> = null;
+    let pendingRun: Promise<void> | undefined;
     try {
-      await runAutopilotOnce({
+      pendingRun = runAutopilotOnce({
         ...services,
         startImageGeneration(draftId) {
           assert.equal(draftId, failed.draftId);
@@ -2734,6 +2740,7 @@ async function testAutopilotImageRecovery() {
         },
         async waitForGenerationJob() { throw new Error("test wait timed out"); },
       });
+      await new Promise<void>((resolve) => setImmediate(resolve));
       assert.equal(timedOutJob?.status, "running");
       assert.equal(currentDraftImageOperation(failed.draftId), "test timeout");
       assert.equal(newDrafts.length, 1);
@@ -2744,6 +2751,7 @@ async function testAutopilotImageRecovery() {
         removeJob(timedOutJob.key);
       }
       if (timedOutLease) releaseDraftImageLock(timedOutLease);
+      await pendingRun;
     }
   } finally {
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -2808,11 +2816,12 @@ function testDraftGenerationStateGuard() {
 async function testAutopilotGenerationBoundary() {
   const source = await fs.readFile(path.join(process.cwd(), "src", "lib", "autopilot.ts"), "utf8");
   assert.match(source, /startDraftGeneration\(t\.id\)/);
-  assert.match(source, /startImageGeneration\(draft\.id, \{ onlyMissing: true \}\)/);
+  assert.match(source, /startImageGeneration\(draft\.draft_id, \{ onlyMissing: true \}\)/);
   assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/draft\//);
   assert.doesNotMatch(source, /selfFetch\(["'`]\/api\/drafts\/.*thumbnails/);
   assert.doesNotMatch(source, /consumeSse/);
-  assert.match(source, /err instanceof GenerationTimeoutError\) return/);
+  assert.match(source, /err instanceof GenerationTimeoutError\) run\.paused = true/);
+  assert.match(source, /await drainOwnedGeneration\(generation\)/);
 }
 
 function testSseClientParser() {
@@ -4533,7 +4542,7 @@ async function testTopicSuggestionShadowContract() {
   // balanceCounts(최근 14일 실적)를 함께 넘겨야 회차별 반올림 오차가 다음 회차에서 상계된다.
   // 주간 상한은 배분 인자(weeklyLimits)로 넘겨야 한다 — 배분 결과를 밖에서 깎으면 그 슬롯이
   // 사라져 추천이 0건이 된다(2026-09-02 교착).
-  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts, weeklyLimits\)/);
+  assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts, weeklyLimits, total\)/);
   assert.match(source, /balanceCounts = recentTopicCountsByCategory\(14\)/);
   const allocationCall = source.indexOf("allocateCategoryCounts(requestedCategories");
   assert.ok(

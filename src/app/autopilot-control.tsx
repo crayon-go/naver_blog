@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Rocket, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { createSettingsRequestGuard } from "./settings-request";
+import { useUiPoll } from "./use-ui-poll";
 
 interface AutopilotConfig {
   enabled: boolean;
@@ -29,6 +30,7 @@ interface OperationLogRow {
 
 interface AutopilotPreview {
   running: boolean;
+  targetDate?: string;
   publishCandidates: number;
   dailyTarget: number;
   tomorrowScheduled: number;
@@ -55,7 +57,7 @@ interface AutopilotPlanStep {
 // 매일 설정 시각에 [후보 부족 시 추천 → 초안·썸네일 생성 → 자동 검수 승격 → 예약발행]을
 // 사람 개입 없이 수행한다. 서버 ticker(instrumentation.ts → autopilot.ts)가 실제 실행을 담당.
 // 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 따로 설정한다.
-export function AutopilotControl() {
+export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<boolean> } = {}) {
   const [open, setOpen] = useState(false);
   const [cfg, setCfg] = useState<AutopilotConfig | null>(null);
   const [saving, setSaving] = useState(false);
@@ -64,46 +66,53 @@ export function AutopilotControl() {
   const [requests] = useState(createSettingsRequestGuard);
   const [configError, setConfigError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
+  const completionPending = useRef(false);
+  const topicRefreshPending = useRef(false);
+  const serverRunning = cfg?.preview?.running ?? false;
+  const statusUnknown = !!configError || reconciling || !cfg?.preview;
 
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useUiPoll(async (signal) => {
     if (requests.isSaving()) return;
     const ticket = requests.beginRead();
     if (!ticket) return;
     try {
-      const res = await fetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+      const res = await fetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (typeof data.enabled !== "boolean" || !Number.isInteger(data.hour)) throw new Error("설정 응답이 올바르지 않습니다.");
-      if (!requests.canApplyRead(ticket)) return;
+      if (typeof data.preview?.running !== "boolean") throw new Error("실행 상태 응답이 올바르지 않습니다.");
+      if (signal.aborted || !requests.canApplyRead(ticket)) return;
       setCfg(data as AutopilotConfig);
       setConfigError(null);
       setSaved(false);
+      setReconciling(false);
+      setNotice(null);
+      const completed = completionPending.current && !data.preview.running;
+      completionPending.current = data.preview.running;
+      if (completed) topicRefreshPending.current = true;
+      // A failed or superseded topic read must retry even if execution stays idle.
+      if (topicRefreshPending.current && onCompleted) {
+        const applied = await onCompleted().catch(() => false);
+        if (!signal.aborted && applied) topicRefreshPending.current = false;
+      }
     } catch (error) {
-      if (requests.canApplyRead(ticket)) setConfigError(`설정 조회 실패: ${error instanceof Error ? error.message : String(error)}`);
+      if (!signal.aborted && requests.canApplyRead(ticket)) {
+        setConfigError(`설정·실행 상태 조회 실패: ${error instanceof Error ? error.message : String(error)}. 현재 실행 상태는 알 수 없으며 표시값은 마지막 확인값입니다.`);
+      }
     } finally {
       requests.endRead(ticket);
     }
-  }, [requests]);
+  }, open || serverRunning || running || reconciling || configError ? 5_000 : 30_000);
 
   useEffect(() => {
-    const timer = window.setTimeout(loadConfig, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadConfig]);
-
-  // 드롭다운이 열려 있거나 실행 중이면 5초마다 갱신 — "진행 중인지 알 수 없는" 상태를 없앤다.
-  const serverRunning = cfg?.preview?.running ?? false;
-  useEffect(() => {
-    if (!open && !serverRunning) return;
-    const timer = window.setInterval(loadConfig, 5_000);
-    return () => window.clearInterval(timer);
-  }, [open, serverRunning, loadConfig]);
+    if (open) loadConfig();
+  }, [open, loadConfig]);
 
   async function patch(next: Partial<Pick<AutopilotConfig, "enabled" | "hour">>) {
-    if (!cfg || !requests.beginSave("autopilot")) return;
+    if (!cfg || running || requests.isSaving() || !requests.beginSave("autopilot")) return;
     setSaving(true);
     setSaved(false);
-    setConfigError(null);
-    let failed = false;
     try {
       const res = await fetch("/api/autopilot", {
         method: "PATCH",
@@ -114,33 +123,38 @@ export function AutopilotControl() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (typeof data.enabled !== "boolean" || !Number.isInteger(data.hour)) throw new Error("설정 응답이 올바르지 않습니다.");
-      setCfg(data as AutopilotConfig);
+      // A settings write must win old polls, but only a GET reconciles run state.
+      setCfg((previous) => ({ ...previous, enabled: data.enabled, hour: data.hour }));
       setSaved(true);
     } catch (error) {
-      failed = true;
       setConfigError(`저장 결과를 확인하지 못했습니다: ${error instanceof Error ? error.message : String(error)}. 표시값은 마지막 서버 확인값입니다.`);
     } finally {
       requests.endSave("autopilot");
       setSaving(false);
     }
-    if (failed) await loadConfig();
+    loadConfig();
   }
 
   async function runNow() {
-    if (running) return;
+    if (running || serverRunning || statusUnknown || requests.isSaving()) return;
     const warningText = cfg?.preview?.warnings.length ? `\n\n주의:\n- ${cfg.preview.warnings.join("\n- ")}` : "";
     const enabledPlan = cfg?.preview?.plan.filter((step) => step.enabled).map((step) => `${step.label}${step.count > 0 ? ` ${step.count}건` : ""}`);
     if (!confirm(`지금 자동 실행을 1회 시작할까요?\n\n실행 예정:\n- ${enabledPlan?.join("\n- ") || "현재 즉시 처리할 작업이 적습니다."}${warningText}`)) return;
+    if (!requests.beginSave("run")) return;
     setRunning(true);
+    setReconciling(true);
+    completionPending.current = true;
     setNotice(null);
     try {
-      const res = await fetch("/api/autopilot", { method: "POST" });
+      // Never retry this mutation: a lost response can still mean a started run.
+      const res = await fetch("/api/autopilot", { method: "POST", signal: AbortSignal.timeout(15_000) });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (res.ok) setNotice("자동 실행을 백그라운드에서 시작했습니다. 로그·예약 큐에서 진행 상황을 확인하세요.");
-      else setNotice(data.error ?? "실행 시작 실패");
+      if (res.ok) setNotice("실행 시작 요청을 받았습니다. 서버 실행 상태를 확인하고 있습니다.");
+      else setNotice(`${data.error ?? "실행 시작 응답 오류"}. 서버 실행 상태를 다시 확인합니다.`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
+      setNotice(`실행 시작 결과를 확인하지 못했습니다: ${err instanceof Error ? err.message : String(err)}. 중복 실행하지 않고 서버 상태를 다시 확인합니다.`);
     } finally {
+      requests.endSave("run");
       setRunning(false);
       void loadConfig();
     }
@@ -154,15 +168,17 @@ export function AutopilotControl() {
         onClick={() => setOpen((v) => !v)}
         className={cn(
           "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
-          serverRunning
-            ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
-            : enabled
-              ? "border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
-              : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+          statusUnknown
+            ? "border-zinc-300 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+            : serverRunning
+              ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+              : enabled
+                ? "border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
+                : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
         )}
         title="자동 실행 — 매일 추천·생성·예약 등록"
       >
-        {serverRunning ? (
+        {statusUnknown ? "자동 실행 상태 확인 필요" : serverRunning ? (
           <>
             <span className="h-2 w-2 animate-ping rounded-full bg-amber-500" />
             자동 실행 진행 중…
@@ -170,7 +186,7 @@ export function AutopilotControl() {
         ) : (
           <>
             <Rocket className={cn("h-3.5 w-3.5", enabled && "animate-pulse")} />
-            {configError ? "자동 실행 설정 확인 필요" : enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
+            {enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
           </>
         )}
       </button>
@@ -199,7 +215,7 @@ export function AutopilotControl() {
                 <input
                   type="checkbox"
                   checked={cfg.enabled}
-                  disabled={saving}
+                  disabled={saving || running}
                   onChange={(e) => patch({ enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-600"
                 />
@@ -209,7 +225,7 @@ export function AutopilotControl() {
                 <span className="text-zinc-600 dark:text-zinc-300">실행 시각</span>
                 <select
                   value={cfg.hour}
-                  disabled={saving}
+                  disabled={saving || running}
                   onChange={(e) => patch({ hour: Number(e.target.value) })}
                   className="rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950"
                 >
@@ -224,8 +240,8 @@ export function AutopilotControl() {
               </p>
 
               <p className="text-[10px] leading-snug text-zinc-400">
-                생성·예약 개수는 메인의 &lsquo;하루 발행 설정&rsquo;을 따릅니다 — 내일 예약분이 하루 발행 수에 모자라면
-                그 부족분만큼 글을 만들어 내일 슬롯을 채웁니다.
+                생성·예약 개수는 메인의 &lsquo;하루 발행 설정&rsquo;을 따릅니다 — 다음 발행일{cfg.preview?.targetDate ? ` (${cfg.preview.targetDate})` : ""} 예약분이 하루 발행 수에 모자라면
+                그 부족분만큼 글을 만들어 해당 발행일 슬롯을 채웁니다.
               </p>
               <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
                 제목·본문·필수 이미지가 준비된 글은 사람 검수 없이 예약됩니다. 미완료 이미지는 다음 실행에서 다시 만듭니다.
@@ -234,14 +250,14 @@ export function AutopilotControl() {
                 이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 설정합니다.
               </p>
 
-              {cfg.preview && <AutopilotPreviewBox preview={cfg.preview} />}
+              {cfg.preview && <AutopilotPreviewBox preview={cfg.preview} stale={statusUnknown} />}
 
               <button
                 onClick={runNow}
-                disabled={running || serverRunning || saving}
+                disabled={running || serverRunning || saving || statusUnknown}
                 className="w-full rounded-md border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
               >
-                {serverRunning ? "실행 진행 중… (아래 로그 참고)" : running ? "실행 시작 중..." : "지금 1회 실행"}
+                {running ? "실행 시작 중..." : statusUnknown ? "실행 상태 확인 중 (중복 실행 방지)" : serverRunning ? "실행 진행 중… (아래 로그 참고)" : "지금 1회 실행"}
               </button>
               {notice && <p className="text-[10px] leading-snug text-zinc-500">{notice}</p>}
 
@@ -249,7 +265,7 @@ export function AutopilotControl() {
                 <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">진행 로그 (최근 12개)</span>
-                    {serverRunning && (
+                    {serverRunning && !statusUnknown && (
                       <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
                         5초마다 갱신
@@ -305,17 +321,17 @@ function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
   );
 }
 
-function AutopilotPreviewBox({ preview }: { preview: AutopilotPreview }) {
+function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; stale: boolean }) {
   return (
     <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">실행 미리보기</span>
-        <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${preview.running ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"}`}>
-          {preview.running ? "실행 중" : "대기"}
+        <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${stale ? "bg-zinc-100 text-zinc-500" : preview.running ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"}`}>
+          {stale ? "상태 미확인 · 마지막 확인값" : preview.running ? "실행 중" : "대기"}
         </span>
       </div>
       <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
-        <PreviewStat label="내일 예약" value={`${preview.tomorrowScheduled}/${preview.dailyTarget}`} />
+        <PreviewStat label={`다음 발행일 예약${preview.targetDate ? ` (${preview.targetDate})` : ""}`} value={`${preview.tomorrowScheduled}/${preview.dailyTarget}`} />
         <PreviewStat label="대기" value={preview.queued} />
         <PreviewStat label="검토" value={preview.review} />
         <PreviewStat label="예약대기" value={preview.reviewDone} />

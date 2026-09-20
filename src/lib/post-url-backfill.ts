@@ -30,8 +30,14 @@ import { db } from "./db";
 import { runNaverOperation } from "./naver-operation-lock";
 
 
-// 동시 실행 방지(여러 트리거가 겹쳐도 1개만 실제 수행). 진행 중이면 같은 Promise를 공유한다.
-let inflight: Promise<BackfillResult> | null = null;
+// Coalesce only identical scopes; never let AUTO attach to an unrestricted run.
+let inflight: { publishedOnly: boolean; promise: Promise<BackfillResult> } | null = null;
+
+interface BackfillOptions {
+  onProgress?: (msg: string) => void;
+  // Timestamp-based so upkeep does not depend on the topic-status sync ticker.
+  publishedOnly?: boolean;
+}
 
 export interface BackfillResult {
   // url이 비어 있던 발행글 수(작업 대상)
@@ -50,18 +56,19 @@ interface PendingRow {
 }
 
 // url이 비어 있는 발행(예약 포함) 글. 제목이 없으면 매칭 불가라 제외.
-function fetchPending(): PendingRow[] {
+function fetchPending(publishedOnly: boolean, cutoff: string): PendingRow[] {
   return db()
     .prepare(
       `SELECT ps.id AS scheduleId, d.title AS title
        FROM publish_schedules ps
        JOIN drafts d ON d.id = ps.draft_id
        WHERE ps.status IN ('submitted', 'submitted_unverified')
+         AND (? = 0 OR julianday(ps.scheduled_at) <= julianday(?))
          AND (ps.naver_post_url IS NULL OR ps.naver_post_url = '')
          AND d.title IS NOT NULL
          AND d.title <> ''`
     )
-    .all() as PendingRow[];
+    .all(publishedOnly ? 1 : 0, cutoff) as PendingRow[];
 }
 
 // 제목 비교용 정규화 — 공백/대소문자/일부 문장부호 차이를 흡수한다.
@@ -74,30 +81,40 @@ function normalizeTitle(s: string): string {
 }
 
 // schedule.naver_post_url 갱신.
-function updateUrl(scheduleId: number, url: string) {
-  db()
-    .prepare(`UPDATE publish_schedules SET naver_post_url = ? WHERE id = ?`)
-    .run(url, scheduleId);
+function updateUrl(scheduleId: number, url: string, publishedOnly: boolean, cutoff: string): number {
+  return db()
+    .prepare(`UPDATE publish_schedules SET naver_post_url = ? WHERE id = ?
+      AND (? = 0 OR (
+        status IN ('submitted', 'submitted_unverified')
+        AND julianday(scheduled_at) <= julianday(?)
+        AND (naver_post_url IS NULL OR naver_post_url = '')
+      ))`)
+    .run(url, scheduleId, publishedOnly ? 1 : 0, cutoff).changes;
 }
 
 // 예약 발행 글들의 naver_post_url을 글목록 스크랩으로 채운다.
 // onProgress로 진행 메시지를 흘릴 수 있다(없으면 무시).
-export async function backfillPostUrls(opts?: {
-  onProgress?: (msg: string) => void;
-}): Promise<BackfillResult> {
-  // 이미 실행 중이면 그 작업에 합류한다(중복 브라우저 방지).
-  if (inflight) return inflight;
-  inflight = runNaverOperation("post-url-backfill", "발행 URL 확인", () => runBackfill(opts)).finally(() => {
+export async function backfillPostUrls(
+  opts: BackfillOptions = {},
+  services = { collectPosts }
+): Promise<BackfillResult> {
+  const publishedOnly = opts.publishedOnly === true;
+  if (inflight) {
+    if (inflight.publishedOnly !== publishedOnly) throw new Error("URL backfill scope conflict; retry after the active run");
+    return inflight.promise;
+  }
+  const promise = runNaverOperation("post-url-backfill", "발행 URL 확인", () => runBackfill(opts, services)).finally(() => {
     inflight = null;
   });
-  return inflight;
+  inflight = { publishedOnly, promise };
+  return promise;
 }
 
-async function runBackfill(opts?: {
-  onProgress?: (msg: string) => void;
-}): Promise<BackfillResult> {
-  const progress = opts?.onProgress ?? (() => {});
-  const pending = fetchPending();
+async function runBackfill(opts: BackfillOptions, services: { collectPosts: typeof collectPosts }): Promise<BackfillResult> {
+  const progress = opts.onProgress ?? (() => {});
+  const publishedOnly = opts.publishedOnly === true;
+  const cutoff = new Date().toISOString();
+  const pending = fetchPending(publishedOnly, cutoff);
 
   // 대상이 없으면 브라우저를 띄우지 않는다 — on-demand 호출이 반복돼도 비용이 없다.
   if (pending.length === 0) {
@@ -113,44 +130,46 @@ async function runBackfill(opts?: {
     if (!wanted.has(key)) wanted.set(key, row);
   }
 
-  const browser: Browser = await chromium.launch(chromiumLaunchOptions(true));
-  // 목록 API는 공개글 데이터라 세션 없이 익명 컨텍스트로 충분하다. 지문은 다른 자동화와 동일(데스크톱).
-  const context: BrowserContext = await browser.newContext(desktopContextOptions(browser));
-  attachNaverActivityLog(context, { module: "post-url-backfill" });
+  const blogId = requireBlogId();
+  const collected = await services.collectPosts(blogId, progress);
+  if (collected.size === 0) {
+    throw new Error("목록 API에서 글을 받지 못했습니다(블로그 ID·네트워크 확인 필요).");
+  }
+  progress(`목록 API에서 ${collected.size}개 글 수집 — 제목 매칭 중`);
 
+  // 수집된 글의 정규화 제목 → logNo. 같은 제목이 여러 개면 최신 글(먼저 오는 쪽)을 쓴다.
+  const foundByTitle = new Map<string, string>();
+  for (const post of collected.values()) {
+    if (!post.title) continue;
+    const key = normalizeTitle(post.title);
+    if (!foundByTitle.has(key)) foundByTitle.set(key, post.logNo);
+  }
+
+  let filled = 0;
+  let unmatched = 0;
+  for (const [key, row] of wanted) {
+    const logNo = foundByTitle.get(key);
+    if (!logNo) {
+      unmatched++;
+      continue;
+    }
+    const url = `https://blog.naver.com/${blogId}/${logNo}`;
+    filled += updateUrl(row.scheduleId, url, publishedOnly, cutoff);
+  }
+
+  progress(`URL 백필 완료 — 채움 ${filled}개 / 매칭 실패 ${unmatched}개`);
+  return { pending: pending.length, filled, unmatched, ran: true };
+}
+
+async function collectPosts(blogId: string, progress: (msg: string) => void) {
+  const browser: Browser = await chromium.launch(chromiumLaunchOptions(true));
   try {
-    const blogId = requireBlogId();
+    // Public listing, using the same anonymous desktop context as other maintenance.
+    const context: BrowserContext = await browser.newContext(desktopContextOptions(browser));
+    attachNaverActivityLog(context, { module: "post-url-backfill" });
     const page = await context.newPage();
     await gotoBlogHome(page, blogId);
-    const collected = await fetchAllBlogPosts(page, blogId, progress);
-    if (collected.size === 0) {
-      throw new Error("목록 API에서 글을 받지 못했습니다(블로그 ID·네트워크 확인 필요).");
-    }
-    progress(`목록 API에서 ${collected.size}개 글 수집 — 제목 매칭 중`);
-
-    // 수집된 글의 정규화 제목 → logNo. 같은 제목이 여러 개면 최신 글(먼저 오는 쪽)을 쓴다.
-    const foundByTitle = new Map<string, string>();
-    for (const post of collected.values()) {
-      if (!post.title) continue;
-      const key = normalizeTitle(post.title);
-      if (!foundByTitle.has(key)) foundByTitle.set(key, post.logNo);
-    }
-
-    let filled = 0;
-    let unmatched = 0;
-    for (const [key, row] of wanted) {
-      const logNo = foundByTitle.get(key);
-      if (!logNo) {
-        unmatched++;
-        continue;
-      }
-      const url = `https://blog.naver.com/${blogId}/${logNo}`;
-      updateUrl(row.scheduleId, url);
-      filled++;
-    }
-
-    progress(`URL 백필 완료 — 채움 ${filled}개 / 매칭 실패 ${unmatched}개`);
-    return { pending: pending.length, filled, unmatched, ran: true };
+    return await fetchAllBlogPosts(page, blogId, progress);
   } finally {
     await browser.close().catch(() => {});
   }

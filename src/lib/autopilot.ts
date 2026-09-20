@@ -1,18 +1,9 @@
-// 자동 운전(autopilot) 엔진 — 사람 개입 없이 하루 1회 "글 업로드" 파이프라인을 끝까지 굴린다.
-//
-// 보충 기준은 단 하나: 메인의 '하루 발행 설정'(daily_publish_count)이다.
-// "내일 예약된 글 + 생성 대기·진행 중·준비 완료 글"이 하루 발행 수에
-// 못 미치면 그 부족분만 자동 추천으로 채운다. 별도의 재고 하한(minCandidates)은 없앴다
-// (2026-08-29 사용자 결정 — 기준이 두 개면 내일 몫이 비는 날이 생긴다).
-//
-// 하루 한 번 도는 일:
-//   ⓪ 저장된 초안의 누락 이미지를 먼저 재개. 복구되지 않은 글은 보충 재고에서 제외.
-//   ① 내일 몫 부족 → 자동 추천(suggest)으로 부족분만 queued 토픽 보충
-//   ② queued 토픽 → 초안 + 썸네일 생성
-//   ③ review → review_done 자동 승격 (제목·본문·필수 이미지가 준비된 글만 — 사람 검수는 기본으로 거치지 않는다.
-//      2026-08-30 사용자 결정: 자동 발행은 무검수가 당연한 기본이라 on/off 옵션을 없앴다.)
-//   ④ planAndPersistSchedules → runScheduledRegistrations 로 네이버 예약발행
-//      (스케줄러가 내일부터 슬롯을 채우므로 ①의 보충분이 곧 내일 발행분이 된다)
+// AUTO fills only the next eligible publishing day, respecting the weekly rest day.
+// Existing schedules consume that day's budget. Select ready stock first, then
+// saved incomplete drafts, then queued topics; suggest only the remaining deficit.
+// Failed saved-image recovery releases stock capacity; new-generation failures
+// do not trigger further replacements or drain backlog in the same run.
+// Two owned draft -> image lanes feed scoped promotion/planning/registration.
 //
 // 이웃 하트·댓글·신청 자동화는 여기서 다루지 않는다 — 자동화별 스케줄
 // (automation-schedule.ts, 이웃 자동화 페이지의 각 패널)로 분리됐다(2026-08-28).
@@ -29,12 +20,13 @@ import { db, getSettings, setSetting } from "./db";
 import { listRecentOperations, logOperation } from "./operation-log";
 import { runningNeighborJob, type NeighborRunEntry } from "./neighbor-job";
 import { startPublishJob, runningPublishJob } from "./publish-job";
-import { findRunningJob, waitForJobFinal } from "./job-registry";
-import { SUGGEST_CATEGORIES, categorySuggestWeight } from "./anthropic";
+import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
+import { nextPublishingDate } from "./scheduler";
+import { publishDayBudget, type PublishScope } from "./publish-scope";
 import { reviewCompletionIssues } from "./topic-state";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
-import { getImageGenerationJob, startImageGeneration } from "./image-generation";
-import { currentDraftImageOperation } from "./draft-image-lock";
+import { startImageGeneration } from "./image-generation";
+import { currentDraftImageOperation, type DraftImageLease } from "./draft-image-lock";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -46,10 +38,11 @@ export interface AutopilotConfig {
 }
 
 export interface AutopilotPreview {
+  targetDate?: string;
   running: boolean;
-  publishCandidates: number; // 예약 전 파이프라인 글 수 (queued~review_done)
+  publishCandidates: number; // Selected stock within targetDate's remaining budget.
   dailyTarget: number; // 메인 '하루 발행 설정' — 보충 기준
-  tomorrowScheduled: number; // 내일 날짜에 이미 잡힌 예약 수
+  tomorrowScheduled: number; // Count on targetDate (legacy API field name).
   queued: number;
   review: number;
   reviewDone: number;
@@ -96,7 +89,7 @@ export function getAutopilotConfig(): AutopilotConfig {
 }
 
 export function isAutopilotRunning(): boolean {
-  return Boolean(globalThis.__autopilotRunning__);
+  return Boolean(globalThis.__autopilotRunning__ || globalThis.__autopilotExecuting__);
 }
 
 // ---------------------------------------------------------------------
@@ -112,6 +105,8 @@ const AUTOPILOT_SUMMARY_LABELS: [key: string, label: string][] = [
   ["published", "예약"],
   ["draftFailed", "초안 실패"],
   ["publishFailed", "예약 실패"],
+  ["unallocated", "미배정"],
+  ["publishUnattempted", "예약 미시도"],
 ];
 
 function autopilotSummaryNote(detail: Record<string, unknown>): string | null {
@@ -200,7 +195,7 @@ export function getAutopilotStatusRow(): AutopilotStatusRow {
   };
 }
 
-export function getAutopilotPreview(): AutopilotPreview {
+export function getAutopilotPreview(now: Date = new Date()): AutopilotPreview {
   const conn = db();
   const counts = conn
     .prepare(
@@ -211,7 +206,7 @@ export function getAutopilotPreview(): AutopilotPreview {
     )
     .all() as { status: string; cnt: number }[];
   const count = (status: string) => counts.find((row) => row.status === status)?.cnt ?? 0;
-  const { daily, tomorrowScheduled, pipeline: publishCandidates, need: suggestNeed } = computeSuggestNeed();
+  const { scope, selected: pending, daily, tomorrowScheduled, pipeline: publishCandidates, need: suggestNeed } = computeSuggestNeed(now);
   const qualityRows = conn
     .prepare(
       `SELECT d.quality_report AS qualityReport
@@ -222,7 +217,6 @@ export function getAutopilotPreview(): AutopilotPreview {
   const lowQualityReview = qualityRows.filter((row) => isLowQualityReport(row.qualityReport)).length;
   const warnings: string[] = [];
   const plan: AutopilotPlanStep[] = [];
-  const pending = loadPendingTopics();
   const resumable = pending.filter((topic) =>
     topic.status !== "drafting" &&
     topic.draft_title?.trim() && topic.body_md?.trim() &&
@@ -244,7 +238,7 @@ export function getAutopilotPreview(): AutopilotPreview {
     label: "기존 초안·이미지 이어서 처리",
     count: resumable,
     enabled: resumable > 0,
-    detail: "기존 글과 정상 이미지는 유지합니다. 복구 후에도 준비되지 않은 글은 보충 재고에서 제외합니다.",
+    detail: "선택된 기존 글과 정상 이미지는 유지합니다. 준비되지 않은 글은 다음 실행에서 재시도합니다.",
     warnings: [],
   });
   plan.push({
@@ -254,8 +248,8 @@ export function getAutopilotPreview(): AutopilotPreview {
     enabled: suggestNeed > 0,
     detail:
       suggestNeed > 0
-        ? `내일 예약 ${tomorrowScheduled}/${daily} · 예약 전 재고 ${publishCandidates} → ${suggestNeed}개 보충`
-        : `내일 몫이 채워져 있습니다 (예약 ${tomorrowScheduled} + 재고 ${publishCandidates} ≥ 하루 ${daily}건).`,
+        ? `${scope.targetDate} 예약 ${tomorrowScheduled}/${daily} · 선택 재고 ${publishCandidates} → ${suggestNeed}개 보충`
+        : `${scope.targetDate} 몫이 채워져 있습니다 (예약 ${tomorrowScheduled} + 선택 재고 ${publishCandidates} ≥ 하루 ${daily}건).`,
     warnings: resumable > 0 ? ["기존 이미지 복구 결과에 따라 실제 보충 수가 줄어들 수 있습니다."] : [],
   });
   plan.push({
@@ -263,7 +257,7 @@ export function getAutopilotPreview(): AutopilotPreview {
     label: "초안·이미지 생성",
     count: newDraftCount,
     enabled: newDraftCount > 0,
-    detail: newDraftCount > 0 ? "저장된 초안이 없는 대기 주제를 순차 처리합니다." : "새로 작성할 대기 주제가 없습니다.",
+    detail: newDraftCount > 0 ? "선택된 대기 주제만 최대 2건씩 처리합니다." : "새로 작성할 대기 주제가 없습니다.",
     warnings: newDraftCount > 3 ? ["여러 건 처리 시 이미지 생성 시간이 길 수 있습니다."] : [],
   });
   plan.push({
@@ -274,7 +268,8 @@ export function getAutopilotPreview(): AutopilotPreview {
     detail: "제목·본문·필수 이미지가 준비된 글을 검토 완료로 넘깁니다.",
     warnings: [],
   });
-  const publishCount = ready.length;
+  const budget = publishDayBudget(scope);
+  const publishCount = Math.min(budget.remoteRemaining, ready.length + budget.pending);
   plan.push({
     type: "publish",
     label: "예약 등록",
@@ -287,6 +282,7 @@ export function getAutopilotPreview(): AutopilotPreview {
   if (nextSteps.length === 0) nextSteps.push("현재 즉시 처리할 작업이 적습니다. 후보 보충 조건만 확인합니다.");
 
   return {
+    targetDate: scope.targetDate,
     running: isAutopilotRunning(),
     publishCandidates,
     dailyTarget: daily,
@@ -313,7 +309,7 @@ function isLowQualityReport(raw: string | null): boolean {
 }
 
 export function startAutopilotRunInBackground(): { started: boolean; message?: string } {
-  if (globalThis.__autopilotRunning__) return { started: false, message: "자동 실행이 이미 진행 중입니다." };
+  if (isAutopilotRunning()) return { started: false, message: "자동 실행이 이미 진행 중입니다." };
   globalThis.__autopilotRunning__ = true;
   runAutopilotOnce()
     .catch((e) => console.warn("[autopilot] manual run 실패", e))
@@ -359,6 +355,7 @@ declare global {
   var __autopilotRunning__: boolean | undefined;
   // 진행 중 실행의 시작 시각(ms) — 현황 패널의 경과 시간 표시용.
   var __autopilotStartedAt__: number | undefined;
+  var __autopilotExecuting__: boolean | undefined;
 }
 
 export function startAutopilotTicker() {
@@ -391,7 +388,7 @@ async function tickAutopilot() {
   if (nowMinutes < cfg.hour * 60) return; // 설정 시각 전.
 
   // 한 tick에 한 번만, 그리고 같은 프로세스에서 중복 진입 방지.
-  if (globalThis.__autopilotRunning__) return;
+  if (isAutopilotRunning()) return;
 
   // 완주 여부와 무관하게 시작 시점에 기록 — 실패해도 같은 날 무한 재시도하지 않는다.
   setSetting(KEYS.lastRunDate, today);
@@ -414,126 +411,166 @@ interface AutopilotServices {
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
 export async function runAutopilotOnce(services: AutopilotServices = {
   startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
-}) {
+}, now: Date = new Date()) {
+  if (globalThis.__autopilotExecuting__) return;
+  globalThis.__autopilotExecuting__ = true;
   const startedAtMs = Date.now();
-  globalThis.__autopilotStartedAt__ = startedAtMs;
-  logOperation({
-    kind: "publish",
-    status: "started",
-    message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`,
-    detail: { jobKind: "autopilot", startedAt: new Date(startedAtMs).toISOString() },
-  });
-  let hasFailures = false;
-  // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
-  const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0 };
-
-  // Recover saved work before deciding how many new topics are needed.
-  let generationPaused = false;
+  const stageElapsedMs: Record<string, number> = {};
+  const generation = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
   try {
-    const recovered = await resumeIncompleteImages(services);
-    generationPaused = recovered.paused;
-    if (recovered.failed > 0 || recovered.paused) hasFailures = true;
-  } catch (err) {
-    generationPaused = true;
-    hasFailures = true;
-    logFail("미완료 이미지 재개", err);
-  }
+    const initial = computeSuggestNeed(now);
+    const { scope } = initial;
+    let selected = initial.selected;
+    const excludedIds = new Set<number>();
+    globalThis.__autopilotStartedAt__ = startedAtMs;
+    logOperation({
+      kind: "publish",
+      status: "started",
+      message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`,
+      detail: { jobKind: "autopilot", startedAt: new Date(startedAtMs).toISOString() },
+    });
+    let hasFailures = false;
+    // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
+    const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0, unallocated: 0, publishUnattempted: 0 };
 
-  // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
-  // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
-  // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — pipeline이 새 queued를
-  // 반영하므로 매회 부족분만 다시 요청한다.
-  const pipelineBefore = pendingPipelineCount();
-  try {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      if (generationPaused) break;
-      const { daily, tomorrowScheduled, pipeline, need } = computeSuggestNeed();
-      if (need <= 0) {
-        if (attempt === 1) {
-          logOperation({
-            kind: "publish",
-            status: "progress",
-            message: `내일 몫 충분 (예약 ${tomorrowScheduled} + 재고 ${pipeline} ≥ 하루 ${daily}건) — 추천 보충 없음`,
-          });
-        }
-        break;
+    // Recovery attempts are bounded by the initial selection, not the backlog.
+    let stageStarted = Date.now();
+    try {
+      const recovered = await generateSelectedTopics(services, selected.filter((topic) => topic.draft_title?.trim() && topic.body_md?.trim()), generation, scope);
+      counts.draftFailed += recovered.failed;
+      if (recovered.failed > 0 || generation.paused) hasFailures = true;
+      if (!generation.paused) {
+        await drainOwnedGeneration(generation);
+        selected = selected.filter((topic) => {
+          if (topic.draft_title?.trim() && topic.body_md?.trim() && reviewCompletionIssues(topic.id).length > 0) {
+            excludedIds.add(topic.id);
+            return false;
+          }
+          return true;
+        });
       }
-      logOperation({
-        kind: "publish",
-        status: "progress",
-        message: `내일 예약 ${tomorrowScheduled}/${daily} + 예약 전 재고 ${pipeline} → 자동 추천(${need}개 목표${attempt > 1 ? `, ${attempt}차 재시도` : ""})`,
-      });
-      await services.runSuggest(need);
-    }
-    const finalNeed = computeSuggestNeed();
-    counts.suggested = Math.max(0, finalNeed.pipeline - pipelineBefore);
-    if (!generationPaused && finalNeed.need > 0) {
+    } catch (err) {
+      generation.paused = true;
       hasFailures = true;
-      logOperation({
-        kind: "publish",
-        status: "warn",
-        message: `추천 보충 3회 후에도 ${finalNeed.need}개 부족 — 내일 예약이 하루 ${finalNeed.daily}건에 못 미칠 수 있습니다.`,
-      });
+      logFail("미완료 이미지 재개", err);
     }
-  } catch (err) {
-    hasFailures = true;
-    logFail("자동 추천", err);
-  }
+    stageElapsedMs.recovery = Date.now() - stageStarted;
 
-  // ② queued 토픽 → 초안 + 썸네일 생성 ---------------------------------------
-  try {
-    const drafts = generationPaused ? { total: 0, failed: 0 } : await generateQueuedDrafts(services);
-    counts.drafted = drafts.total - drafts.failed;
-    counts.draftFailed = drafts.failed;
-    if (drafts.failed > 0) hasFailures = true;
-  } catch (err) {
-    hasFailures = true;
-    logFail("초안·썸네일 생성", err);
-  }
-
-  // ③ 제목·본문·필수 이미지가 준비된 글만 review → review_done 승격.
-  try {
-    const { promoted, held } = promoteReviewToDone();
-    counts.promoted = promoted;
-    if (promoted > 0 || held > 0) {
-      logOperation({
-        kind: "publish",
-        status: held > 0 ? "warn" : "progress",
-        message: `자동 검수: 승격 ${promoted}건${held > 0 ? `, 준비 미완료 ${held}건(이미지는 다음 실행에서 재시도)` : ""}`,
-      });
+    // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
+    // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
+    // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — pipeline이 새 queued를
+    // 반영하므로 매회 부족분만 다시 요청한다.
+    stageStarted = Date.now();
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const need = Math.min(10, Math.max(0, publishDayBudget(scope).newRemaining - selected.length));
+        if (need === 0 || !canLaunchGeneration(generation)) break;
+        const before = new Set(loadPendingTopics().map((topic) => topic.id));
+        const suggestedIds = await services.runSuggest(need);
+        const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
+          topic.status === "queued" && suggestedIds.includes(topic.id)).slice(0, need);
+        selected = [...selected, ...added];
+        counts.suggested += added.length;
+      }
+      const need = Math.max(0, publishDayBudget(scope).newRemaining - selected.length);
+      if (!generation.paused && need > 0) {
+        hasFailures = true;
+        logOperation({
+          kind: "publish",
+          status: "warn",
+          message: `추천 보충 후에도 ${need}개 부족 — ${scope.targetDate} 예약이 하루 ${scope.dailyLimit}건에 못 미칠 수 있습니다.`,
+        });
+      }
+    } catch (err) {
+      hasFailures = true;
+      logFail("자동 추천", err);
     }
-  } catch (err) {
-    hasFailures = true;
-    logFail("검수 자동 승격", err);
-  }
+    stageElapsedMs.suggestion = Date.now() - stageStarted;
+    scope.topicIds = selected.map((topic) => topic.id);
 
-  // ④ 예약 분배 + 네이버 예약발행 -------------------------------------------
-  // 수동 발행(헤더 '발행' 버튼)과 같은 publish-job 큐를 타게 해 동시 실행을 차단한다.
-  // 직접 planAndPersistSchedules/runScheduledRegistrations를 호출하면 사용자 발행과
-  // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
-  try {
-    const summary = await services.runPublishViaJob();
-    counts.published = summary.success;
-    counts.publishFailed = summary.failed;
-    if (summary.failed > 0) hasFailures = true;
-  } catch (err) {
-    hasFailures = true;
-    logFail("예약발행", err);
-  }
+    // ② queued 토픽 → 초안 + 썸네일 생성 ---------------------------------------
+    stageStarted = Date.now();
+    try {
+      const drafts = await generateSelectedTopics(services, selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim())), generation, scope);
+      counts.drafted = drafts.total - drafts.failed;
+      counts.draftFailed += drafts.failed;
+      if (drafts.failed > 0) hasFailures = true;
+    } catch (err) {
+      hasFailures = true;
+      logFail("초안·썸네일 생성", err);
+    }
+    stageElapsedMs.generation = Date.now() - stageStarted;
+    if (generation.paused) hasFailures = true;
 
-  logOperation({
-    kind: "publish",
-    status: hasFailures ? "warn" : "success",
-    message: hasFailures ? "자동 운전 종료(일부 단계 실패)" : "자동 운전 종료",
-    // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
-    detail: {
-      jobKind: "autopilot",
-      startedAt: new Date(startedAtMs).toISOString(),
-      endedAt: new Date().toISOString(),
-      durationMs: Date.now() - startedAtMs,
-      summary: counts,
-    },
-  });
+    // A timed-out service still owns its background job/lease. Keep the run guard
+    // until both lanes actually finish, without launching any further work.
+    stageStarted = Date.now();
+    await drainOwnedGeneration(generation);
+    stageElapsedMs.generationDrain = Date.now() - stageStarted;
+
+    // ③ 제목·본문·필수 이미지가 준비된 글만 review → review_done 승격.
+    stageStarted = Date.now();
+    scope.topicIds = scope.topicIds.slice(0, publishDayBudget(scope).newRemaining);
+    try {
+      const { promoted, held } = runningPublishJob()
+        ? { promoted: 0, held: 0 }
+        : promoteReviewToDone(scope.topicIds);
+      counts.promoted = promoted;
+      if (promoted > 0 || held > 0) {
+        logOperation({
+          kind: "publish",
+          status: held > 0 ? "warn" : "progress",
+          message: `자동 검수: 승격 ${promoted}건${held > 0 ? `, 준비 미완료 ${held}건(이미지는 다음 실행에서 재시도)` : ""}`,
+        });
+      }
+    } catch (err) {
+      hasFailures = true;
+      logFail("검수 자동 승격", err);
+    }
+    stageElapsedMs.promotion = Date.now() - stageStarted;
+    scope.topicIds = scope.topicIds.filter((id) => reviewCompletionIssues(id).length === 0);
+
+    // ④ 예약 분배 + 네이버 예약발행 -------------------------------------------
+    // 수동 발행(헤더 '발행' 버튼)과 같은 publish-job 큐를 타게 해 동시 실행을 차단한다.
+    // 직접 planAndPersistSchedules/runScheduledRegistrations를 호출하면 사용자 발행과
+    // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
+    stageStarted = Date.now();
+    try {
+      const budget = publishDayBudget(scope);
+      if (runningPublishJob()) throw new Error("예약발행 양보: 다른 발행 작업이 실행 중입니다.");
+      const summary: PublishJobSummary = budget.remoteRemaining > 0 && (budget.pending > 0 || scope.topicIds.length > 0)
+        ? await services.runPublishViaJob(scope)
+        : { success: 0, failed: 0, total: 0 };
+      counts.published = summary.success;
+      counts.publishFailed = summary.failed;
+      counts.unallocated = summary.unallocated ?? 0;
+      counts.publishUnattempted = Math.max(0, summary.total - summary.success - summary.failed);
+      if (summary.failed > 0 || counts.unallocated > 0 || counts.publishUnattempted > 0) hasFailures = true;
+    } catch (err) {
+      hasFailures = true;
+      logFail("예약발행", err);
+    }
+    stageElapsedMs.registration = Date.now() - stageStarted;
+
+    logOperation({
+      kind: "publish",
+      status: hasFailures ? "warn" : "success",
+      message: hasFailures ? "자동 운전 종료(일부 단계 실패)" : "자동 운전 종료",
+      // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
+      detail: {
+        jobKind: "autopilot",
+        startedAt: new Date(startedAtMs).toISOString(),
+        endedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAtMs,
+        targetDate: scope.targetDate,
+        stageElapsedMs,
+        summary: counts,
+      },
+    });
+  } finally {
+    await drainOwnedGeneration(generation);
+    globalThis.__autopilotExecuting__ = false;
+  }
 }
 
 function logFail(stage: string, err: unknown) {
@@ -548,29 +585,22 @@ function logFail(stage: string, err: unknown) {
 // 단계 구현
 // ---------------------------------------------------------------------
 
-// 보충 필요량 = 하루 발행 설정 − 내일 예약 수 − 예약 전 재고.
-// "내일 슬롯을 하루 발행 수만큼 채웠는가"만 본다 — 오늘 발행분·모레 이후 예약은 세지 않는다.
-// 생성 대기·진행 중·준비 완료 글은 차감하되, 복구되지 않은 초안은 차감하지 않는다.
-function computeSuggestNeed(): { daily: number; tomorrowScheduled: number; pipeline: number; need: number } {
+// One fixed day and selection are shared by preview and execution.
+function computeSuggestNeed(now: Date = new Date()) {
   const daily = getSettings().daily_publish_count;
-  const tomorrowScheduled = tomorrowScheduledCount();
-  const pipeline = pendingPipelineCount();
-  return { daily, tomorrowScheduled, pipeline, need: Math.max(0, daily - tomorrowScheduled - pipeline) };
-}
-
-// 내일(로컬 날짜) 예약된 발행 수. scheduled_at은 ISO(UTC) 문자열이라 로컬 자정 경계를 ISO로 변환해 비교.
-function tomorrowScheduledCount(): number {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2);
-  const row = db()
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM publish_schedules
-       WHERE status IN ('pending','processing','submitted','submitted_unverified')
-         AND scheduled_at >= ? AND scheduled_at < ?`
-    )
-    .get(start.toISOString(), end.toISOString()) as { cnt: number };
-  return row.cnt;
+  const scope: PublishScope = { targetDate: nextPublishingDate(now), dailyLimit: daily, topicIds: [] };
+  const budget = publishDayBudget(scope);
+  const ranked = loadPendingTopics().filter((topic) => topic.status !== "drafting").map((topic) => ({
+    topic,
+    rank: reviewCompletionIssues(topic.id).length === 0 ? 0
+      : topic.draft_title?.trim() && topic.body_md?.trim() ? 1 : 2,
+  })).filter(({ topic, rank }) => rank < 2 || topic.status === "queued");
+  const selected = ranked.sort((a, b) => a.rank - b.rank).slice(0, budget.newRemaining).map(({ topic }) => topic);
+  scope.topicIds = selected.map((topic) => topic.id);
+  const pipeline = selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim()) ||
+    reviewCompletionIssues(topic.id).length === 0).length;
+  return { scope, selected, daily, tomorrowScheduled: budget.occupied, pipeline,
+    need: Math.max(0, budget.newRemaining - pipeline) };
 }
 
 function loadPendingTopics() {
@@ -589,72 +619,18 @@ function loadPendingTopics() {
     .all() as { id: number; title: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
 }
 
-// Failed/incomplete saved drafts are not usable stock; live work still counts to avoid overfilling.
-function pendingPipelineCount(): number {
-  return loadPendingTopics().filter((topic) =>
-    (topic.status === "queued" && !(topic.draft_title?.trim() && topic.body_md?.trim())) ||
-    getDraftGenerationJob(topic.id)?.status === "running" ||
-    (topic.draft_id != null && getImageGenerationJob(topic.draft_id)?.status === "running") ||
-    reviewCompletionIssues(topic.id).length === 0
-  ).length;
-}
-
-async function resumeIncompleteImages(services: AutopilotServices): Promise<{ failed: number; paused: boolean }> {
-  let failed = 0;
-  const topics = loadPendingTopics();
-  if (findRunningJob((job) => job.kind === "draft" || job.kind === "thumbnails") ||
-      topics.some((topic) => topic.draft_id != null && currentDraftImageOperation(topic.draft_id))) {
-    logOperation({ kind: "images", status: "warn", message: "진행 중인 생성 작업이 있어 새 생성은 다음 실행으로 미룹니다." });
-    return { failed, paused: true };
-  }
-  for (const topic of topics) {
-    if (findRunningJob((job) => job.kind === "draft" || job.kind === "thumbnails") ||
-        (topic.draft_id != null && currentDraftImageOperation(topic.draft_id) &&
-          getImageGenerationJob(topic.draft_id)?.status !== "running")) {
-      logOperation({ kind: "images", status: "warn", message: "진행 중인 생성 작업이 있어 새 생성은 다음 실행으로 미룹니다.", topicId: topic.id });
-      return { failed, paused: true };
-    }
-    if (!topic.draft_id || !topic.draft_title?.trim() || !topic.body_md?.trim() || topic.status === "drafting") continue;
-    if (reviewCompletionIssues(topic.id).length === 0 && getImageGenerationJob(topic.draft_id)?.status !== "running") {
-      db().prepare("UPDATE topics SET status = 'review' WHERE id = ? AND status IN ('queued','thumbnailing')").run(topic.id);
-      continue;
-    }
-    let job: import("./job-registry").Job | undefined;
-    try {
-      // A completed draft may have been left queued after a late completion/error. Never rewrite it.
-      db().prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ? AND status = 'queued'").run(topic.id);
-      logOperation({ kind: "images", status: "progress", message: `미완료 이미지 이어 만들기: ${topic.title}`, topicId: topic.id, draftId: topic.draft_id });
-      const result = services.startImageGeneration(topic.draft_id, { onlyMissing: true });
-      if (!result.ok) throw new Error(result.error);
-      job = result.job;
-      await services.waitForGenerationJob(job, 13 * 60 * 1000, `이미지 재개(draft ${topic.draft_id})`);
-      if (reviewCompletionIssues(topic.id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않아 보충 재고에서 제외합니다.");
-    } catch (err) {
-      failed++;
-      logFail(`이미지 재개(토픽 ${topic.id})`, err);
-      // Waiting may time out while the generator is still writing. Do not start overlapping work.
-      if (job?.status === "running") return { failed, paused: true };
-    }
-  }
-  return { failed, paused: false };
-}
-
 // 자기 자신의 /api/topics/suggest를 호출해 queued 토픽을 보충.
-// 카테고리별 추천은 라우트가 SUGGEST_CATEGORIES를 기본 대상으로 돌리므로,
-// 여기서는 기준 개수(count)만 넘긴다.
-async function runSuggest(need: number) {
-  // 라우트는 count를 "가중치 1.0 기준 카테고리당 개수"로 해석하고, 카테고리별로
-  // CATEGORY_SUGGEST_WEIGHTS를 곱해 배분한다. 그래서 카테고리 수가 아니라 가중치 합으로 나눈다.
-  const totalWeight = SUGGEST_CATEGORIES.reduce((sum, cat) => sum + categorySuggestWeight(cat), 0);
-  const per = Math.max(1, Math.ceil(need / Math.max(1, totalWeight)));
+// The route allocates this exact total across category weights.
+async function runSuggest(need: number): Promise<number[]> {
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ count: per }),
+    body: JSON.stringify({ total: need }),
   });
   if (!res.ok) throw new Error(`suggest 실패: HTTP ${res.status} ${await safeText(res)}`);
   const data = (await res.json().catch(() => ({}))) as {
     added?: number;
+    ids?: number[];
     skipped?: string;
     dedupeRejected?: { against: string }[];
   };
@@ -665,6 +641,7 @@ async function runSuggest(need: number) {
     // 0개일 때 사유를 남긴다 — 종전엔 "0개 추가"만 남아 배분 교착이 며칠간 보이지 않았다(2026-09-02).
     message: `자동 추천 완료: ${added}개 토픽 추가${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}`,
   });
+  return data.ids ?? [];
 }
 
 // 추천 0건의 사유를 한 줄로. skipped(LLM 호출 전 종료)가 있으면 그대로, 없으면 탈락 사유 집계.
@@ -681,55 +658,96 @@ function suggestZeroReason(data: { skipped?: string; dedupeRejected?: { against:
   return `후보 ${rejected.length}건 전량 탈락: ${[...counts].map(([k, n]) => `${k} ${n}`).join(", ")}`;
 }
 
-// queued 토픽 각각에 대해 공통 generation service로 초안 → 이미지를 순차 생성.
-async function generateQueuedDrafts(services: AutopilotServices): Promise<{ total: number; failed: number }> {
-  const topics = loadPendingTopics().filter((topic) => topic.status === "queued");
+interface GenerationRun {
+  paused: boolean;
+  jobs: Set<Job>;
+  leases: Set<DraftImageLease>;
+}
 
-  let failed = 0;
-  // 타임아웃 조기 종료 시 시도조차 못 한 토픽을 "생성됨"으로 세지 않도록 시도 수를 센다.
-  let attempted = 0;
-  for (const t of topics) {
-    if (findRunningJob((job) => job.kind === "draft" || job.kind === "thumbnails")) {
-      logOperation({ kind: "images", status: "warn", message: "다른 생성 작업이 시작되어 나머지 생성은 다음 실행으로 미룹니다." });
-      return { total: attempted, failed };
-    }
-    attempted++;
-    try {
-      const draftJob = services.startDraftGeneration(t.id);
-      if (!draftJob.ok) throw new Error(draftJob.error);
-      await services.waitForGenerationJob(draftJob.job, 6 * 60 * 1000, `초안(토픽 ${t.id})`);
-      // 초안이 끝나면 토픽은 thumbnailing 상태가 된다. 방금 만든 draft id를 찾는다.
-      const draft = db()
-        .prepare("SELECT id FROM drafts WHERE topic_id = ? ORDER BY id DESC LIMIT 1")
-        .get(t.id) as { id: number } | undefined;
-      if (!draft) {
-        logFail(`썸네일(토픽 ${t.id})`, new Error("초안 row 없음 — 초안 생성이 실패했을 수 있음"));
-        failed++;
-        continue;
-      }
-      const imageJob = services.startImageGeneration(draft.id, { onlyMissing: true });
-      if (!imageJob.ok) throw new Error(imageJob.error);
-      await services.waitForGenerationJob(imageJob.job, 13 * 60 * 1000, `이미지(draft ${draft.id})`);
-    } catch (err) {
-      // 한 토픽이 실패해도 다음 토픽으로.
-      logFail(`초안·썸네일(토픽 ${t.id})`, err);
-      failed++;
-      // 타임아웃 작업은 서버에서 계속 실행될 수 있으므로 다음 생성과 중첩하지 않는다.
-      if (err instanceof GenerationTimeoutError) return { total: attempted, failed };
-    }
+function canLaunchGeneration(run: GenerationRun): boolean {
+  if (run.paused) return false;
+  const foreignJob = findRunningJob((job) => (job.kind === "draft" || job.kind === "thumbnails") && !run.jobs.has(job));
+  const foreignLease = [...(globalThis.__draftImageLocks__?.values() ?? [])].some((lease) => !run.leases.has(lease));
+  if (foreignJob || foreignLease || runningPublishJob()) {
+    run.paused = true;
+    logOperation({ kind: "images", status: "warn", message: "다른 생성·발행 작업이 있어 나머지 생성은 다음 실행으로 미룹니다." });
+    return false;
   }
-  return { total: attempted, failed };
+  return true;
+}
+
+async function drainOwnedGeneration(run: GenerationRun) {
+  await Promise.all([...run.jobs].filter((job) => job.status === "running").map((job) =>
+    waitForJobFinal(job, { rejectOnError: false, rejectOnCancel: false })
+  ));
+  while ([...(globalThis.__draftImageLocks__?.values() ?? [])].some((lease) => run.leases.has(lease))) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+// Two draft -> image lanes. Ownership, not just job kind, determines conflicts.
+async function generateSelectedTopics(
+  services: AutopilotServices,
+  topics: ReturnType<typeof loadPendingTopics>,
+  run: GenerationRun,
+  scope: PublishScope
+): Promise<{ total: number; failed: number }> {
+  let failed = 0;
+  let completed = 0;
+  let cursor = 0;
+  const lane = async () => {
+    while (cursor < topics.length && canLaunchGeneration(run)) {
+      const t = topics[cursor++];
+      if (scope.topicIds.indexOf(t.id) >= publishDayBudget(scope).newRemaining) { run.paused = true; return; }
+      // Re-read after any await: a manual edit/schedule must not be overwritten.
+      const current = loadPendingTopics().find((topic) => topic.id === t.id);
+      if (!current || current.status === "drafting") continue;
+      if (reviewCompletionIssues(t.id).length === 0) continue;
+      let job: Job | undefined;
+      try {
+        if (!(current.draft_title?.trim() && current.body_md?.trim())) {
+          if (current.status !== "queued") continue;
+          const result = services.startDraftGeneration(t.id);
+          if (!result.ok) throw new Error(result.error);
+          if (!result.created) { run.paused = true; return; }
+          job = result.job;
+          run.jobs.add(job);
+          await services.waitForGenerationJob(job, 6 * 60 * 1000, `초안(토픽 ${t.id})`);
+          if (!canLaunchGeneration(run)) return;
+        }
+        const draft = loadPendingTopics().find((topic) => topic.id === t.id);
+        if (!draft?.draft_id || !draft.draft_title?.trim() || !draft.body_md?.trim()) throw new Error("저장된 초안 없음");
+        const result = services.startImageGeneration(draft.draft_id, { onlyMissing: true });
+        if (!result.ok) throw new Error(result.error);
+        if (!result.created) { run.paused = true; return; }
+        job = result.job;
+        run.jobs.add(job);
+        const lease = globalThis.__draftImageLocks__?.get(draft.draft_id);
+        if (lease) run.leases.add(lease);
+        await services.waitForGenerationJob(job, 13 * 60 * 1000, `이미지(draft ${draft.draft_id})`);
+        if (reviewCompletionIssues(t.id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않았습니다.");
+        completed++;
+      } catch (err) {
+        failed++;
+        logFail(`초안·이미지(토픽 ${t.id})`, err);
+        if (job?.status === "running" || err instanceof GenerationTimeoutError) run.paused = true;
+      }
+    }
+  };
+  await Promise.all([lane(), lane()].map((promise) => promise.catch((err) => {
+    run.paused = true;
+    throw err;
+  })));
+  return { total: completed + failed, failed };
 }
 
 // 필수 내용과 이미지가 준비된 글만 승격한다. 품질 점수 정책은 바꾸지 않는다.
-function promoteReviewToDone(): { promoted: number; held: number } {
-  const rows = db()
-    .prepare("SELECT id FROM topics WHERE status = 'review'")
-    .all() as { id: number }[];
-
-  const promote = db().prepare("UPDATE topics SET status = 'review_done' WHERE id = ? AND status = 'review'");
+function promoteReviewToDone(topicIds: number[]): { promoted: number; held: number } {
+  const selected = loadPendingTopics().filter((row) => topicIds.includes(row.id) &&
+    ["queued", "thumbnailing", "review"].includes(row.status));
+  const promote = db().prepare("UPDATE topics SET status = 'review_done' WHERE id = ? AND status IN ('queued','thumbnailing','review')");
   let promoted = 0;
-  for (const row of rows) {
+  for (const row of selected) {
     const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(row.id) as { id: number | null };
     if (getDraftGenerationJob(row.id)?.status === "running" ||
         (draft.id != null && currentDraftImageOperation(draft.id))) continue;
@@ -738,7 +756,7 @@ function promoteReviewToDone(): { promoted: number; held: number } {
       promoted++;
     }
   }
-  return { promoted, held: rows.length - promoted };
+  return { promoted, held: selected.length - promoted };
 }
 
 // 예약 분배 + 네이버 예약발행을 publish-job 큐로 실행 — 수동 발행과 동시 실행을 차단.
@@ -748,6 +766,7 @@ interface PublishJobSummary {
   success: number;
   failed: number;
   total: number;
+  unallocated?: number;
 }
 
 function isPublishJobSummary(value: unknown): value is PublishJobSummary {
@@ -760,13 +779,9 @@ function isPublishJobSummary(value: unknown): value is PublishJobSummary {
   );
 }
 
-function runPublishViaJob(): Promise<PublishJobSummary> {
+function runPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {
   return new Promise((resolve, reject) => {
-    // 이미 수동 발행이 돌고 있으면 그 job에 편승해 완주만 기다린다(이중 분배 방지).
-    if (runningPublishJob()) {
-      logOperation({ kind: "publish", status: "warn", message: "예약발행 양보 — 수동 발행이 이미 실행 중(완주 대기)" });
-    }
-    const result = startPublishJob();
+    const result = startPublishJob(undefined, scope);
     if (!result.job) {
       reject(new Error(`다른 네이버 작업(${result.conflict ?? "자동화"}) 실행 중`));
       return;
@@ -774,7 +789,7 @@ function runPublishViaJob(): Promise<PublishJobSummary> {
     logOperation({
       kind: "publish",
       status: "progress",
-      message: result.created ? "자동 운전: 예약발행 시작" : "자동 운전: 진행 중 발행에 편승",
+      message: "자동 운전: 예약발행 시작",
     });
     waitForJobFinal(result.job)
       .then((ev) => resolve(isPublishJobSummary(ev.data) ? ev.data : { success: 0, failed: 0, total: 0 }))
