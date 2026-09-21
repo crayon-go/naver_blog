@@ -127,12 +127,14 @@ export function startNeighborJob(
     if (!sess.ok) throw new Error(sess.message);
     return runner(job, signal);
   });
-  // 종료 로그에 시각·소요시간을 남긴다 — 패널 '최근 실행' 목록의 데이터 원천.
+  // 종료 로그에 시각·소요시간·진행 로그를 남긴다 — 패널 '최근 실행' 목록과 실행 로그 보기의 데이터 원천.
+  // (job 히스토리는 종료 5분 뒤 메모리에서 사라지므로 여기서 텍스트로 굳힌다.)
   const runStamp = () => ({
     jobKind: kind,
     startedAt: new Date(job.startedAt).toISOString(),
     endedAt: new Date().toISOString(),
     durationMs: Date.now() - job.startedAt,
+    log: neighborJobLogLines(job),
   });
   guarded
     .then((summary) => {
@@ -174,6 +176,100 @@ export function cancelNeighborJob(kind: NeighborJobKind): boolean {
   job.abort?.abort();
   emitProgress(job, "step", { message: "취소 요청을 받았습니다. 현재 항목까지만 처리하고 멈춥니다." });
   return true;
+}
+
+// ---------------------------------------------------------------------
+// 실행 로그 — job 이벤트를 사람이 읽는 한 줄로. 진행 중이면 메모리 히스토리, 끝난 실행은
+// 종료 로그 detail.log에서 읽는다(메인 '자동실행 현황'의 항목별 로그 보기).
+// ---------------------------------------------------------------------
+const RUN_LOG_LIMIT = 400;
+const RUN_LOG_LINE_MAX = 300;
+
+const RESULT_STATUS_LABEL: Record<string, string> = {
+  requested: "신청 완료",
+  "already-neighbor": "이미 서로이웃",
+  "already-pending": "이미 신청·수락 대기",
+  commented: "댓글 완료",
+  "no-new-post": "새 글 없음",
+  liked: "하트 완료",
+  "already-liked": "이미 하트",
+  skipped: "건너뜀",
+  failed: "실패",
+};
+
+function hms(ts: number): string {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+}
+
+export function formatNeighborEvent(ev: JobEvent): string | null {
+  const data = (ev.data && typeof ev.data === "object" ? ev.data : {}) as Record<string, unknown>;
+  const message = typeof data.message === "string" ? data.message : "";
+  let text: string | null;
+  switch (ev.type) {
+    case "start": {
+      const target = detailNumber(data, ["limit", "targetCount", "visitCount"]);
+      text = `시작${data.keyword ? ` — 키워드 '${String(data.keyword)}'` : ""}${target != null ? ` · 목표 ${target}개` : ""}`;
+      break;
+    }
+    case "step":
+      text = message || null;
+      break;
+    case "candidate":
+      text = `후보 ${String(data.index ?? "")}: ${String(data.blogId ?? data.title ?? "")}`.trim();
+      break;
+    case "result":
+      text = `${RESULT_STATUS_LABEL[String(data.status)] ?? String(data.status)}${message ? ` — ${message}` : ""}`;
+      break;
+    case "done":
+      text = "완료";
+      break;
+    case "error":
+      text = `오류: ${message || "작업이 실패했습니다."}`;
+      break;
+    case "cancelled":
+      text = "취소됨";
+      break;
+    default:
+      text = null;
+  }
+  return text ? `${hms(ev.ts)} ${text.slice(0, RUN_LOG_LINE_MAX)}` : null;
+}
+
+export function neighborJobLogLines(job: Job): string[] {
+  const events = [...(job.history ?? (job.lastProgress ? [job.lastProgress] : []))];
+  if (job.finalEvent) events.push(job.finalEvent);
+  const lines = events.map(formatNeighborEvent).filter((line): line is string => line !== null);
+  return lines.slice(-RUN_LOG_LIMIT);
+}
+
+export interface NeighborRunLog {
+  status: NeighborRunEntry["status"];
+  lines: string[];
+}
+
+// id -1 = 지금 돌고 있는 job. 그 외는 operation_logs의 종료 로그 id.
+export function getNeighborRunLog(kind: NeighborJobKind, id: number): NeighborRunLog | null {
+  if (id === -1) {
+    const job = getJob(neighborJobKey(kind));
+    if (!job || job.status !== "running") return null;
+    return { status: "running", lines: neighborJobLogLines(job) };
+  }
+  const row = db()
+    .prepare(
+      `SELECT status, detail FROM operation_logs
+       WHERE id = ? AND kind = 'neighbor' AND status IN ('success', 'failed', 'cancelled')
+         AND json_extract(detail, '$.jobKind') = ?`
+    )
+    .get(id, kind) as { status: NeighborRunEntry["status"]; detail: string | null } | undefined;
+  if (!row) return null;
+  try {
+    const detail = row.detail ? (JSON.parse(row.detail) as { log?: unknown }) : {};
+    const lines = Array.isArray(detail.log) ? detail.log.filter((line): line is string => typeof line === "string") : [];
+    return { status: row.status, lines };
+  } catch {
+    return { status: row.status, lines: [] };
+  }
 }
 
 // ---------------------------------------------------------------------

@@ -396,6 +396,8 @@ export function AutoRunSettings({
   extraNote,
   saveState,
   runs,
+  today,
+  effective,
   confirmed,
   dirty,
   error,
@@ -414,6 +416,16 @@ export function AutoRunSettings({
   extraNote?: string;
   saveState?: "saving" | "saved" | "error" | null;
   runs?: AutomationRunEntry[];
+  // 서버 확인값 기준 "실제로 이렇게 돕니다" — 오늘 시작 예정 시각과 실행 시 적용되는 간격·목표 범위.
+  today?: { date: string; plannedAt: string | null; rest: boolean; planned: boolean; offsetMaxMin: number } | null;
+  effective?: {
+    countBase: number;
+    countMin: number;
+    countMax: number;
+    intervalConfigured: number;
+    intervalMin: number;
+    intervalSeconds: number;
+  } | null;
   confirmed: { enabled: boolean; hour: number; minute: number };
   dirty: boolean;
   error?: string;
@@ -487,7 +499,28 @@ export function AutoRunSettings({
             {autoKeyword.at && ` · ${autoKeyword.at.slice(0, 16).replace("T", " ")}`}
           </div>
         )}
-        <div>자동실행 목표는 설정값 ±5 범위에서 정해집니다(최소 1). 간격은 하트 최소 15초, 댓글·신청 최소 30초가 적용됩니다.</div>
+        {confirmed.enabled && today && (
+          <div className="font-medium text-violet-700 dark:text-violet-300">
+            {today.rest
+              ? "오늘은 휴식일 — 건너뜁니다(매일 1/7 확률)."
+              : today.plannedAt
+                ? `오늘 실제 시작 예정 ${today.plannedAt} (기준 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} + 랜덤 지연, 매일 새로 뽑음)`
+                : `오늘 시작 예정: 기준 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} 뒤 0~${today.offsetMaxMin}분 안(랜덤 지연은 당일 첫 확인 때 뽑힘)`}
+            {lastRunDate === today.date && " · 오늘 실행분은 처리됨"}
+          </div>
+        )}
+        {effective ? (
+          <div>
+            자동실행 실제 적용값(서버 저장 설정 기준): 목표 {effective.countMin}~{effective.countMax} 중 랜덤(설정 {effective.countBase}, ±5)
+            {" · "}간격 {effective.intervalSeconds}초
+            {effective.intervalSeconds !== effective.intervalConfigured
+              ? ` (설정 ${effective.intervalConfigured}초는 최소 ${effective.intervalMin}초로 올림)`
+              : ` (최소 ${effective.intervalMin}초)`}
+            . 수동 실행은 설정값 그대로 적용됩니다.
+          </div>
+        ) : (
+          <div>자동실행 목표는 설정값 ±5 범위에서 정해집니다(최소 1). 간격은 하트 최소 15초, 댓글·신청 최소 30초가 적용됩니다.</div>
+        )}
         <div role="status" aria-live="polite" className={dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
           {saving ? "설정 저장 중..." : dirty ? "변경사항 미저장. 자동실행에는 서버에 저장된 설정이 적용됩니다." : saveState === "saved" ? "설정 저장 완료" : "입력값이 서버 확인값과 같습니다."}
         </div>
@@ -572,7 +605,11 @@ function runTimeRange(run: AutomationRunEntry): string {
 }
 
 function hm(d: Date): string {
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
 }
 
 function durationLabel(ms: number): string {

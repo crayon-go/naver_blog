@@ -11,6 +11,25 @@ export const SCHEDULE_KINDS: ScheduleKind[] = [
   "neighbor-feed-like", "neighbor-search-like", "neighbor-comment", "neighbor-search-comment", "neighbor-request",
 ];
 
+// 서버가 계산해 내려주는 "실제로 이렇게 돕니다" — 오늘 시작 예정 시각과 실행 시 적용되는 간격·목표 범위.
+export interface ScheduleTodayPlan {
+  date: string;
+  plannedAt: string | null;
+  rest: boolean;
+  planned: boolean;
+  offsetMaxMin: number;
+}
+
+export interface ScheduleEffective {
+  countKey: string;
+  countBase: number;
+  countMin: number;
+  countMax: number;
+  intervalConfigured: number;
+  intervalMin: number;
+  intervalSeconds: number;
+}
+
 export interface ScheduleInfo {
   kind: ScheduleKind;
   enabled: boolean;
@@ -20,6 +39,8 @@ export interface ScheduleInfo {
   lastRunDate: string | null;
   lastKeyword: string | null;
   lastKeywordAt: string | null;
+  today?: ScheduleTodayPlan;
+  effective?: ScheduleEffective;
 }
 
 // Defaults for missing persisted fields match automation-schedule.ts. Saved values stay unchanged.

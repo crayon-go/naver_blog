@@ -17,9 +17,9 @@
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
 
 import { db, getSettings, setSetting } from "./db";
-import { listRecentOperations, logOperation } from "./operation-log";
-import { runningNeighborJob, type NeighborRunEntry } from "./neighbor-job";
-import { startPublishJob, runningPublishJob } from "./publish-job";
+import { listOperationsBetween, listRecentOperations, logOperation, type OperationLogRow } from "./operation-log";
+import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
+import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
 import { nextPublishingDate } from "./scheduler";
 import { publishDayBudget, type PublishScope } from "./publish-scope";
@@ -145,7 +145,7 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
     return {
       id: row.id,
       // warn = 일부 단계 실패지만 완주는 했다 — note에 사유가 붙으니 완료로 분류.
-      status: row.status === "failed" ? "failed" : "success",
+      status: row.status === "failed" ? "failed" : row.status === "cancelled" ? "cancelled" : "success",
       message: row.message,
       startedAt: typeof detail.startedAt === "string" ? detail.startedAt : null,
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
@@ -174,6 +174,65 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
     });
   }
   return entries.slice(0, limit);
+}
+
+// 실행 로그 보기 — 자동 운전은 job 히스토리가 없으므로 발행 파이프라인 operation_logs를
+// 실행 구간(startedAt~endedAt)으로 잘라 보여준다. id -1 = 지금 진행 중.
+export function getAutopilotRunLog(id: number): NeighborRunLog | null {
+  const kinds: OperationLogRow["kind"][] = ["publish", "draft", "images"];
+  if (id === -1) {
+    if (!isAutopilotRunning()) return null;
+    const startedAt = globalThis.__autopilotStartedAt__;
+    const rows = startedAt ? listOperationsBetween(kinds, new Date(startedAt).toISOString(), null) : listRecentOperations(kinds, 12).reverse();
+    return { status: "running", lines: rows.map(operationLine) };
+  }
+  const row = db()
+    .prepare(
+      `SELECT status, detail FROM operation_logs
+       WHERE id = ? AND kind = 'publish' AND json_extract(detail, '$.jobKind') = 'autopilot'`
+    )
+    .get(id) as { status: string; detail: string | null } | undefined;
+  if (!row) return null;
+  let detail: { startedAt?: unknown; endedAt?: unknown } = {};
+  try {
+    detail = row.detail ? (JSON.parse(row.detail) as typeof detail) : {};
+  } catch {
+    detail = {};
+  }
+  const startedAt = typeof detail.startedAt === "string" ? detail.startedAt : null;
+  const endedAt = typeof detail.endedAt === "string" ? detail.endedAt : null;
+  const status: NeighborRunLog["status"] = row.status === "failed" ? "failed" : row.status === "cancelled" ? "cancelled" : "success";
+  if (!startedAt) return { status, lines: [] };
+  return { status, lines: listOperationsBetween(kinds, startedAt, endedAt).map(operationLine) };
+}
+
+// created_at은 SQLite CURRENT_TIMESTAMP(UTC) — 로컬 HH:MM:SS로.
+function operationLine(row: OperationLogRow): string {
+  const d = new Date(row.createdAt.includes("T") ? row.createdAt : `${row.createdAt.replace(" ", "T")}Z`);
+  const time = Number.isNaN(d.getTime())
+    ? row.createdAt.slice(11, 19)
+    : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+  const prefix = row.status === "failed" ? "오류: " : row.status === "warn" ? "주의: " : "";
+  return `${time} [${row.kind}] ${prefix}${row.message}`;
+}
+
+// 사용자 중지 요청 — 진행 중 단계까지만 처리하고 이후 단계는 건너뛴다. 새 초안·이미지 생성은
+// 더 시작하지 않고(canLaunchGeneration), 예약 등록 job은 즉시 취소 요청한다.
+export function requestAutopilotStop(): boolean {
+  if (!isAutopilotRunning()) return false;
+  if (globalThis.__autopilotStopRequested__) return true;
+  globalThis.__autopilotStopRequested__ = true;
+  cancelPublishJob();
+  logOperation({
+    kind: "publish",
+    status: "progress",
+    message: "자동 운전 중지 요청 — 진행 중인 단계까지만 처리하고 이후 단계는 건너뜁니다.",
+  });
+  return true;
+}
+
+function stopRequested(): boolean {
+  return globalThis.__autopilotStopRequested__ === true;
 }
 
 export interface AutopilotStatusRow {
@@ -356,6 +415,8 @@ declare global {
   // 진행 중 실행의 시작 시각(ms) — 현황 패널의 경과 시간 표시용.
   var __autopilotStartedAt__: number | undefined;
   var __autopilotExecuting__: boolean | undefined;
+  // 사용자가 '중지'를 눌렀다 — 실행 시작 시 초기화, 단계 사이마다 확인.
+  var __autopilotStopRequested__: boolean | undefined;
 }
 
 export function startAutopilotTicker() {
@@ -414,6 +475,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
 }, now: Date = new Date()) {
   if (globalThis.__autopilotExecuting__) return;
   globalThis.__autopilotExecuting__ = true;
+  globalThis.__autopilotStopRequested__ = false;
   const startedAtMs = Date.now();
   const stageElapsedMs: Record<string, number> = {};
   const generation = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
@@ -464,7 +526,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     try {
       for (let attempt = 1; attempt <= 3; attempt++) {
         const need = Math.min(10, Math.max(0, publishDayBudget(scope).newRemaining - selected.length));
-        if (need === 0 || !canLaunchGeneration(generation)) break;
+        if (need === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
         const before = new Set(loadPendingTopics().map((topic) => topic.id));
         const suggestedIds = await services.runSuggest(need);
         const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
@@ -491,7 +553,9 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     // ② queued 토픽 → 초안 + 썸네일 생성 ---------------------------------------
     stageStarted = Date.now();
     try {
-      const drafts = await generateSelectedTopics(services, selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim())), generation, scope);
+      const drafts = stopRequested()
+        ? { total: 0, failed: 0 }
+        : await generateSelectedTopics(services, selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim())), generation, scope);
       counts.drafted = drafts.total - drafts.failed;
       counts.draftFailed += drafts.failed;
       if (drafts.failed > 0) hasFailures = true;
@@ -512,7 +576,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     stageStarted = Date.now();
     scope.topicIds = scope.topicIds.slice(0, publishDayBudget(scope).newRemaining);
     try {
-      const { promoted, held } = runningPublishJob()
+      const { promoted, held } = runningPublishJob() || stopRequested()
         ? { promoted: 0, held: 0 }
         : promoteReviewToDone(scope.topicIds);
       counts.promoted = promoted;
@@ -538,7 +602,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     try {
       const budget = publishDayBudget(scope);
       if (runningPublishJob()) throw new Error("예약발행 양보: 다른 발행 작업이 실행 중입니다.");
-      const summary: PublishJobSummary = budget.remoteRemaining > 0 && (budget.pending > 0 || scope.topicIds.length > 0)
+      const summary: PublishJobSummary = !stopRequested() && budget.remoteRemaining > 0 && (budget.pending > 0 || scope.topicIds.length > 0)
         ? await services.runPublishViaJob(scope)
         : { success: 0, failed: 0, total: 0 };
       counts.published = summary.success;
@@ -552,10 +616,11 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     }
     stageElapsedMs.registration = Date.now() - stageStarted;
 
+    const stopped = stopRequested();
     logOperation({
       kind: "publish",
-      status: hasFailures ? "warn" : "success",
-      message: hasFailures ? "자동 운전 종료(일부 단계 실패)" : "자동 운전 종료",
+      status: stopped ? "cancelled" : hasFailures ? "warn" : "success",
+      message: stopped ? "자동 운전 중지됨(사용자 요청)" : hasFailures ? "자동 운전 종료(일부 단계 실패)" : "자동 운전 종료",
       // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
       detail: {
         jobKind: "autopilot",
@@ -666,6 +731,10 @@ interface GenerationRun {
 
 function canLaunchGeneration(run: GenerationRun): boolean {
   if (run.paused) return false;
+  if (stopRequested()) {
+    run.paused = true;
+    return false;
+  }
   const foreignJob = findRunningJob((job) => (job.kind === "draft" || job.kind === "thumbnails") && !run.jobs.has(job));
   const foreignLease = [...(globalThis.__draftImageLocks__?.values() ?? [])].some((lease) => !run.leases.has(lease));
   if (foreignJob || foreignLease || runningPublishJob()) {

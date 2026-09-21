@@ -173,6 +173,82 @@ export const SCHEDULE_COUNT_PARAM: Record<NeighborJobKind, { key: string; fallba
   "neighbor-comment": { key: "visitCount", fallback: 10 },
   "neighbor-search-comment": { key: "visitCount", fallback: 5 },
 };
+export const SCHEDULE_COUNT_SPREAD = 5;
+
+// kind별 간격 하한(2026-09-03 보호조치 잠금 후 도입) — 자동실행은 UI 설정이 더 짧아도 이 아래로 내려가지 않는다.
+export const SCHEDULE_INTERVAL: Record<NeighborJobKind, { min: number; fallback: number }> = {
+  "neighbor-request": { min: MIN_REQUEST_INTERVAL_SECONDS, fallback: 60 },
+  "neighbor-feed-like": { min: MIN_LIKE_INTERVAL_SECONDS, fallback: DEFAULT_LIKE_INTERVAL_SECONDS },
+  "neighbor-search-like": { min: MIN_LIKE_INTERVAL_SECONDS, fallback: DEFAULT_LIKE_INTERVAL_SECONDS },
+  "neighbor-comment": { min: MIN_COMMENT_INTERVAL_SECONDS, fallback: DEFAULT_COMMENT_INTERVAL_SECONDS },
+  "neighbor-search-comment": { min: MIN_COMMENT_INTERVAL_SECONDS, fallback: DEFAULT_COMMENT_INTERVAL_SECONDS },
+};
+
+export function effectiveIntervalSeconds(kind: NeighborJobKind, raw: unknown): number {
+  const { min, fallback } = SCHEDULE_INTERVAL[kind];
+  return Math.max(min, parseIntervalSeconds(raw, fallback));
+}
+
+function baseTargetCount(kind: NeighborJobKind, params: Record<string, unknown>): number {
+  const counter = SCHEDULE_COUNT_PARAM[kind];
+  return Math.max(1, Math.floor(Number(params[counter.key])) || counter.fallback);
+}
+
+// UI에 보여주는 "실제로 이렇게 돕니다" 뷰 — 설정값과 실행값이 달라 보이는 세 가지
+// (시작 지연·간격 하한·목표 ±5)를 숫자로 드러낸다. 설정값 자체는 건드리지 않는다.
+export interface AutomationScheduleView extends AutomationSchedule {
+  today: {
+    date: string;
+    // 오늘 계획이 뽑혔으면 실제 시작 예정 시각(HH:MM). 아직이면 null(기준 시각 뒤 0~50분 안).
+    plannedAt: string | null;
+    rest: boolean;
+    planned: boolean;
+    offsetMaxMin: number;
+  };
+  effective: {
+    countKey: string;
+    countBase: number;
+    countMin: number;
+    countMax: number;
+    intervalConfigured: number;
+    intervalMin: number;
+    intervalSeconds: number;
+  };
+}
+
+export function describeSchedule(schedule: AutomationSchedule, now: Date = new Date()): AutomationScheduleView {
+  const today = todayLocal(now);
+  const planned = schedule.dayPlanDate === today;
+  const plannedMinutes = (schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin) % (24 * 60);
+  const countBase = baseTargetCount(schedule.kind, schedule.params);
+  const { min: intervalMin, fallback } = SCHEDULE_INTERVAL[schedule.kind];
+  const intervalConfigured = parseIntervalSeconds(schedule.params.intervalSeconds, fallback);
+  return {
+    ...schedule,
+    today: {
+      date: today,
+      plannedAt: planned && !schedule.dayPlanRest
+        ? `${String(Math.floor(plannedMinutes / 60)).padStart(2, "0")}:${String(plannedMinutes % 60).padStart(2, "0")}`
+        : null,
+      rest: planned && schedule.dayPlanRest,
+      planned,
+      offsetMaxMin: START_OFFSET_MAX_MIN,
+    },
+    effective: {
+      countKey: SCHEDULE_COUNT_PARAM[schedule.kind].key,
+      countBase,
+      countMin: Math.max(1, countBase - SCHEDULE_COUNT_SPREAD),
+      countMax: countBase + SCHEDULE_COUNT_SPREAD,
+      intervalConfigured,
+      intervalMin,
+      intervalSeconds: Math.max(intervalMin, intervalConfigured),
+    },
+  };
+}
+
+export function listScheduleViews(now: Date = new Date()): AutomationScheduleView[] {
+  return SCHEDULE_KINDS.map((kind) => describeSchedule(getSchedule(kind), now));
+}
 
 // ---------------------------------------------------------------------
 // 실행 엔진
@@ -202,8 +278,7 @@ export function startAutomationScheduleTicker() {
   console.log("[automation-schedule] 자동실행 ticker 시작 (1분 간격)");
 }
 
-function todayLocal(): string {
-  const now = new Date();
+function todayLocal(now: Date = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
@@ -282,8 +357,9 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
 
   // 목표 수(신청 수·하트 수·방문 수)는 매일 같은 숫자로 돌지 않도록 ±5 랜덤화 — 5종 공통.
   const counter = SCHEDULE_COUNT_PARAM[kind];
-  const baseCount = Math.max(1, Math.floor(Number(params[counter.key])) || counter.fallback);
-  params[counter.key] = randomizedTargetCount(baseCount);
+  params[counter.key] = randomizedTargetCount(baseTargetCount(kind, params), SCHEDULE_COUNT_SPREAD);
+  // 간격 하한은 여기서 한 번만 적용 — 러너와 시작 로그(detail)가 같은 값을 본다.
+  params.intervalSeconds = effectiveIntervalSeconds(kind, params.intervalSeconds);
 
   try {
     await runScheduleJob(kind, params, today);
@@ -341,8 +417,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
           return runNeighborRequests({
             keyword: String(params.keyword ?? ""),
             limit: Number(params.limit ?? 30),
-            // 2026-09-03: 하한 도입. UI 설정이 더 짧아도 최소 간격 아래로는 내려가지 않는다.
-            intervalSeconds: Math.max(MIN_REQUEST_INTERVAL_SECONDS, Number(params.intervalSeconds ?? 60)),
+            intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             groupName: String(params.groupName ?? "그룹1"),
             messages: Array.isArray(params.messages) ? (params.messages as string[]) : [],
             signal,
@@ -351,10 +426,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
         case "neighbor-feed-like":
           return runNeighborFeedLikes({
             targetCount: Number(params.targetCount ?? 20),
-            intervalSeconds: Math.max(
-              MIN_LIKE_INTERVAL_SECONDS,
-              parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS)
-            ),
+            intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,
           });
@@ -362,10 +434,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
           return runSearchLikes({
             keyword: String(params.keyword ?? ""),
             targetCount: Number(params.targetCount ?? 20),
-            intervalSeconds: Math.max(
-              MIN_LIKE_INTERVAL_SECONDS,
-              parseIntervalSeconds(params.intervalSeconds, DEFAULT_LIKE_INTERVAL_SECONDS)
-            ),
+            intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,
           });
@@ -384,10 +453,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
             // AI 댓글이 기본 — 템플릿 재사용은 유니크 문구 27개/550건 사고의 원인(2026-07 감사).
             aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
-            intervalSeconds: Math.max(
-              MIN_COMMENT_INTERVAL_SECONDS,
-              parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS)
-            ),
+            intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,
           });
@@ -398,10 +464,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
             visitCount: Number(params.visitCount ?? 5),
             commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
             aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
-            intervalSeconds: Math.max(
-              MIN_COMMENT_INTERVAL_SECONDS,
-              parseIntervalSeconds(params.intervalSeconds, DEFAULT_COMMENT_INTERVAL_SECONDS)
-            ),
+            intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,
           });
@@ -424,7 +487,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
     logOperation({
       kind: "neighbor",
       status: "started",
-      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄(오늘 지연 ${getSchedule(kind).dayPlanOffsetMin}분), 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개`,
+      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄(오늘 지연 ${getSchedule(kind).dayPlanOffsetMin}분), 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개, 간격 ${params.intervalSeconds}초`,
       // 문구 배열(messages·commentTemplates)은 로그에 담지 않는다 — 스칼라 설정만.
       detail: Object.fromEntries(Object.entries(params).filter(([, v]) => !Array.isArray(v))),
     });

@@ -68,7 +68,7 @@ import {
 } from "../src/lib/draft-image-lock";
 import { classifyImageJobResult } from "../src/lib/image-job-result";
 import { startPublishJob } from "../src/lib/publish-job";
-import { listNeighborRuns, neighborJobKey, startNeighborJob } from "../src/lib/neighbor-job";
+import { getNeighborRunLog, listNeighborRuns, neighborJobKey, neighborJobLogLines, startNeighborJob } from "../src/lib/neighbor-job";
 import { POST as regenerateDraftImage } from "../src/app/api/drafts/[id]/body-images/regenerate/route";
 import { DELETE as deleteDraftImages } from "../src/app/api/drafts/[id]/thumbnails/route";
 import Database from "better-sqlite3";
@@ -181,7 +181,7 @@ import {
 } from "../src/lib/topic-intent-balance";
 import type { KeywordVolume } from "../src/lib/naver-searchad";
 import { mixKeywords as mixNeighborKeywords } from "../src/lib/neighbor-keywords";
-import { randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import { describeSchedule, effectiveIntervalSeconds, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
 type TestFn = () => void | Promise<void>;
@@ -326,6 +326,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
+  { name: "automation-schedule: describeSchedule exposes today's planned start and effective interval/target", fn: testDescribeSchedule },
+  { name: "neighbor-job: run log is readable while running and persisted on finish", fn: testNeighborRunLog },
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
@@ -5635,10 +5637,12 @@ async function testAutomationIntervalContract() {
   }
   const schedule = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
   assert.equal(
-    schedule.match(/parseIntervalSeconds\(params\.intervalSeconds/g)?.length,
-    4,
-    "자동실행 4종(하트 2종·댓글 2종) 모두 간격을 넘겨야 한다"
+    schedule.match(/intervalSeconds: effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/g)?.length,
+    5,
+    "자동실행 5종 모두 하한이 적용된 간격을 넘겨야 한다"
   );
+  // 하한은 실행 전에 params에 한 번 반영된다 — 러너와 시작 로그가 같은 값을 본다.
+  assert.match(schedule, /params\.intervalSeconds = effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/);
 }
 
 // 자동실행 목표 수 랜덤화 — 설정 80이면 실제 목표는 75~85 사이, 최소 1 미만으로는 안 떨어진다.
@@ -5663,6 +5667,95 @@ async function testRandomizedTargetCount() {
   // 실행 엔진이 실제로 랜덤화를 태우는지 소스 계약으로 고정.
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
   assert.match(source, /params\[counter\.key\] = randomizedTargetCount\(/, "스케줄 실행이 목표 수를 랜덤화해야 한다");
+}
+
+// 설정값과 실행값이 달라 보이는 세 가지(시작 지연·간격 하한·목표 ±5)를 UI가 숫자로 받는다(2026-09-22).
+function testDescribeSchedule() {
+  const now = new Date(2026, 8, 22, 8, 36);
+  const base = {
+    kind: "neighbor-request" as const, enabled: true, hour: 8, minute: 0,
+    params: { limit: 70, intervalSeconds: 10 },
+    lastRunDate: null, lastKeyword: null, lastKeywordAt: null,
+    dayPlanDate: "2026-09-22", dayPlanOffsetMin: 25, dayPlanRest: false,
+  };
+  const planned = describeSchedule(base, now);
+  assert.equal(planned.today.plannedAt, "08:25", "기준 08:00 + 지연 25분");
+  assert.equal(planned.today.planned, true);
+  assert.equal(planned.today.rest, false);
+  assert.deepEqual(
+    { ...planned.effective },
+    { countKey: "limit", countBase: 70, countMin: 65, countMax: 75, intervalConfigured: 10, intervalMin: 30, intervalSeconds: 30 }
+  );
+
+  const unplanned = describeSchedule({ ...base, dayPlanDate: "2026-09-21" }, now);
+  assert.equal(unplanned.today.plannedAt, null, "오늘 계획이 아직 없으면 예정 시각 없음");
+  assert.equal(unplanned.today.planned, false);
+  assert.equal(unplanned.today.offsetMaxMin, 50);
+
+  const rest = describeSchedule({ ...base, dayPlanRest: true }, now);
+  assert.equal(rest.today.rest, true);
+  assert.equal(rest.today.plannedAt, null);
+
+  const late = describeSchedule({ ...base, hour: 23, minute: 30, dayPlanOffsetMin: 45 }, now);
+  assert.equal(late.today.plannedAt, "00:15", "자정을 넘기면 시각만 감는다");
+
+  assert.equal(effectiveIntervalSeconds("neighbor-feed-like", 5), 15, "하트 하한 15초");
+  assert.equal(effectiveIntervalSeconds("neighbor-feed-like", 40), 40, "하한보다 길면 그대로");
+  assert.equal(effectiveIntervalSeconds("neighbor-comment", "abc"), 40, "잘못된 값은 기본값(40초)");
+  assert.equal(describeSchedule({ ...base, params: { limit: 3, intervalSeconds: 60 } }, now).effective.countMin, 1, "목표 하한 1");
+}
+
+// 실행 로그 — 진행 중엔 job 히스토리에서, 끝난 뒤엔 종료 로그 detail.log에서 같은 줄을 읽는다.
+// (startNeighborJob은 실제 네이버 세션 확인을 타므로 job 레지스트리와 종료 로그 행을 직접 만든다.)
+async function testNeighborRunLog() {
+  const kind = "neighbor-search-like" as const;
+  const key = neighborJobKey(kind);
+  removeJob(key);
+  const { job } = getOrCreateJob(key, kind, { withHistory: true });
+  const conn = db();
+  let rowId: number | null = null;
+  try {
+    emitProgress(job, "start", { keyword: "테스트", targetCount: 3 });
+    emitProgress(job, "step", { message: "검색 1페이지 접속" });
+    emitProgress(job, "candidate", { index: 1, blogId: "someblog" });
+    emitProgress(job, "result", { status: "liked", message: "하트 완료" });
+    emitProgress(job, "summary", { summary: { liked: 1 } });
+
+    const live = getNeighborRunLog(kind, -1);
+    assert.ok(live && live.status === "running", "진행 중 로그");
+    const text = live!.lines.join("\n");
+    assert.match(text, /시작 — 키워드 '테스트' · 목표 3개/);
+    assert.match(text, /검색 1페이지 접속/);
+    assert.match(text, /후보 1: someblog/);
+    assert.match(text, /하트 완료 — 하트 완료/);
+    assert.doesNotMatch(text, /summary/, "summary 이벤트는 줄로 만들지 않는다");
+    assert.equal(live!.lines.length, 4);
+    assert.ok(live!.lines.every((line) => /^\d{2}:\d{2}:\d{2} /.test(line)), "시각 접두");
+    assert.deepEqual(neighborJobLogLines(job), live!.lines, "종료 로그에 굳히는 줄과 같은 포맷");
+
+    // 종료 로그 행 — startNeighborJob의 runStamp()가 남기는 모양(detail.jobKind + log).
+    rowId = Number(
+      conn.prepare("INSERT INTO operation_logs (kind, status, message, detail) VALUES ('neighbor', 'success', ?, ?)")
+        .run("검색 하트 완료", JSON.stringify({ jobKind: kind, startedAt: "2026-09-22T00:00:00.000Z", endedAt: "2026-09-22T00:10:00.000Z", durationMs: 600_000, log: live!.lines }))
+        .lastInsertRowid
+    );
+    const persisted = getNeighborRunLog(kind, rowId);
+    assert.ok(persisted && persisted.status === "success");
+    assert.deepEqual(persisted!.lines, live!.lines, "진행 중 로그와 종료 후 로그가 같다");
+    assert.equal(getNeighborRunLog("neighbor-request", rowId), null, "다른 kind의 id로는 못 읽는다");
+    assert.equal(getNeighborRunLog(kind, 999_999_999), null, "없는 id");
+
+    emitFinal(job, "done", "done", {});
+    removeJob(key);
+    assert.equal(getNeighborRunLog(kind, -1), null, "끝난 뒤 -1은 없음");
+  } finally {
+    if (job.status === "running") emitFinal(job, "cancelled", "cancelled", { message: "테스트 정리" });
+    removeJob(key);
+    if (rowId != null) conn.prepare("DELETE FROM operation_logs WHERE id = ?").run(rowId);
+  }
+  // 실행 종료 시 로그가 detail에 굳혀지는지 소스 계약으로 고정.
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/neighbor-job.ts"), "utf8");
+  assert.match(source, /log: neighborJobLogLines\(job\),/, "종료 로그 detail에 진행 로그를 남겨야 한다");
 }
 
 // 이웃 공유 락 — 이웃 자동화끼리는 겹쳐 돌고, 발행 같은 배타 작업과는 상호 배제(2026-08-30).

@@ -662,6 +662,8 @@ export default function NeighborsPage() {
         onRestore={() => restoreSchedule(kind)}
         onReload={() => void loadSchedules()}
         runs={scheduleRuns[kind]}
+        today={confirmed.today ?? null}
+        effective={confirmed.effective ?? null}
       />
     );
   }
