@@ -37,10 +37,9 @@ import { CommentSkippedError, hasCommentedOnPost, hasRecentSearchCommentForBlog,
 import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
 import { classifyBuddyAddText } from "../src/lib/naver-neighbor";
 import {
-  COMMENT_JITTER_MS,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   DEFAULT_LIKE_INTERVAL_SECONDS,
-  LIKE_JITTER_MS,
+  INTERVAL_JITTER_MS,
   intervalRangeLabel,
   parseIntervalSeconds,
   waitInterval,
@@ -5594,9 +5593,9 @@ async function testAutomationIntervalContract() {
   assert.equal(parseIntervalSeconds(undefined, 2), 2);
 
   // 표시 라벨은 설정값 + 지터 상한 범위 — 화면 문구와 진행 로그가 같은 계산을 쓴다.
-  // 2026-09-03 보호조치 후 기본 간격 상향(2/4초 → 20/40초). 사람이 글을 읽는 속도를 흉내 내는 값이다.
-  assert.equal(intervalRangeLabel(DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS), "20~35초");
-  assert.equal(intervalRangeLabel(DEFAULT_COMMENT_INTERVAL_SECONDS, COMMENT_JITTER_MS), "40~60초");
+  // 2026-09-03 보호조치 후 기본 간격 상향(2/4초 → 20/40초). 지터는 2026-09-22부터 전 종류 0~10초.
+  assert.equal(intervalRangeLabel(DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS), "20~30초");
+  assert.equal(intervalRangeLabel(DEFAULT_COMMENT_INTERVAL_SECONDS, INTERVAL_JITTER_MS), "40~50초");
   assert.equal(intervalRangeLabel(0, 0), "0~0초");
 
   // 지터 없는 0초는 즉시 통과해야 한다(간격 0 설정이 무한 대기로 오해되면 안 됨).
@@ -5639,9 +5638,9 @@ async function testAutomationIntervalContract() {
   assert.equal(
     schedule.match(/intervalSeconds: effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/g)?.length,
     5,
-    "자동실행 5종 모두 하한이 적용된 간격을 넘겨야 한다"
+    "자동실행 5종 모두 정규화된 간격을 넘겨야 한다"
   );
-  // 하한은 실행 전에 params에 한 번 반영된다 — 러너와 시작 로그가 같은 값을 본다.
+  // 간격은 실행 전에 params에 한 번 정규화된다 — 러너와 시작 로그가 같은 값을 본다.
   assert.match(schedule, /params\.intervalSeconds = effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/);
 }
 
@@ -5684,23 +5683,23 @@ function testDescribeSchedule() {
   assert.equal(planned.today.rest, false);
   assert.deepEqual(
     { ...planned.effective },
-    { countKey: "limit", countBase: 70, countMin: 65, countMax: 75, intervalConfigured: 10, intervalMin: 30, intervalSeconds: 30 }
+    { countKey: "limit", countBase: 70, countMin: 65, countMax: 75, intervalConfigured: 10, intervalJitterSeconds: 10 }
   );
 
   const unplanned = describeSchedule({ ...base, dayPlanDate: "2026-09-21" }, now);
   assert.equal(unplanned.today.plannedAt, null, "오늘 계획이 아직 없으면 예정 시각 없음");
   assert.equal(unplanned.today.planned, false);
-  assert.equal(unplanned.today.offsetMaxMin, 50);
+  assert.equal(unplanned.today.offsetMaxMin, 20, "시작 지연 상한 20분(1분 단위)");
 
   const rest = describeSchedule({ ...base, dayPlanRest: true }, now);
   assert.equal(rest.today.rest, true);
   assert.equal(rest.today.plannedAt, null);
 
-  const late = describeSchedule({ ...base, hour: 23, minute: 30, dayPlanOffsetMin: 45 }, now);
-  assert.equal(late.today.plannedAt, "00:15", "자정을 넘기면 시각만 감는다");
+  const late = describeSchedule({ ...base, hour: 23, minute: 45, dayPlanOffsetMin: 20 }, now);
+  assert.equal(late.today.plannedAt, "00:05", "자정을 넘기면 시각만 감는다");
 
-  assert.equal(effectiveIntervalSeconds("neighbor-feed-like", 5), 15, "하트 하한 15초");
-  assert.equal(effectiveIntervalSeconds("neighbor-feed-like", 40), 40, "하한보다 길면 그대로");
+  assert.equal(effectiveIntervalSeconds("neighbor-feed-like", 5), 5, "하한 없음 — 설정값 그대로(랜덤 0~10초는 러너가 얹는다)");
+  assert.equal(effectiveIntervalSeconds("neighbor-request", 10), 10);
   assert.equal(effectiveIntervalSeconds("neighbor-comment", "abc"), 40, "잘못된 값은 기본값(40초)");
   assert.equal(describeSchedule({ ...base, params: { limit: 3, intervalSeconds: 60 } }, now).effective.countMin, 1, "목표 하한 1");
 }

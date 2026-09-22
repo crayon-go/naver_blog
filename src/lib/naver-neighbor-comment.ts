@@ -16,7 +16,7 @@ import {
 } from "./neighbor-comment-rotation";
 import { isSafeCommentText, safeCommentTemplates } from "./neighbor-template-quality";
 import {
-  COMMENT_JITTER_MS,
+  INTERVAL_JITTER_MS,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   intervalRangeLabel,
   waitInterval,
@@ -108,7 +108,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     // 새 글 없는 이웃을 넘어가며 계속 찾되, 무한정 훑지는 않는다(목표의 3배까지).
     const maxVisits = Math.min(buddies.length, commentTarget * 3);
     // 이웃 1명당 소요 = 글 진입·댓글 작성 약 12초 + 설정 간격 + 지터 평균.
-    const secondsPerBuddy = 12 + intervalSeconds + COMMENT_JITTER_MS / 2000;
+    const secondsPerBuddy = 12 + intervalSeconds + INTERVAL_JITTER_MS / 2000;
     if (targetOrder === "list" && input.visitAll) {
       input.onEvent?.({
         type: "step",
@@ -122,7 +122,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     }
     input.onEvent?.({
       type: "step",
-      message: `이웃 사이 간격 ${intervalRangeLabel(intervalSeconds, COMMENT_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+      message: `이웃 사이 간격 ${intervalRangeLabel(intervalSeconds, INTERVAL_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
     });
     let consecutiveFailures = 0;
     let stoppedEarly = false;
@@ -200,7 +200,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
       if (summary.commented < commentTarget && summary.visited < maxVisits && i < buddies.length - 1) {
         await waitInterval({
           seconds: posted ? intervalSeconds : Math.min(intervalSeconds, 6),
-          jitterMs: posted ? COMMENT_JITTER_MS : 6_000,
+          jitterMs: posted ? INTERVAL_JITTER_MS : 6_000,
           signal: input.signal,
           abortMessage: "댓글 자동화 작업이 취소되었습니다.",
         });

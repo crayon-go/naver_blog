@@ -22,7 +22,7 @@ import {
 } from "./neighbor-comment-attempt-history";
 import { isSafeCommentText } from "./neighbor-template-quality";
 import {
-  COMMENT_JITTER_MS,
+  INTERVAL_JITTER_MS,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   intervalRangeLabel,
   waitInterval,
@@ -108,7 +108,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     input.onEvent?.({ type: "step", message: `검색 결과 글 ${feeder.size()}개 수집 (부족하면 추가 수집)` });
     input.onEvent?.({
       type: "step",
-      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, COMMENT_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, INTERVAL_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
     });
 
     // 댓글(commented) 수가 목표에 도달할 때까지 반복. 비정상 상황 대비 방문 수 안전 상한.
@@ -212,7 +212,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       // 댓글은 스팸 판정 위험이 커서 글 사이 간격을 UI 설정값 + 랜덤 지터로 둔다.
       await waitInterval({
         seconds: intervalSeconds,
-        jitterMs: COMMENT_JITTER_MS,
+        jitterMs: INTERVAL_JITTER_MS,
         signal: input.signal,
         abortMessage: ABORT_MESSAGE,
       });

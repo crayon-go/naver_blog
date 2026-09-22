@@ -12,6 +12,7 @@ import {
   todayRequestCount,
 } from "./neighbor-job";
 import { isSafeCommentText } from "./neighbor-template-quality";
+import { INTERVAL_JITTER_MS, pickIntervalMs, waitInterval } from "./automation-interval";
 
 const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
 
@@ -263,8 +264,13 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       }
 
       if (summary.requested >= target) break;
-      input.onEvent?.({ type: "step", message: `다음 후보까지 ${input.intervalSeconds}초 대기 (성공 ${summary.requested}/${target})` });
-      await waitWithJitter(input.intervalSeconds, input.signal);
+      // 대기 = 설정값 + 0~10초 랜덤. 실제 뽑힌 값을 로그에 적어 "설정과 다르다"는 오해를 막는다.
+      const waitMs = pickIntervalMs(input.intervalSeconds, INTERVAL_JITTER_MS);
+      input.onEvent?.({
+        type: "step",
+        message: `다음 후보까지 ${Math.round(waitMs / 1000)}초 대기 (설정 ${input.intervalSeconds}초 + 랜덤, 성공 ${summary.requested}/${target})`,
+      });
+      await waitInterval({ ms: waitMs, signal: input.signal, abortMessage: "서로이웃 신청 작업이 취소되었습니다." });
     }
 
     input.onEvent?.({ type: "summary", summary });
@@ -755,19 +761,3 @@ function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new Error("서로이웃 신청 작업이 취소되었습니다.");
 }
 
-async function waitWithJitter(seconds: number, signal?: AbortSignal) {
-  // 0~20초 지터(2026-09-03, 종전 0~5초). 신청 사이 간격이 일정하면 그 자체가 봇 시그니처다.
-  const jitter = Math.floor(Math.random() * 20_000);
-  const ms = Math.max(0, seconds * 1000 + jitter);
-  await new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error("서로이웃 신청 작업이 취소되었습니다."));
-      return;
-    }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(timer);
-      reject(new Error("서로이웃 신청 작업이 취소되었습니다."));
-    }, { once: true });
-  });
-}

@@ -4,7 +4,7 @@ import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { hasRecentLikeHistory, normalizePostIdentity, recordLikeHistory } from "./neighbor-like-history";
-import { DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
+import { DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
 import fs from "node:fs";
 
 export interface NeighborLikeInput {
@@ -47,7 +47,7 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
     const page = await context.newPage();
     input.onEvent?.({
       type: "step",
-      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, LIKE_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, INTERVAL_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
     });
     // 연속 실패 회로 차단기 — 검색 하트(naver-search-like.ts)와 동일. 단, 실패는 렌더 단위로
     // 뭉치므로(예: 한 페이지 10개 통째 실패) 페이지 진입마다 0으로 리셋한다.
@@ -151,7 +151,7 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
         // 실패 직후엔 살짝 더 쉬어(백오프) 일시적 부하/지연을 흘려보낸다.
         await waitInterval({
           seconds: intervalSeconds,
-          jitterMs: LIKE_JITTER_MS,
+          jitterMs: INTERVAL_JITTER_MS,
           extraMs: result.status === "failed" ? 1500 : 0,
           signal: input.signal,
           abortMessage: ABORT_MESSAGE,

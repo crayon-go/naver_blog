@@ -6,10 +6,12 @@
 //   - tick마다 enabled 스케줄 중 실행 시각이 지났고 오늘 아직 안 돈 것을 전부 시작한다.
 //   - (2026-09-03 보호조치 잠금 후) 자동화는 한 번에 하나만 돈다. 다른 자동화가 진행 중이면 시각이
 //     지났어도 끝날 때까지 기다린다 — 겹치면 계정 활동 밀도가 두 배가 된다. (08-30의 "겹침 허용"을 되돌림.)
-//   - 시작 시각은 매일 0~50분 랜덤 지연(day plan) — 정각 :00:30에 출발하는 패턴이 09/10/12/15/17시
-//     다섯 번 반복되는 것이 09-03 잠금 전 4일간의 실제 모양이었다.
+//   - 시작 시각은 매일 0~20분 랜덤 지연(day plan, 1분 단위) — 정각 :00:30에 출발하는 패턴이
+//     09/10/12/15/17시 다섯 번 반복되는 것이 09-03 잠금 전 4일간의 실제 모양이었다.
+//     (2026-09-22 사용자 결정으로 상한 50분 → 20분.)
 //   - 자동화별로 매일 1/7 확률로 쉰다(휴식일). 매일 빠짐없이 도는 것도 사람 패턴이 아니다.
-//   - 실행 간격은 automation-interval의 최소값 아래로 내려가지 않는다(UI 설정이 더 짧아도 올린다).
+//   - 실행 간격은 UI 설정값 그대로 쓰고, 러너가 매 대기마다 0~10초 랜덤을 얹는다(automation-interval).
+//     종전(09-03)의 최소 간격 하한(하트 15초·댓글/신청 30초)은 2026-09-22 사용자 결정으로 제거.
 //   - 실행은 startNeighborJob을 그대로 사용 — 수동 실행과 동일한 이력·로그·락 규칙을 탄다.
 //   - last_run_date는 job이 실제로 만들어진 시점에 기록 — 못 돌면 오늘 다시 시도한다.
 //
@@ -33,14 +35,12 @@ import { runSearchComments } from "./naver-search-comment";
 import {
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   DEFAULT_LIKE_INTERVAL_SECONDS,
-  MIN_COMMENT_INTERVAL_SECONDS,
-  MIN_LIKE_INTERVAL_SECONDS,
-  MIN_REQUEST_INTERVAL_SECONDS,
+  INTERVAL_JITTER_MS,
   parseIntervalSeconds,
 } from "./automation-interval";
 
-// 하루 시작 지연 상한(분)과 휴식일 확률.
-const START_OFFSET_MAX_MIN = 50;
+// 하루 시작 지연 상한(분, 1분 단위 랜덤)과 휴식일 확률.
+const START_OFFSET_MAX_MIN = 20;
 const REST_DAY_PROBABILITY = 1 / 7;
 
 export const SCHEDULE_KINDS: NeighborJobKind[] = [
@@ -175,18 +175,18 @@ export const SCHEDULE_COUNT_PARAM: Record<NeighborJobKind, { key: string; fallba
 };
 export const SCHEDULE_COUNT_SPREAD = 5;
 
-// kind별 간격 하한(2026-09-03 보호조치 잠금 후 도입) — 자동실행은 UI 설정이 더 짧아도 이 아래로 내려가지 않는다.
-export const SCHEDULE_INTERVAL: Record<NeighborJobKind, { min: number; fallback: number }> = {
-  "neighbor-request": { min: MIN_REQUEST_INTERVAL_SECONDS, fallback: 60 },
-  "neighbor-feed-like": { min: MIN_LIKE_INTERVAL_SECONDS, fallback: DEFAULT_LIKE_INTERVAL_SECONDS },
-  "neighbor-search-like": { min: MIN_LIKE_INTERVAL_SECONDS, fallback: DEFAULT_LIKE_INTERVAL_SECONDS },
-  "neighbor-comment": { min: MIN_COMMENT_INTERVAL_SECONDS, fallback: DEFAULT_COMMENT_INTERVAL_SECONDS },
-  "neighbor-search-comment": { min: MIN_COMMENT_INTERVAL_SECONDS, fallback: DEFAULT_COMMENT_INTERVAL_SECONDS },
+// kind별 간격 기본값 — params에 값이 없거나 깨졌을 때만 쓴다. 하한은 없다(2026-09-22).
+export const SCHEDULE_INTERVAL_FALLBACK: Record<NeighborJobKind, number> = {
+  "neighbor-request": 60,
+  "neighbor-feed-like": DEFAULT_LIKE_INTERVAL_SECONDS,
+  "neighbor-search-like": DEFAULT_LIKE_INTERVAL_SECONDS,
+  "neighbor-comment": DEFAULT_COMMENT_INTERVAL_SECONDS,
+  "neighbor-search-comment": DEFAULT_COMMENT_INTERVAL_SECONDS,
 };
 
+// 자동실행이 러너에 넘기는 간격(초) = UI 설정값 그대로. 러너가 매 대기마다 0~10초를 얹는다.
 export function effectiveIntervalSeconds(kind: NeighborJobKind, raw: unknown): number {
-  const { min, fallback } = SCHEDULE_INTERVAL[kind];
-  return Math.max(min, parseIntervalSeconds(raw, fallback));
+  return parseIntervalSeconds(raw, SCHEDULE_INTERVAL_FALLBACK[kind]);
 }
 
 function baseTargetCount(kind: NeighborJobKind, params: Record<string, unknown>): number {
@@ -195,11 +195,11 @@ function baseTargetCount(kind: NeighborJobKind, params: Record<string, unknown>)
 }
 
 // UI에 보여주는 "실제로 이렇게 돕니다" 뷰 — 설정값과 실행값이 달라 보이는 세 가지
-// (시작 지연·간격 하한·목표 ±5)를 숫자로 드러낸다. 설정값 자체는 건드리지 않는다.
+// (시작 지연·간격 랜덤·목표 ±5)를 숫자로 드러낸다. 설정값 자체는 건드리지 않는다.
 export interface AutomationScheduleView extends AutomationSchedule {
   today: {
     date: string;
-    // 오늘 계획이 뽑혔으면 실제 시작 예정 시각(HH:MM). 아직이면 null(기준 시각 뒤 0~50분 안).
+    // 오늘 계획이 뽑혔으면 실제 시작 예정 시각(HH:MM). 아직이면 null(기준 시각 뒤 0~20분 안).
     plannedAt: string | null;
     rest: boolean;
     planned: boolean;
@@ -210,9 +210,9 @@ export interface AutomationScheduleView extends AutomationSchedule {
     countBase: number;
     countMin: number;
     countMax: number;
+    // 실제 대기는 매번 [intervalConfigured, intervalConfigured + intervalJitterSeconds] 안에서 뽑힌다.
     intervalConfigured: number;
-    intervalMin: number;
-    intervalSeconds: number;
+    intervalJitterSeconds: number;
   };
 }
 
@@ -221,8 +221,7 @@ export function describeSchedule(schedule: AutomationSchedule, now: Date = new D
   const planned = schedule.dayPlanDate === today;
   const plannedMinutes = (schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin) % (24 * 60);
   const countBase = baseTargetCount(schedule.kind, schedule.params);
-  const { min: intervalMin, fallback } = SCHEDULE_INTERVAL[schedule.kind];
-  const intervalConfigured = parseIntervalSeconds(schedule.params.intervalSeconds, fallback);
+  const intervalConfigured = effectiveIntervalSeconds(schedule.kind, schedule.params.intervalSeconds);
   return {
     ...schedule,
     today: {
@@ -240,8 +239,7 @@ export function describeSchedule(schedule: AutomationSchedule, now: Date = new D
       countMin: Math.max(1, countBase - SCHEDULE_COUNT_SPREAD),
       countMax: countBase + SCHEDULE_COUNT_SPREAD,
       intervalConfigured,
-      intervalMin,
-      intervalSeconds: Math.max(intervalMin, intervalConfigured),
+      intervalJitterSeconds: INTERVAL_JITTER_MS / 1000,
     },
   };
 }
@@ -313,7 +311,7 @@ async function tickSchedules() {
   }
 }
 
-// 오늘의 실행 계획 — 시작 지연(0~50분)과 휴식 여부를 뽑아 저장한다.
+// 오늘의 실행 계획 — 시작 지연(0~20분, 1분 단위)과 휴식 여부를 뽑아 저장한다.
 function planToday(schedule: AutomationSchedule, today: string): AutomationSchedule {
   const rest = Math.random() < REST_DAY_PROBABILITY;
   const offset = Math.floor(Math.random() * (START_OFFSET_MAX_MIN + 1));
@@ -358,7 +356,7 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
   // 목표 수(신청 수·하트 수·방문 수)는 매일 같은 숫자로 돌지 않도록 ±5 랜덤화 — 5종 공통.
   const counter = SCHEDULE_COUNT_PARAM[kind];
   params[counter.key] = randomizedTargetCount(baseTargetCount(kind, params), SCHEDULE_COUNT_SPREAD);
-  // 간격 하한은 여기서 한 번만 적용 — 러너와 시작 로그(detail)가 같은 값을 본다.
+  // 간격은 여기서 한 번 정규화 — 러너와 시작 로그(detail)가 같은 값을 본다.
   params.intervalSeconds = effectiveIntervalSeconds(kind, params.intervalSeconds);
 
   try {
@@ -487,7 +485,7 @@ function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, 
     logOperation({
       kind: "neighbor",
       status: "started",
-      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄(오늘 지연 ${getSchedule(kind).dayPlanOffsetMin}분), 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개, 간격 ${params.intervalSeconds}초`,
+      message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄(오늘 지연 ${getSchedule(kind).dayPlanOffsetMin}분), 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개, 간격 ${params.intervalSeconds}~${Number(params.intervalSeconds) + INTERVAL_JITTER_MS / 1000}초 랜덤`,
       // 문구 배열(messages·commentTemplates)은 로그에 담지 않는다 — 스칼라 설정만.
       detail: Object.fromEntries(Object.entries(params).filter(([, v]) => !Array.isArray(v))),
     });

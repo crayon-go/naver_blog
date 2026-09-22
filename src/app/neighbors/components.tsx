@@ -423,8 +423,7 @@ export function AutoRunSettings({
     countMin: number;
     countMax: number;
     intervalConfigured: number;
-    intervalMin: number;
-    intervalSeconds: number;
+    intervalJitterSeconds: number;
   } | null;
   confirmed: { enabled: boolean; hour: number; minute: number };
   dirty: boolean;
@@ -512,14 +511,10 @@ export function AutoRunSettings({
         {effective ? (
           <div>
             자동실행 실제 적용값(서버 저장 설정 기준): 목표 {effective.countMin}~{effective.countMax} 중 랜덤(설정 {effective.countBase}, ±5)
-            {" · "}간격 {effective.intervalSeconds}초
-            {effective.intervalSeconds !== effective.intervalConfigured
-              ? ` (설정 ${effective.intervalConfigured}초는 최소 ${effective.intervalMin}초로 올림)`
-              : ` (최소 ${effective.intervalMin}초)`}
-            . 수동 실행은 설정값 그대로 적용됩니다.
+            {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초 중 매번 랜덤(설정 {effective.intervalConfigured}초 + 0~{effective.intervalJitterSeconds}초).
           </div>
         ) : (
-          <div>자동실행 목표는 설정값 ±5 범위에서 정해집니다(최소 1). 간격은 하트 최소 15초, 댓글·신청 최소 30초가 적용됩니다.</div>
+          <div>자동실행 목표는 설정값 ±5 범위에서 정해집니다(최소 1). 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다.</div>
         )}
         <div role="status" aria-live="polite" className={dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
           {saving ? "설정 저장 중..." : dirty ? "변경사항 미저장. 자동실행에는 서버에 저장된 설정이 적용됩니다." : saveState === "saved" ? "설정 저장 완료" : "입력값이 서버 확인값과 같습니다."}

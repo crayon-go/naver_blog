@@ -26,8 +26,7 @@ interface ScheduleInfo {
     countMin: number;
     countMax: number;
     intervalConfigured: number;
-    intervalMin: number;
-    intervalSeconds: number;
+    intervalJitterSeconds: number;
   };
 }
 
@@ -192,7 +191,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
               ))}
             </div>
             <p className="mt-3 text-[11px] leading-snug text-zinc-400">
-              이웃 자동실행은 계정 보호를 위해 기준 시각 뒤 0~50분 랜덤 지연으로 시작하고, 목표 수는 설정값 ±5, 간격은 하트 15초·댓글/신청 30초 아래로 내려가지 않습니다(매일 1/7 확률로 휴식).
+              이웃 자동실행은 계정 보호를 위해 기준 시각 뒤 0~20분 랜덤 지연(1분 단위)으로 시작하고, 목표 수는 설정값 ±5, 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다(매일 1/7 확률로 휴식).
               자동실행 체크를 꺼도 이미 시작된 실행은 멈추지 않으니 ‘중지’를 눌러주세요.
             </p>
           </>
@@ -457,7 +456,7 @@ function LastRunText({
   );
 }
 
-// 오늘 실제 시작 예정 — 랜덤 지연이 뽑혔으면 그 시각, 아니면 기준 시각 뒤 0~50분 범위.
+// 오늘 실제 시작 예정 — 랜덤 지연이 뽑혔으면 그 시각, 아니면 기준 시각 뒤 0~20분 범위.
 function PlannedToday({ schedule }: { schedule: ScheduleInfo }) {
   const base = `${pad2(schedule.hour)}:${pad2(schedule.minute)}`;
   const plan = schedule.today;

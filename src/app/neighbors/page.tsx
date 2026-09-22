@@ -29,10 +29,9 @@ import { useAutomation, usePersistedState } from "./use-automation";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../settings-request";
 import { SCHEDULE_KINDS, scheduleValues, validSchedule, type ScheduleInfo, type ScheduleKind } from "./schedule-settings";
 import {
-  COMMENT_JITTER_MS,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   DEFAULT_LIKE_INTERVAL_SECONDS,
-  LIKE_JITTER_MS,
+  INTERVAL_JITTER_MS,
   intervalRangeLabel,
 } from "@/lib/automation-interval";
 
@@ -980,7 +979,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 {intervalRangeLabel(likeInterval, LIKE_JITTER_MS)} 랜덤 간격
+                      목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 {intervalRangeLabel(likeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                   </div>
                   <RunButton
@@ -1044,7 +1043,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 검색 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 {intervalRangeLabel(searchLikeInterval, LIKE_JITTER_MS)} 랜덤 간격
+                      키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 {intervalRangeLabel(searchLikeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                   </div>
                   <RunButton
@@ -1224,7 +1223,7 @@ export default function NeighborsPage() {
                           ? "업데이트순"
                           : "이웃추가순"}{" "}
                       ·{" "}
-                      {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, COMMENT_JITTER_MS)} 랜덤 간격
+                      {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                     <div className="mt-1 text-xs text-zinc-500">
                       이웃·검색 댓글 작성 이력이 있는 글은 건너뜁니다. 네이버에서 직접 작성한 댓글은 이력에 포함되지 않습니다.
@@ -1322,7 +1321,7 @@ export default function NeighborsPage() {
                     <div className="font-semibold">수동 검색 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
                       키워드 `{selectedKeyword}` · 댓글 {searchCommentVisitCount}개 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이{" "}
-                      {intervalRangeLabel(searchCommentInterval, COMMENT_JITTER_MS)} 랜덤 간격
+                      {intervalRangeLabel(searchCommentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                     {!searchCommentAi && (
                       <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">

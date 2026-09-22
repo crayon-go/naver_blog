@@ -7,38 +7,39 @@
 //
 // 이 모듈은 클라이언트(설정 화면)에서도 import한다 — node 전용 의존성을 넣지 말 것.
 
-// 2026-09-03 보호조치 잠금 후 상향. 5초 간격·3초 지터로 100건을 몰아치는 건 사람이 글을 읽는 속도가
-// 아니다. 하트는 글을 열어 훑는 시간(20~35초), 댓글은 읽고 쓰는 시간(40~60초)을 흉내 낸다.
 /** 하트 자동화 기본 간격(초). */
 export const DEFAULT_LIKE_INTERVAL_SECONDS = 20;
-export const LIKE_JITTER_MS = 15_000;
 
 /** 댓글 자동화 기본 간격(초). 댓글은 스팸 판정 위험이 커서 더 길다. */
 export const DEFAULT_COMMENT_INTERVAL_SECONDS = 40;
-export const COMMENT_JITTER_MS = 20_000;
 
-/** 자동화가 겹치지 않고 사람 속도로 돌 수 있는 최소 간격(초) — 스케줄 실행 시 이보다 짧은 설정은 올린다. */
-export const MIN_LIKE_INTERVAL_SECONDS = 15;
-export const MIN_COMMENT_INTERVAL_SECONDS = 30;
-export const MIN_REQUEST_INTERVAL_SECONDS = 30;
+// 실제 대기 = 설정값 + 0~10초 랜덤 (2026-09-22 사용자 결정 — 종전 09-03의 최소 간격 하한과
+// 15~20초 지터를 걷어냄. 설정 10초면 매번 10~20초 사이에서 새로 뽑는다). 수동·자동실행 공통.
+export const INTERVAL_JITTER_MS = 10_000;
 
 export interface WaitIntervalOptions {
   /** 사용자가 설정한 간격(초). */
-  seconds: number;
+  seconds?: number;
   /** 이 간격 위에 얹는 랜덤 지터 상한(ms). */
-  jitterMs: number;
+  jitterMs?: number;
   /** 실패 직후 백오프처럼 추가로 더 쉬는 시간(ms). */
   extraMs?: number;
+  /** 미리 뽑아둔 대기 시간(ms) — 로그에 실제 대기를 적고 싶을 때 pickIntervalMs 결과를 넘긴다. */
+  ms?: number;
   signal?: AbortSignal;
   abortMessage?: string;
 }
 
+/** 이번 대기 시간을 뽑는다 — 설정값 + [0, jitterMs) 랜덤 + 추가분. */
+export function pickIntervalMs(seconds: number, jitterMs: number, extraMs = 0): number {
+  return Math.max(0, seconds) * 1000 + Math.floor(Math.random() * Math.max(0, jitterMs)) + Math.max(0, extraMs);
+}
+
 export async function waitInterval(options: WaitIntervalOptions): Promise<void> {
-  const { seconds, jitterMs, extraMs = 0, signal, abortMessage = "작업이 취소되었습니다." } = options;
+  const { seconds = 0, jitterMs = 0, extraMs = 0, signal, abortMessage = "작업이 취소되었습니다." } = options;
   if (signal?.aborted) throw new Error(abortMessage);
 
-  const ms =
-    Math.max(0, seconds) * 1000 + Math.floor(Math.random() * Math.max(0, jitterMs)) + Math.max(0, extraMs);
+  const ms = options.ms ?? pickIntervalMs(seconds, jitterMs, extraMs);
   if (ms <= 0) return;
 
   await new Promise<void>((resolve, reject) => {
@@ -61,7 +62,7 @@ export function parseIntervalSeconds(value: unknown, fallback: number): number {
   return parsed;
 }
 
-/** "2~5초" 같은 표시용 라벨 — 활동 계획 문구와 진행 로그가 함께 쓴다. */
+/** "10~20초" 같은 표시용 라벨 — 활동 계획 문구와 진행 로그가 함께 쓴다. */
 export function intervalRangeLabel(seconds: number, jitterMs: number): string {
   const from = Math.max(0, Math.round(seconds * 10) / 10);
   const to = Math.round((from + jitterMs / 1000) * 10) / 10;

@@ -5,7 +5,7 @@ import { NAVER_SESSION_PATH } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
-import { DEFAULT_LIKE_INTERVAL_SECONDS, LIKE_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
+import { DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
 import fs from "node:fs";
 
 // 검색 하트 자동화.
@@ -77,7 +77,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
     input.onEvent?.({ type: "step", message: `검색 결과 글 ${feeder.size()}개 수집 (부족하면 추가 수집)` });
     input.onEvent?.({
       type: "step",
-      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, LIKE_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
+      message: `글 사이 간격 ${intervalRangeLabel(intervalSeconds, INTERVAL_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
     });
 
     // 하트(liked) 수가 목표에 도달할 때까지 반복. 비정상 상황 대비 확인 수 안전 상한.
@@ -139,7 +139,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
       // 사람은 글 하나 보는 데 수 초 걸린다 — 간격은 UI 설정값 + 랜덤 지터.
       await waitInterval({
         seconds: intervalSeconds,
-        jitterMs: LIKE_JITTER_MS,
+        jitterMs: INTERVAL_JITTER_MS,
         signal: input.signal,
         abortMessage: ABORT_MESSAGE,
       });

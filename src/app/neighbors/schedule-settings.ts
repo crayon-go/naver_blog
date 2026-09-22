@@ -26,8 +26,7 @@ export interface ScheduleEffective {
   countMin: number;
   countMax: number;
   intervalConfigured: number;
-  intervalMin: number;
-  intervalSeconds: number;
+  intervalJitterSeconds: number;
 }
 
 export interface ScheduleInfo {
