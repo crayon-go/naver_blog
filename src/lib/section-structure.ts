@@ -3,6 +3,14 @@ import type {
   StructureArchetype,
 } from "./topic-universe";
 
+// 받침 유무로 조사를 고른다 — 고정 "가"/"를"은 "계란 콜레스테롤가"처럼 틀렸다(2026-09-25).
+// 한글로 끝나지 않는 주제(영문·숫자)는 판단하지 않고 받침 없는 쪽을 쓴다.
+function josa(subject: string, withFinal: string, withoutFinal: string): string {
+  const code = subject.trim().charCodeAt(subject.trim().length - 1) - 0xac00;
+  if (code < 0 || code > 11171) return withoutFinal;
+  return code % 28 === 0 ? withoutFinal : withFinal;
+}
+
 const PHASE_HEADINGS: Readonly<Record<string, (subject: string) => string>> = {
   문제: (subject) => `${subject}, 처음 막힌 지점`,
   관찰: () => "직접 살펴보며 확인한 변화",
@@ -10,7 +18,7 @@ const PHASE_HEADINGS: Readonly<Record<string, (subject: string) => string>> = {
   질문: (subject) => `${subject}, 가장 궁금했던 점`,
   기준: () => "먼저 세운 선택 기준",
   비교: () => "같은 조건에서 비교한 차이",
-  계기: (subject) => `${subject}를 다시 보게 된 계기`,
+  계기: (subject) => `${subject}${josa(subject, "을", "를")} 다시 보게 된 계기`,
   과정: () => "직접 해보며 거친 과정",
   실수: () => "막상 해보니 드러난 실수",
   증상: (subject) => `${subject}에서 먼저 보인 신호`,
@@ -19,7 +27,7 @@ const PHASE_HEADINGS: Readonly<Record<string, (subject: string) => string>> = {
   기대: (subject) => `${subject}에 처음 기대했던 점`,
   사용: () => "직접 사용하며 확인한 부분",
   변화: () => "시간을 두고 살펴본 변화",
-  상황: (subject) => `${subject}가 필요했던 상황`,
+  상황: (subject) => `${subject}${josa(subject, "이", "가")} 필요했던 상황`,
   선택지: () => "현실적으로 비교한 선택지",
   검증: () => "같은 기준으로 다시 확인한 결과",
   준비: (subject) => `${subject} 전에 챙긴 준비`,
