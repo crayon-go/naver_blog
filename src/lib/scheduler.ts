@@ -94,6 +94,17 @@ export function nextPublishingDate(now: Date = new Date()): string {
   return ymd(day);
 }
 
+// 내일부터 휴무일을 건너뛴 발행일 count개 — 첫 항목은 nextPublishingDate와 같다.
+export function upcomingPublishingDates(now: Date = new Date(), count = 14): string[] {
+  const dates: string[] = [];
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  while (dates.length < count) {
+    if (!isRestDay(day)) dates.push(ymd(day));
+    day.setDate(day.getDate() + 1);
+  }
+  return dates;
+}
+
 export function planAndPersistSchedules(now: Date = new Date(), scope?: PublishScope): ScheduleResult {
   const conn = db();
   const settings: AppSettings = getSettings();

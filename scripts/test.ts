@@ -18,8 +18,8 @@ import { POST as confirmUnpublishedTopic } from "../src/app/api/topics/[id]/conf
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TopicCard } from "../src/app/home/topic-card";
+import { PrepareButton } from "../src/app/home/prepare-button";
 import { AutoRunSettings, LogViewer, SelectedKeywordBadge, statusLabel } from "../src/app/neighbors/components";
-import { BatchDraftButton } from "../src/app/home/batch-draft-button";
 import { buildDashboardStats } from "../src/app/home/dashboard-panels";
 import HomeClient from "../src/app/home-client";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../src/app/settings-request";
@@ -1343,7 +1343,7 @@ async function testConfirmUnpublished() {
       assert.equal(row.schedule_status, "failed", "review failures remain visible in cards and dashboard");
       assert.equal(buildDashboardStats([row]).find((stat) => stat.label === "확인 필요")?.value, 1);
       const html = renderToStaticMarkup(createElement(TopicCard, {
-        topic: row, creating: null, now: 0, isNew: false, selected: false, publishProgress: null,
+        topic: row, creating: null, now: 0, publishProgress: null,
         onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onConfirmUnpublished() {},
       }));
       assert.match(html, />미발행 확인<\/button>/);
@@ -1583,7 +1583,7 @@ function testReservationCardControls() {
       }
       const topic = listTopics().find((item) => item.id === topicId) as TopicRow;
       const html = renderToStaticMarkup(createElement(TopicCard, {
-        topic, creating: null, now: 0, isNew: false, selected: false, publishProgress: null,
+        topic, creating: null, now: 0, publishProgress: null,
         onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onDelete() {},
       }));
       const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
@@ -1614,9 +1614,10 @@ function testHomeHeaderActions() {
   const settingsAt = header.indexOf('aria-label="설정 및 점검"');
   assert.ok(actionsAt >= 0 && settingsAt > actionsAt);
   const actions = header.slice(actionsAt, settingsAt);
-  for (const label of ["새 주제 추천", "선택 초안 생성", "예약 등록"]) assert.ok(actions.includes(label));
-  assert.ok(actions.indexOf("새 주제 추천") < actions.indexOf("선택 초안 생성"));
-  assert.ok(actions.indexOf("선택 초안 생성") < actions.indexOf("예약 등록"));
+  // 글 작업은 '새 글 준비'(추천→초안→이미지→검토 완료) → '예약 등록' 두 단계(2026-09-25).
+  for (const label of ["새 글 준비", "예약 등록"]) assert.ok(actions.includes(label));
+  assert.ok(actions.indexOf("새 글 준비") < actions.indexOf("예약 등록"));
+  assert.doesNotMatch(actions, /새 주제 추천|선택 초안 생성/);
   assert.doesNotMatch(actions, /하루에 발행할 글 수|예약 큐 확인|네이버 로그인 자격증명/);
   const settings = header.slice(settingsAt);
   for (const title of ["하루에 발행할 글 수", "자동 실행", "외부 서비스 연결 상태", "네이버 로그인 자격증명", "예약 큐 확인"]) {
@@ -1638,11 +1639,9 @@ async function testOperationCopy() {
   assert.ok(scheduled);
   assert.equal(scheduled.value, 0);
   assert.match(scheduled.description, /등록 여부는 카드에서 확인/);
-  const batch = renderToStaticMarkup(createElement(BatchDraftButton, {
-    selectedCount: 2, progress: null, onRun() {}, onClear() {},
-  }));
-  assert.match(batch, /선택 초안 생성 \(2\)/);
-  assert.match(batch, /최대 2개 주제씩/);
+  const prepare = renderToStaticMarkup(createElement(PrepareButton, { onProgress() {}, onRunningChange() {} }));
+  assert.match(prepare, /새 글 준비/);
+  assert.equal(SECTIONS.find((section) => section.key === "review_done")?.title, "준비 완료");
   const keyword = renderToStaticMarkup(createElement(SelectedKeywordBadge, { keyword: "테스트" }));
   assert.match(keyword, /수동 실행 검색 키워드/);
   const reconnecting = renderToStaticMarkup(createElement(LogViewer, {
@@ -2903,7 +2902,8 @@ function testHomePureHelpers() {
   });
   const topics = [topic(1, "queued"), topic(2, "review"), topic(3, "archived")];
   const grouped = groupBySection(topics);
-  assert.equal(grouped.candidates.length, UI_SUGGEST_CATEGORIES.length);
+  // 빈 카테고리 그룹은 만들지 않는다(카테고리별 추천 버튼 제거, 2026-09-25).
+  assert.deepEqual(grouped.candidates.map((group) => group.category), [...new Set([topics[0].category, topics[1].category])]);
   assert.deepEqual(grouped.candidates[0].items.map((item) => item.id), [2, 1]);
   assert.equal(sectionOf("archived"), null);
   assert.deepEqual(filterTopics(topics, "키워드 2", "all", "all").map((item) => item.id), [2]);

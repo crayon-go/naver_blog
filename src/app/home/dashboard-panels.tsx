@@ -12,13 +12,13 @@ export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
   const count = (predicate: (topic: TopicRow) => boolean) => topics.filter(predicate).length;
   return [
     {
-      label: "검토 필요",
-      value: count((topic) => topic.status === "review"),
-      description: "내용과 이미지 준비 여부를 확인할 글",
+      label: "준비 중",
+      value: count((topic) => ["queued", "drafting", "thumbnailing", "review"].includes(topic.status)),
+      description: preparingDescription(count((topic) => topic.status === "review")),
       tone: "blue",
     },
     {
-      label: "예약 대기",
+      label: "준비 완료",
       value: count((topic) => topic.status === "review_done"),
       description: "예약 등록 버튼의 대상",
       tone: "emerald",
@@ -42,6 +42,12 @@ export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
       tone: "zinc",
     },
   ];
+}
+
+function preparingDescription(review: number): string {
+  return review > 0
+    ? `검토 필요 ${review}건 포함 · 이미지 보류분은 다음 '새 글 준비'가 이어서 만듭니다`
+    : "'새 글 준비'가 주제·초안·이미지를 만드는 중";
 }
 
 function statTone(tone: DashboardStat["tone"]): string {

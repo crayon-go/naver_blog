@@ -52,7 +52,7 @@ const KIND_ORDER = [
 ] as const;
 
 const KIND_LABELS: Record<string, string> = {
-  autopilot: "글 발행 (자동 운전)",
+  autopilot: "글 준비·발행",
   "neighbor-feed-like": "이웃새글 하트",
   "neighbor-search-like": "검색 하트",
   "neighbor-comment": "서로이웃 댓글",

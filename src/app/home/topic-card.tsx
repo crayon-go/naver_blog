@@ -83,10 +83,8 @@ export function TopicCard({
   topic,
   creating,
   now,
-  isNew,
-  selected,
   publishProgress,
-  onToggleSelected,
+  generateLocked = false,
   onGenerate,
   onCancel,
   onRevertScheduled,
@@ -97,10 +95,9 @@ export function TopicCard({
   topic: TopicRow;
   creating: CreatingState | null;
   now: number;
-  isNew: boolean;
-  selected: boolean;
   publishProgress: PublishCardProgress | null;
-  onToggleSelected?: () => void;
+  // 서버 글 준비가 도는 동안 카드 단위 생성은 잠근다(같은 생성 슬롯을 다투면 준비가 멈춘다).
+  generateLocked?: boolean;
   onGenerate: () => void;
   onCancel: () => void;
   onRevertScheduled: () => void;
@@ -129,27 +126,8 @@ export function TopicCard({
           <X className="h-3.5 w-3.5" />
         </button>
       )}
-      {onToggleSelected && !creating && (
-        <label
-          className="absolute left-1 top-1 rounded-md p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-          title="일괄 생성 대상 선택"
-        >
-          <input
-            aria-label={`${topic.title} 일괄 생성 대상 선택`}
-            type="checkbox"
-            checked={selected}
-            onChange={onToggleSelected}
-            className="h-3.5 w-3.5 accent-emerald-600"
-          />
-        </label>
-      )}
       <div className="flex items-start justify-between gap-2 pr-5">
         <h3 className="text-[15px] font-semibold leading-snug text-zinc-950 dark:text-zinc-50">
-          {isNew && (
-            <span className="mr-1.5 inline-flex items-center rounded-md bg-emerald-500 px-1.5 py-0.5 align-middle text-[9px] font-bold uppercase tracking-wider text-white">
-              NEW
-            </span>
-          )}
           {topic.title}
         </h3>
         <DifficultyBadge difficulty={topic.difficulty} />
@@ -215,6 +193,7 @@ export function TopicCard({
         <CardAction
           topic={topic}
           creating={creating}
+          generateLocked={generateLocked}
           onGenerate={onGenerate}
           onCancel={onCancel}
           onRevertScheduled={onRevertScheduled}
@@ -339,12 +318,14 @@ function PublishCardProgressBar({ progress }: { progress: PublishCardProgress })
 function CardAction({
   topic,
   creating,
+  generateLocked,
   onGenerate,
   onCancel,
   onRevertScheduled,
 }: {
   topic: TopicRow;
   creating: CreatingState | null;
+  generateLocked: boolean;
   onGenerate: () => void;
   onCancel: () => void;
   onRevertScheduled: () => void;
@@ -361,10 +342,23 @@ function CardAction({
     const label =
       phase === "thumbnailing" ? "이미지 생성 중…" : "초안 작성 중…";
     // drafting = amber, thumbnailing = sky 로 구분.
-    const colorClass =
+    const baseColor =
       phase === "thumbnailing"
-        ? "bg-sky-100 text-sky-800 hover:bg-red-100 hover:text-red-800 dark:bg-sky-900/40 dark:text-sky-200 dark:hover:bg-red-900/40 dark:hover:text-red-200"
-        : "bg-amber-100 text-amber-800 hover:bg-red-100 hover:text-red-800 dark:bg-amber-900/40 dark:text-amber-200 dark:hover:bg-red-900/40 dark:hover:text-red-200";
+        ? "bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
+        : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+    const colorClass = cn(baseColor, "hover:bg-red-100 hover:text-red-800 dark:hover:bg-red-900/40 dark:hover:text-red-200");
+    // 서버(글 준비·자동 운전)가 만드는 중인 카드 — 이 화면이 연 작업이 아니라 취소 버튼 대신 상태만.
+    // 중지는 '자동실행 현황'의 중지 버튼으로 한다.
+    if (!creating) {
+      return (
+        <span
+          className={cn("inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium", baseColor)}
+          title="새 글 준비가 진행 중입니다. 중지는 자동실행 현황에서 할 수 있습니다."
+        >
+          <Sparkles className="h-3 w-3 animate-pulse" /> {label}
+        </span>
+      );
+    }
     return (
       <button
         onClick={onCancel}
@@ -386,7 +380,9 @@ function CardAction({
     return (
       <button
         onClick={onGenerate}
-        className="inline-flex items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-white dark:text-black"
+        disabled={generateLocked}
+        title={generateLocked ? "새 글 준비가 진행 중입니다 — 순서대로 초안을 만듭니다." : "이 주제만 초안·이미지를 만들고 준비 완료로 넘깁니다."}
+        className="inline-flex items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-black"
       >
         <Sparkles className="h-3 w-3" /> 초안 생성
       </button>

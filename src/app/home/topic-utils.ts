@@ -1,10 +1,10 @@
 import type { Section, Status, TopicRow } from "./types";
 
-export const SECTIONS: { key: Section; title: string; defaultExpanded: boolean }[] = [
-  { key: "candidates", title: "발행 후보", defaultExpanded: true },
-  { key: "review_done", title: "예약 대기", defaultExpanded: true },
-  { key: "scheduled", title: "예약 일정", defaultExpanded: true },
-  { key: "published", title: "발행 완료", defaultExpanded: false },
+export const SECTIONS: { key: Section; title: string; hint: string; defaultExpanded: boolean }[] = [
+  { key: "candidates", title: "준비 중", hint: "주제 → 초안 → 이미지", defaultExpanded: true },
+  { key: "review_done", title: "준비 완료", hint: "'예약 등록'을 누르면 발행 일정에 들어갑니다", defaultExpanded: true },
+  { key: "scheduled", title: "예약 일정", hint: "", defaultExpanded: true },
+  { key: "published", title: "발행 완료", hint: "", defaultExpanded: false },
 ];
 
 // src/lib/anthropic.ts의 CATEGORY_THEMES(=SUGGEST_CATEGORIES)와 순서까지 일치해야 한다.
@@ -47,9 +47,6 @@ export function groupBySection(
     const map = order[sec];
     if (!map.has(t.category)) map.set(t.category, []);
     map.get(t.category)!.push(t);
-  }
-  for (const category of SUGGEST_CATEGORIES) {
-    if (!order.candidates.has(category)) order.candidates.set(category, []);
   }
   // 섹션 안에서도 status 우선순위로 정렬: review > thumbnailing > drafting > queued
   const STATUS_RANK: Record<Status, number> = {

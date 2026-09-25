@@ -10,10 +10,10 @@ import {
   buildDashboardStats,
   DashboardSummary,
 } from "./home/dashboard-panels";
-import { BatchDraftButton } from "./home/batch-draft-button";
 import { TopicFilterBar } from "./home/topic-filter-bar";
 import { PublishSettingsControl } from "./home/publish-settings-control";
 import { PublishButton } from "./home/publish-control";
+import { PrepareButton } from "./home/prepare-button";
 import { ScheduleQueueControl } from "./home/schedule-queue-control";
 import { HealthIndicator } from "./home/health-indicator";
 import {
@@ -31,12 +31,10 @@ import type {
   TopicStatus,
 } from "./home/types";
 import { consumeSseResponse } from "@/lib/sse-client";
-import { ExternalLink, Wand2, Users } from "lucide-react";
+import { ExternalLink, Users } from "lucide-react";
 import { TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE } from "./home/toolbar-button";
 
 const COLLAPSE_KEY = "studio.collapsedGroups";
-const NEW_IDS_KEY = "studio.newTopicIds";
-const BATCH_DRAFT_CONCURRENCY = 2;
 
 function nowMs(): number {
   return Date.now();
@@ -67,18 +65,8 @@ export default function HomeClient({
   // 진척도/elapsed 표시를 위한 현재 시각. 렌더 중 Date.now() 호출을 피한다.
   const [progressNow, setProgressNow] = useState(() => nowMs());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [suggesting, setSuggesting] = useState<string | null>(null); // category 또는 "*" (전체)
-  const [suggestError, setSuggestError] = useState<string | null>(null);
-  const [newIds, setNewIds] = useState<Set<number>>(new Set());
-  const newIdsRef = useRef<Set<number>>(new Set());
-  const [selectedQueuedIds, setSelectedQueuedIds] = useState<Set<number>>(new Set());
-  const [batchProgress, setBatchProgress] = useState<{
-    running: boolean;
-    total: number;
-    done: number;
-    failed?: number;
-    currentTitle?: string;
-  } | null>(null);
+  // 서버 글 준비(또는 자동 운전)가 초안·이미지를 만드는 중 — 카드 단위 생성은 잠근다.
+  const [pipelineRunning, setPipelineRunning] = useState(false);
   const [topicQuery, setTopicQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<Status | "all">("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -111,65 +99,58 @@ export default function HomeClient({
     } catch {
       // ignore
     }
-    // NEW 카드 ID 복원 (sessionStorage — 탭 닫으면 사라짐)
-    try {
-      const raw = sessionStorage.getItem(NEW_IDS_KEY);
-      if (raw) {
-        const arr = JSON.parse(raw) as number[];
-        const set = new Set(arr);
-        queueMicrotask(() => setNewIds(set));
-        newIdsRef.current = set;
-      }
-    } catch {
-      // ignore
-    }
   }, []);
 
   // 새로고침 후 자동 재접속:
   // status가 drafting / thumbnailing인 토픽이 있으면 진행 중인 job에 SSE 다시 attach.
   // - drafting: generateDraft를 다시 호출 (이미 진행 중인 job에 서버가 attach시킴)
   // - thumbnailing: runThumbnailPhase를 직접 호출 (draft_id는 initialTopics에서 가져옴)
+  // 서버 글 준비·자동 운전이 돌고 있으면 그 카드들은 서버 소유 — attach하지 않는다.
+  // (클라이언트가 이미지 job을 먼저 열면 서버 실행이 '다른 생성 작업'으로 보고 멈춘다.)
   useEffect(() => {
     let cancelled = false;
     const ranIds = new Set<number>();
     // 마운트 직후 한 번만 실행. creatingMap에 이미 있으면 스킵.
-    queueMicrotask(() => {
-      if (cancelled) return;
-      for (const t of topics) {
-        if (creatingRef.current.has(t.id)) continue;
-        if (ranIds.has(t.id)) continue;
-        if (t.status === "drafting") {
-          ranIds.add(t.id);
-          generateDraft(t.id);
-        } else if (t.status === "thumbnailing" && t.draft_id != null) {
-          ranIds.add(t.id);
-          const abort = new AbortController();
-          const draftId = t.draft_id;
-          // creatingMap 슬롯 채우고 썸네일 SSE attach
-          setCreatingFor(t.id, {
-            topicId: t.id,
-            draftId,
-            phase: "thumbnailing",
-            abort,
-            startedAt: nowMs(),
-            outputTokens: 0,
-            outputChars: 0,
-            estimatedTotal: 0,
-            lastTokenAt: nowMs(),
-            thumbsTotal: 0,
-            thumbsDone: 0,
-          });
-          runThumbnailPhase(t.id, draftId, abort)
-            .catch(() => {
-              // 실패해도 fetchTopics로 동기화
-            })
-            .finally(() => {
-              setCreatingFor(t.id, null);
-              fetchTopics();
+    void fetch("/api/autopilot/prepare", { cache: "no-store", signal: AbortSignal.timeout(15_000) })
+      .then((res): Promise<{ running?: boolean }> | { running?: boolean } => (res.ok ? res.json() : {}))
+      .catch((): { running?: boolean } => ({}))
+      .then((status) => {
+        if (cancelled || status.running) return;
+        for (const t of topics) {
+          if (creatingRef.current.has(t.id)) continue;
+          if (ranIds.has(t.id)) continue;
+          if (t.status === "drafting") {
+            ranIds.add(t.id);
+            generateDraft(t.id);
+          } else if (t.status === "thumbnailing" && t.draft_id != null) {
+            ranIds.add(t.id);
+            const abort = new AbortController();
+            const draftId = t.draft_id;
+            // creatingMap 슬롯 채우고 썸네일 SSE attach
+            setCreatingFor(t.id, {
+              topicId: t.id,
+              draftId,
+              phase: "thumbnailing",
+              abort,
+              startedAt: nowMs(),
+              outputTokens: 0,
+              outputChars: 0,
+              estimatedTotal: 0,
+              lastTokenAt: nowMs(),
+              thumbsTotal: 0,
+              thumbsDone: 0,
             });
+            runThumbnailPhase(t.id, draftId, abort)
+              .catch(() => {
+                // 실패해도 fetchTopics로 동기화
+              })
+              .finally(() => {
+                setCreatingFor(t.id, null);
+                fetchTopics();
+              });
+          }
         }
-      }
-    });
+      });
     return () => {
       cancelled = true;
     };
@@ -177,53 +158,10 @@ export default function HomeClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function saveNewIds(set: Set<number>) {
-    newIdsRef.current = set;
-    try {
-      sessionStorage.setItem(NEW_IDS_KEY, JSON.stringify([...set]));
-    } catch {
-      // ignore
-    }
-  }
-
-  function markIdsAsNew(ids: number[]) {
-    if (ids.length === 0) return;
-    const next = new Set([...newIdsRef.current, ...ids]);
-    setNewIds(next);
-    saveNewIds(next);
-  }
-
-  function clearNewMark(topicId: number) {
-    if (!newIdsRef.current.has(topicId)) return;
-    const next = new Set(newIdsRef.current);
-    next.delete(topicId);
-    setNewIds(next);
-    saveNewIds(next);
-  }
-
-  function toggleQueuedSelection(topicId: number) {
-    setSelectedQueuedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(topicId)) next.delete(topicId);
-      else next.add(topicId);
-      return next;
-    });
-  }
-
   function clearTopicFilters() {
     setTopicQuery("");
     setStatusFilter("all");
     setCategoryFilter("all");
-  }
-
-  function selectVisibleQueued() {
-    setSelectedQueuedIds((prev) => {
-      const next = new Set(prev);
-      for (const t of filteredTopics) {
-        if (t.status === "queued") next.add(t.id);
-      }
-      return next;
-    });
   }
 
   async function completeVisibleReviews() {
@@ -249,65 +187,6 @@ export default function HomeClient({
         ...details,
         ...(failed.length > details.length ? [`- 그 외 ${failed.length - details.length}건`] : []),
       ].join("\n"));
-    }
-  }
-
-  async function generateSelectedDrafts() {
-    if (batchProgress?.running) return;
-    const targets = topics.filter((t) => t.status === "queued" && selectedQueuedIds.has(t.id));
-    if (targets.length === 0) return;
-    const concurrency = Math.min(BATCH_DRAFT_CONCURRENCY, targets.length);
-    if (!confirm(`선택한 주제 ${targets.length}개를 ${concurrency}개씩 생성할까요? 초안 생성 후 이미지 생성까지 이어집니다.`)) {
-      return;
-    }
-
-    setBatchProgress({ running: true, total: targets.length, done: 0, failed: 0 });
-    try {
-      let nextIndex = 0;
-      let done = 0;
-      let failed = 0;
-      let skipped = 0;
-      const workers = Array.from({ length: concurrency }, async () => {
-        while (nextIndex < targets.length) {
-          const target = targets[nextIndex++];
-          setBatchProgress({
-            running: true,
-            total: targets.length,
-            done,
-            failed,
-            currentTitle: target.title,
-          });
-          // 배치 중에는 실패해도 alert로 멈추지 않는다(자리 비운 사이 정지 방지).
-          // silent=true가 alert를 끈다. 취소(skipped)는 실패로 세지 않는다.
-          const result = await generateDraft(target.id, { silent: true });
-          if (result === "done") done++;
-          else if (result === "skipped") skipped++;
-          else failed++;
-          setSelectedQueuedIds((prev) => {
-            const next = new Set(prev);
-            next.delete(target.id);
-            return next;
-          });
-          setBatchProgress({
-            running: true,
-            total: targets.length,
-            done,
-            failed,
-            currentTitle: target.title,
-          });
-        }
-      });
-      await Promise.all(workers);
-      if (failed > 0 || skipped > 0) {
-        // 배치 전체가 끝난 뒤 한 번만 요약 통지 (중간 블로킹 없음).
-        const parts = [`성공 ${done}`];
-        if (failed > 0) parts.push(`실패 ${failed}`);
-        if (skipped > 0) parts.push(`취소 ${skipped}`);
-        alert(`일괄 생성 완료 — ${parts.join(" / ")}.${failed > 0 ? " 실패한 카드는 다시 시도해주세요." : ""}`);
-      }
-    } finally {
-      setBatchProgress(null);
-      await fetchTopics();
     }
   }
 
@@ -338,31 +217,6 @@ export default function HomeClient({
     });
   }
 
-  async function suggestTopics(category: string | null) {
-    const key = category ?? "*";
-    if (suggesting) return;
-    setSuggesting(key);
-    setSuggestError(null);
-    try {
-      const res = await fetch("/api/topics/suggest", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(category ? { category } : {}),
-      });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.error ?? "추천 실패");
-      }
-      const { ids } = (await res.json()) as { ids?: number[] };
-      if (ids?.length) markIdsAsNew(ids);
-      await fetchTopics();
-    } catch (err) {
-      setSuggestError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSuggesting(null);
-    }
-  }
-
   async function deleteTopic(topicId: number, status: TopicStatus) {
     let msg = "이 주제 카드를 삭제할까요?";
     if (status === "review_done") {
@@ -380,7 +234,6 @@ export default function HomeClient({
         throw new Error(j.error ?? `HTTP ${res.status}`);
       }
       setTopics((prev) => prev.filter((t) => t.id !== topicId));
-      clearNewMark(topicId);
     } catch (err) {
       alert(`삭제 실패: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -473,12 +326,10 @@ export default function HomeClient({
     }, 500);
   }
 
-  // 반환: 'done'(초안 성공 — 썸네일만 실패해도 초안은 살아 있으므로 done) | 'failed'(초안 실패)
-  //        | 'skipped'(사용자 취소). 배치가 종류별로 집계해 취소·썸네일실패를 실패로 오분류하지 않게.
-  // opts.silent=true면 실패해도 alert를 띄우지 않는다(배치 중 블로킹 방지).
-  async function generateDraft(topicId: number, opts?: { silent?: boolean }): Promise<"done" | "failed" | "skipped"> {
-    if (creatingRef.current.has(topicId)) return "skipped";
-    clearNewMark(topicId);
+  // 카드 단위 생성 — 초안 → 이미지 → 검토 완료까지 이어서 한다(글 준비와 같은 끝 상태).
+  // 이미지가 실패하면 초안은 '검토 필요'로 남고, 다음 '새 글 준비'가 이미지부터 이어서 만든다.
+  async function generateDraft(topicId: number): Promise<void> {
+    if (creatingRef.current.has(topicId)) return;
 
     const abort = new AbortController();
     const now0 = nowMs();
@@ -538,37 +389,41 @@ export default function HomeClient({
           return false;
         }
       });
-      if (draftCancelled) return "skipped";
+      if (draftCancelled) return;
 
       // ===== 초안 완료 → 썸네일 자동 생성 단계 =====
       if (draftIdForThumbs == null) {
         await fetchTopics();
-        return "failed"; // 초안 done을 못 받음 = 초안 생성 실패.
+        return; // 초안 done을 못 받음 = 초안 생성 실패.
       }
-      // 초안은 성공. 썸네일 단계가 실패해도 초안(review)은 살아 있으므로 'done'으로 보고,
-      // 썸네일 실패만 별도 경고한다(배치에서 '실패'로 오분류하지 않게).
+      // 초안은 성공. 썸네일 단계가 실패해도 초안(review)은 살아 있으므로 경고만 한다.
       try {
         await runThumbnailPhase(topicId, draftIdForThumbs, abort);
+        await markReviewDone(topicId);
       } catch (thumbErr) {
         const te = thumbErr as Error;
-        if (te.name !== "AbortError" && !opts?.silent) {
+        if (te.name !== "AbortError") {
           alert(`이미지 생성 실패(초안은 저장됨): ${te.message}`);
         }
       }
       await fetchTopics();
-      return "done";
     } catch (err) {
       const e = err as Error;
-      if (e.name === "AbortError") {
-        // 사용자 취소 (이미 UI 정리됨)
-        return "skipped";
-      }
-      if (!opts?.silent) alert(`초안 생성 실패: ${e.message}`);
+      if (e.name === "AbortError") return; // 사용자 취소 (이미 UI 정리됨)
+      alert(`초안 생성 실패: ${e.message}`);
       await fetchTopics();
-      return "failed";
     } finally {
       setCreatingFor(topicId, null);
     }
+  }
+
+  // 제목·본문·필수 이미지가 갖춰졌으면 검토 완료로. 조건 미충족이면 서버가 거절하고 '검토 필요'에 남는다.
+  async function markReviewDone(topicId: number) {
+    await fetch(`/api/topics/${topicId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "review_done" }),
+    }).catch(() => {});
   }
 
   // 썸네일 생성 SSE 처리. 초안 done 직후 같은 카드의 phase를 'thumbnailing'으로 바꾸고
@@ -641,10 +496,6 @@ export default function HomeClient({
     [topics, topicQuery, statusFilter, categoryFilter]
   );
   const grouped = useMemo(() => groupBySection(filteredTopics), [filteredTopics]);
-  const selectedQueuedCount = filteredTopics.filter(
-    (t) => t.status === "queued" && selectedQueuedIds.has(t.id)
-  ).length;
-  const visibleQueuedCount = filteredTopics.filter((t) => t.status === "queued").length;
   const visibleReviewCount = filteredTopics.filter((t) => t.status === "review").length;
   const hasActiveFilters = topicQuery.trim() !== "" || statusFilter !== "all" || categoryFilter !== "all";
   const dashboardStats = useMemo(() => buildDashboardStats(topics), [topics]);
@@ -685,21 +536,7 @@ export default function HomeClient({
           <div className="grid gap-3 border-t border-zinc-100 py-2 dark:border-zinc-800 xl:grid-cols-[auto_minmax(0,1fr)] xl:items-center xl:gap-6">
             <div role="group" aria-label="글 작업" className="flex flex-wrap items-center gap-2">
               <span className="mr-1 whitespace-nowrap text-xs font-semibold text-zinc-500">글 작업</span>
-              <button
-                onClick={() => suggestTopics(null)}
-                disabled={suggesting !== null}
-                className={cn(TOOLBAR_BUTTON, "bg-emerald-600 font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600")}
-                title="모든 카테고리에 신규 주제 추천 (트렌드 데이터 반영)"
-              >
-                <Wand2 className={cn("h-3.5 w-3.5", suggesting === "*" && "animate-pulse")} />
-                {suggesting === "*" ? "추천 중..." : "새 주제 추천"}
-              </button>
-              <BatchDraftButton
-                selectedCount={selectedQueuedCount}
-                progress={batchProgress}
-                onRun={generateSelectedDrafts}
-                onClear={() => setSelectedQueuedIds(new Set())}
-              />
+              <PrepareButton onProgress={fetchTopics} onRunningChange={setPipelineRunning} />
               <PublishButton
                 reviewDoneCount={topics.filter((t) => t.status === "review_done").length}
                 pendingScheduleCount={topics.filter(
@@ -738,36 +575,23 @@ export default function HomeClient({
           categories={categories}
           totalCount={topics.length}
           filteredCount={filteredTopics.length}
-          visibleQueuedCount={visibleQueuedCount}
           visibleReviewCount={visibleReviewCount}
           hasActiveFilters={hasActiveFilters}
-          batchRunning={batchProgress?.running ?? false}
           onQueryChange={setTopicQuery}
           onStatusChange={setStatusFilter}
           onCategoryChange={setCategoryFilter}
           onClear={clearTopicFilters}
-          onSelectQueued={selectVisibleQueued}
           onCompleteReviews={completeVisibleReviews}
         />
-        {suggestError && (
-          <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-            추천 실패: {suggestError}
-          </div>
-        )}
         <TopicSections
           filteredTopics={filteredTopics}
           grouped={grouped}
           collapsed={collapsed}
-          suggesting={suggesting}
           creatingMap={creatingMap}
           progressNow={progressNow}
-          newIds={newIds}
-          selectedQueuedIds={selectedQueuedIds}
           publishProgressMap={publishProgressMap}
-          batchRunning={batchProgress?.running ?? false}
+          pipelineRunning={pipelineRunning}
           onToggleGroup={toggleGroup}
-          onSuggestTopics={suggestTopics}
-          onToggleQueuedSelection={toggleQueuedSelection}
           onGenerate={generateDraft}
           onCancel={cancelGeneration}
           onRevertScheduled={revertScheduled}

@@ -20,15 +20,12 @@ export function TopicFilterBar({
   categories,
   totalCount,
   filteredCount,
-  visibleQueuedCount,
   visibleReviewCount,
   hasActiveFilters,
-  batchRunning,
   onQueryChange,
   onStatusChange,
   onCategoryChange,
   onClear,
-  onSelectQueued,
   onCompleteReviews,
 }: {
   query: string;
@@ -37,15 +34,12 @@ export function TopicFilterBar({
   categories: string[];
   totalCount: number;
   filteredCount: number;
-  visibleQueuedCount: number;
   visibleReviewCount: number;
   hasActiveFilters: boolean;
-  batchRunning: boolean;
   onQueryChange: (value: string) => void;
   onStatusChange: (value: Status | "all") => void;
   onCategoryChange: (value: string) => void;
   onClear: () => void;
-  onSelectQueued: () => void;
   onCompleteReviews: () => void;
 }) {
   return (
@@ -79,22 +73,16 @@ export function TopicFilterBar({
             <option key={item} value={item}>{subCategory(item)}</option>
           ))}
         </select>
-        <button
-          onClick={onSelectQueued}
-          disabled={batchRunning || visibleQueuedCount === 0}
-          className="rounded-md border border-zinc-300 px-3 py-2 text-sm hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
-          title="현재 필터 결과의 대기 주제를 모두 선택"
-        >
-          대기 주제 선택 ({visibleQueuedCount})
-        </button>
-        <button
-          onClick={onCompleteReviews}
-          disabled={visibleReviewCount === 0}
-          className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
-          title="현재 필터 결과의 검토 필요 카드를 모두 검토 완료로 변경"
-        >
-          보이는 초안 검토 완료 ({visibleReviewCount})
-        </button>
+        {/* 글 준비가 검토 완료까지 자동으로 넘긴다 — 직접 고친 글·이미지 보류 글이 남았을 때만 보인다. */}
+        {visibleReviewCount > 0 && (
+          <button
+            onClick={onCompleteReviews}
+            className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
+            title="현재 필터 결과의 검토 필요 카드를 모두 검토 완료로 변경 (이미지가 빠진 글은 보류)"
+          >
+            검토 필요 {visibleReviewCount}건 완료 처리
+          </button>
+        )}
         {hasActiveFilters && (
           <button
             onClick={onClear}

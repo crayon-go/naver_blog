@@ -14,6 +14,9 @@
 //     단 설정 시각에 서버가 꺼져 있었으면 켠 뒤 뒤늦게 돌리지 않고 오늘은 건너뛴다(2026-09-25, ticker-boot).
 //   - last_run_date를 시작 시점에 기록 → 실패해도 같은 날 무한 재시도하지 않는다.
 //
+// 글 준비(prepare, 2026-09-25): 헤더 '새 글 준비' 버튼이 같은 파이프라인을 예약 등록 직전까지만
+// 돌린다(④ 생략). 대상 날짜는 예약이 비어 있는 첫 발행일 — 사람은 결과를 보고 '예약 등록'만 누른다.
+//
 // 주제 추천은 아직 자기 HTTP API를 호출하지만, 초안·이미지는 공통 generation 서비스를
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
 
@@ -22,7 +25,7 @@ import { listOperationsBetween, listRecentOperations, logOperation, type Operati
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
-import { nextPublishingDate } from "./scheduler";
+import { nextPublishingDate, upcomingPublishingDates } from "./scheduler";
 import { publishDayBudget, type PublishScope } from "./publish-scope";
 import { reviewCompletionIssues } from "./topic-state";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
@@ -38,6 +41,9 @@ export interface AutopilotConfig {
   enabled: boolean; // 자동 운전 on/off
   hour: number; // 실행 시각(시, 로컬). 분은 0 고정 — 하루 1회면 충분.
 }
+
+// full = 자동 운전(추천→초안→이미지→승격→예약), prepare = 예약 등록 직전까지(수동 '새 글 준비').
+export type AutopilotMode = "full" | "prepare";
 
 export interface AutopilotPreview {
   targetDate?: string;
@@ -94,6 +100,10 @@ export function isAutopilotRunning(): boolean {
   return Boolean(globalThis.__autopilotRunning__ || globalThis.__autopilotExecuting__);
 }
 
+function runningModeLabel(): string {
+  return globalThis.__autopilotMode__ === "prepare" ? "글 준비" : "자동 운전";
+}
+
 // ---------------------------------------------------------------------
 // 실행 이력 — 메인 '자동실행 현황' 패널의 글 발행 줄.
 // 종료 로그(detail.jobKind='autopilot')에서 시각·소요시간·단계별 개수를 읽고,
@@ -120,7 +130,7 @@ function autopilotSummaryNote(detail: Record<string, unknown>): string | null {
     const n = Number(counts[key]);
     if (Number.isFinite(n) && n > 0) parts.push(`${label} ${n}`);
   }
-  return parts.length > 0 ? parts.join(" · ") : "변경 없음 (내일 몫이 이미 충분)";
+  return parts.length > 0 ? parts.join(" · ") : "변경 없음 (대상 날짜 몫이 이미 충분)";
 }
 
 export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
@@ -164,7 +174,7 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
     entries.unshift({
       id: -1,
       status: "running",
-      message: "자동 운전 진행 중",
+      message: `${runningModeLabel()} 진행 중`,
       startedAt: startedAt ? new Date(startedAt).toISOString() : null,
       endedAt: null,
       durationMs: startedAt ? Date.now() - startedAt : null,
@@ -369,8 +379,56 @@ function isLowQualityReport(raw: string | null): boolean {
   }
 }
 
+// '새 글 준비' 버튼 상태 — 대상 날짜와 그날 몫(예약·준비 완료·작업 중·새로 추천할 수).
+export interface PrepareStatus {
+  running: boolean;
+  mode: AutopilotMode | null;
+  targetDate: string;
+  dailyLimit: number;
+  scheduled: number;
+  ready: number;
+  inProgress: number;
+  toSuggest: number;
+  reviewDone: number;
+}
+
+export function getPrepareStatus(now: Date = new Date()): PrepareStatus {
+  const { scope, selected, daily, tomorrowScheduled, need } = computeSuggestNeed(now, "prepare");
+  const ready = selected.filter((topic) => reviewCompletionIssues(topic.id).length === 0).length;
+  const reviewDone = (db().prepare("SELECT COUNT(*) AS n FROM topics WHERE status = 'review_done'").get() as { n: number }).n;
+  const running = isAutopilotRunning();
+  return {
+    running,
+    mode: running ? globalThis.__autopilotMode__ ?? "full" : null,
+    targetDate: scope.targetDate,
+    dailyLimit: daily,
+    scheduled: tomorrowScheduled,
+    ready,
+    inProgress: selected.length - ready,
+    toSuggest: need,
+    reviewDone,
+  };
+}
+
+export function startPrepareRunInBackground(): { started: boolean; message?: string } {
+  if (isAutopilotRunning()) {
+    return { started: false, message: `${runningModeLabel()}이 이미 진행 중입니다. 끝나면 결과를 확인하세요.` };
+  }
+  const status = getPrepareStatus();
+  if (status.ready >= status.dailyLimit - status.scheduled) {
+    return { started: false, message: `${status.targetDate} 발행분 ${status.ready}건이 이미 준비돼 있습니다. '예약 등록'을 누르세요.` };
+  }
+  globalThis.__autopilotRunning__ = true;
+  runAutopilotOnce(undefined, new Date(), { mode: "prepare" })
+    .catch((e) => console.warn("[autopilot] prepare run 실패", e))
+    .finally(() => {
+      globalThis.__autopilotRunning__ = false;
+    });
+  return { started: true };
+}
+
 export function startAutopilotRunInBackground(): { started: boolean; message?: string } {
-  if (isAutopilotRunning()) return { started: false, message: "자동 실행이 이미 진행 중입니다." };
+  if (isAutopilotRunning()) return { started: false, message: `${runningModeLabel()}이 이미 진행 중입니다.` };
   globalThis.__autopilotRunning__ = true;
   runAutopilotOnce()
     .catch((e) => console.warn("[autopilot] manual run 실패", e))
@@ -417,6 +475,8 @@ declare global {
   // 진행 중 실행의 시작 시각(ms) — 현황 패널의 경과 시간 표시용.
   var __autopilotStartedAt__: number | undefined;
   var __autopilotExecuting__: boolean | undefined;
+  // 진행 중 실행의 모드 — 현황 패널·'새 글 준비' 버튼이 어떤 실행인지 구분한다.
+  var __autopilotMode__: AutopilotMode | undefined;
   // 사용자가 '중지'를 눌렀다 — 실행 시작 시 초기화, 단계 사이마다 확인.
   var __autopilotStopRequested__: boolean | undefined;
 }
@@ -485,17 +545,21 @@ interface AutopilotServices {
 }
 
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
+// prepare 모드는 ④ 예약 등록을 건너뛰고 대상 날짜를 '예약이 빈 첫 발행일'로 잡는다.
 export async function runAutopilotOnce(services: AutopilotServices = {
   startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
-}, now: Date = new Date()) {
+}, now: Date = new Date(), options: { mode?: AutopilotMode } = {}) {
   if (globalThis.__autopilotExecuting__) return;
+  const mode = options.mode ?? "full";
+  const label = mode === "prepare" ? "글 준비" : "자동 운전";
   globalThis.__autopilotExecuting__ = true;
+  globalThis.__autopilotMode__ = mode;
   globalThis.__autopilotStopRequested__ = false;
   const startedAtMs = Date.now();
   const stageElapsedMs: Record<string, number> = {};
   const generation = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
   try {
-    const initial = computeSuggestNeed(now);
+    const initial = computeSuggestNeed(now, mode);
     const { scope } = initial;
     let selected = initial.selected;
     const excludedIds = new Set<number>();
@@ -503,8 +567,10 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     logOperation({
       kind: "publish",
       status: "started",
-      message: `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`,
-      detail: { jobKind: "autopilot", startedAt: new Date(startedAtMs).toISOString() },
+      message: mode === "prepare"
+        ? `글 준비 시작 — ${scope.targetDate} 발행분 (하루 ${scope.dailyLimit}건, 예약 등록 제외)`
+        : `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`,
+      detail: { jobKind: "autopilot", mode, startedAt: new Date(startedAtMs).toISOString() },
     });
     let hasFailures = false;
     // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
@@ -614,7 +680,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     // 직접 planAndPersistSchedules/runScheduledRegistrations를 호출하면 사용자 발행과
     // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
     stageStarted = Date.now();
-    try {
+    if (mode === "full") try {
       const budget = publishDayBudget(scope);
       if (runningPublishJob()) throw new Error("예약발행 양보: 다른 발행 작업이 실행 중입니다.");
       const summary: PublishJobSummary = !stopRequested() && budget.remoteRemaining > 0 && (budget.pending > 0 || scope.topicIds.length > 0)
@@ -632,13 +698,17 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     stageElapsedMs.registration = Date.now() - stageStarted;
 
     const stopped = stopRequested();
+    const doneMessage = mode === "prepare"
+      ? `글 준비 완료 — ${scope.targetDate} 발행분 준비 ${scope.topicIds.length}건, '예약 등록'을 누르세요`
+      : "자동 운전 종료";
     logOperation({
       kind: "publish",
       status: stopped ? "cancelled" : hasFailures ? "warn" : "success",
-      message: stopped ? "자동 운전 중지됨(사용자 요청)" : hasFailures ? "자동 운전 종료(일부 단계 실패)" : "자동 운전 종료",
+      message: stopped ? `${label} 중지됨(사용자 요청)` : hasFailures ? `${label} 종료(일부 단계 실패) — 준비 ${scope.topicIds.length}건` : doneMessage,
       // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
       detail: {
         jobKind: "autopilot",
+        mode,
         startedAt: new Date(startedAtMs).toISOString(),
         endedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
@@ -650,6 +720,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
   } finally {
     await drainOwnedGeneration(generation);
     globalThis.__autopilotExecuting__ = false;
+    globalThis.__autopilotMode__ = undefined;
   }
 }
 
@@ -657,7 +728,7 @@ function logFail(stage: string, err: unknown) {
   logOperation({
     kind: "publish",
     status: "failed",
-    message: `자동 운전 단계 실패(${stage}): ${err instanceof Error ? err.message : String(err)}`,
+    message: `${runningModeLabel()} 단계 실패(${stage}): ${err instanceof Error ? err.message : String(err)}`,
   });
 }
 
@@ -666,9 +737,11 @@ function logFail(stage: string, err: unknown) {
 // ---------------------------------------------------------------------
 
 // One fixed day and selection are shared by preview and execution.
-function computeSuggestNeed(now: Date = new Date()) {
+// prepare는 예약이 이미 찬 날을 건너뛴 첫 발행일 — 수동 '예약 등록'도 빈 날부터 채운다.
+function computeSuggestNeed(now: Date = new Date(), mode: AutopilotMode = "full") {
   const daily = getSettings().daily_publish_count;
-  const scope: PublishScope = { targetDate: nextPublishingDate(now), dailyLimit: daily, topicIds: [] };
+  const targetDate = mode === "prepare" ? firstOpenPublishingDate(now, daily) : nextPublishingDate(now);
+  const scope: PublishScope = { targetDate, dailyLimit: daily, topicIds: [] };
   const budget = publishDayBudget(scope);
   const ranked = loadPendingTopics().filter((topic) => topic.status !== "drafting").map((topic) => ({
     topic,
@@ -681,6 +754,11 @@ function computeSuggestNeed(now: Date = new Date()) {
     reviewCompletionIssues(topic.id).length === 0).length;
   return { scope, selected, daily, tomorrowScheduled: budget.occupied, pipeline,
     need: Math.max(0, budget.newRemaining - pipeline) };
+}
+
+function firstOpenPublishingDate(now: Date, daily: number): string {
+  const dates = upcomingPublishingDates(now, 30);
+  return dates.find((targetDate) => publishDayBudget({ targetDate, dailyLimit: daily, topicIds: [] }).newRemaining > 0) ?? dates[0];
 }
 
 function loadPendingTopics() {

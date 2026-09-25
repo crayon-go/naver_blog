@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { categoryStyle } from "./category-style";
 import { TopicCard } from "./topic-card";
@@ -15,16 +15,11 @@ export function TopicSections({
   filteredTopics,
   grouped,
   collapsed,
-  suggesting,
   creatingMap,
   progressNow,
-  newIds,
-  selectedQueuedIds,
   publishProgressMap,
-  batchRunning,
+  pipelineRunning,
   onToggleGroup,
-  onSuggestTopics,
-  onToggleQueuedSelection,
   onGenerate,
   onCancel,
   onRevertScheduled,
@@ -35,16 +30,11 @@ export function TopicSections({
   filteredTopics: TopicRow[];
   grouped: Record<Section, { category: string; items: TopicRow[] }[]>;
   collapsed: ReadonlySet<string>;
-  suggesting: string | null;
   creatingMap: ReadonlyMap<number, CreatingState>;
   progressNow: number;
-  newIds: ReadonlySet<number>;
-  selectedQueuedIds: ReadonlySet<number>;
   publishProgressMap: ReadonlyMap<number, PublishCardProgress>;
-  batchRunning: boolean;
+  pipelineRunning: boolean;
   onToggleGroup: (groupKey: string) => void;
-  onSuggestTopics: (category: string) => void;
-  onToggleQueuedSelection: (topicId: number) => void;
   onGenerate: (topicId: number) => void;
   onCancel: (topicId: number) => void;
   onRevertScheduled: (topicId: number) => void;
@@ -58,7 +48,10 @@ export function TopicSections({
     return (
       <section key={sec.key} className="flex flex-col gap-3">
         <h2 className="flex items-center justify-between px-1 text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
-          <span>{sec.title}</span>
+          <span className="flex items-baseline gap-2">
+            {sec.title}
+            <span className="text-xs font-normal text-zinc-500">{sec.hint}</span>
+          </span>
           <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-500 dark:bg-zinc-800 dark:text-zinc-300">{items.length}</span>
         </h2>
 
@@ -111,26 +104,6 @@ export function TopicSections({
                       >
                         {g.items.length}
                       </span>
-                      {sec.key === "candidates" && (
-                        <button
-                          onClick={() => onSuggestTopics(g.category)}
-                          disabled={suggesting !== null}
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition disabled:opacity-50",
-                            style.text,
-                            "hover:bg-white/60 dark:hover:bg-black/30"
-                          )}
-                          title={`이 카테고리에 신규 주제 추천 (5개)`}
-                        >
-                          <RefreshCw
-                            className={cn(
-                              "h-3 w-3",
-                              suggesting === g.category && "animate-spin"
-                            )}
-                          />
-                          {suggesting === g.category ? "추천 중" : "추천"}
-                        </button>
-                      )}
                     </div>
                   </div>
                   {!isCollapsed && (
@@ -141,16 +114,10 @@ export function TopicSections({
                           topic={t}
                           creating={creatingMap.get(t.id) ?? null}
                           now={progressNow}
-                          isNew={newIds.has(t.id)}
-                          selected={selectedQueuedIds.has(t.id)}
                           publishProgress={
                             t.draft_id ? publishProgressMap.get(t.draft_id) ?? null : null
                           }
-                          onToggleSelected={
-                            t.status === "queued" && !batchRunning
-                              ? () => onToggleQueuedSelection(t.id)
-                              : undefined
-                          }
+                          generateLocked={pipelineRunning}
                           onGenerate={() => onGenerate(t.id)}
                           onCancel={() => onCancel(t.id)}
                           onRevertScheduled={() => onRevertScheduled(t.id)}

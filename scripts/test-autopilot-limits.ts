@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { getAutopilotPreview, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
-import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
+import { getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
+import { nextPublishingDate, planAndPersistSchedules, upcomingPublishingDates } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
 import { startPublishJob } from "../src/lib/publish-job";
@@ -600,6 +600,36 @@ test("recommendations fill only the selected deficit", async () => {
   assert.equal(fake.imageDrafts.length, 1);
   assert.equal(fake.worker.calls.length, 6);
   assert.deepEqual(statuses(stock.map((row) => row.id)), Array(5).fill("scheduled"));
+});
+
+test("prepare mode fills the first open publishing day up to review_done and never publishes", async () => {
+  // 다음 발행일이 이미 차 있으면 prepare는 그다음 빈 발행일을 잡는다(수동 '예약 등록'도 빈 날부터 채운다).
+  const [first, second] = upcomingPublishingDates(now, 2);
+  assert.equal(first, nextPublishingDate(now));
+  for (let i = 0; i < 6; i++) schedule(first, "submitted", 7 + i * 2);
+  const stock = Array.from({ length: 2 }, () => ready("review"));
+  const status = getPrepareStatus(now);
+  assert.deepEqual(
+    [status.targetDate, status.scheduled, status.ready, status.inProgress, status.toSuggest, status.running],
+    [second, 0, 2, 0, 4, false],
+  );
+  const fake = fakeAutopilot();
+  await runAutopilotOnce(fake.services, now, { mode: "prepare" });
+  assert.deepEqual(fake.suggestions, [4]);
+  assert.equal(fake.drafts.length, 4);
+  assert.equal(fake.imageDrafts.length, 4);
+  assert.deepEqual(fake.publishScopes, [], "prepare stops before registration");
+  assert.equal(fake.worker.calls.length, 0);
+  assert.equal(schedules().length, 6);
+  assert.deepEqual(statuses([...stock.map((row) => row.id), ...fake.drafts]), Array(6).fill("review_done"));
+  const log = finalLog();
+  assert.deepEqual([log.mode, log.targetDate, log.status, log.summary.promoted], ["prepare", second, "success", 6]);
+  assert.equal(getPrepareStatus(now).ready, 6);
+  assert.equal(getPrepareStatus(now).toSuggest, 0);
+  await runAutopilotOnce(fake.services, now, { mode: "prepare" });
+  assert.deepEqual(fake.suggestions, [4], "a prepared day is a no-op");
+  assert.equal(fake.drafts.length, 4);
+  assert.equal(globalThis.__autopilotMode__, undefined);
 });
 
 test("ready stock wins over saved work, which wins over queued work", async () => {
