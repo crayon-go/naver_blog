@@ -254,7 +254,9 @@ export async function POST(req: Request) {
       const competition = competitionByTitle.get(s.title);
       const volume = volumes.get(normalizeAdKeyword(s.keyword || s.title));
       // 시즌 이벤트에 걸린 후보는 트렌드와 같은 예외 — 지난 30일 검색량·경쟁도가 아직 시즌을 반영하지 못한다.
-      const season = matchesActiveSeason(`${s.title} ${s.keyword ?? ""}`, activeSeasons);
+      // 단 키워드 자체가 시즌어일 때만. 제목에 '명절'만 얹은 일반 키워드는 시즌과 무관하게 수요가 정해진다
+      // (2026-09-25: '배우자 상실' 월 15회가 제목의 '명절' 덕에 하한 500을 통과해 발행됨).
+      const season = matchesActiveSeason(s.keyword || s.title, activeSeasons);
       const isTrend =
         hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, existing) || season !== null;
       if (competition && competition.opportunityScore < 40 && !isTrend) {
@@ -659,6 +661,14 @@ function suggestionSystem(): string {
 
 ## 의학적 안전
 자극적·과장된 효능 단정("암 완치", "무조건 낫는") ❌. 정보·생활 팁 위주.
+
+## 톤·소재 (중요)
+독자는 답을 얻고 기분 좋게 나가야 합니다. **우울·슬픔·상실이 중심인 주제는 추천하지 않습니다.**
+   - 사별·죽음·임종·장례·홀로 남은 부모·말기 질환·자살·학대처럼 읽는 내내 무거운 소재 ❌.
+   - 부정적 감정(우울·허탈·외로움·갈등)을 다룰 때도 실천·해결 각도로만: "명절 후 허탈감" ❌ → "연휴 끝나고 리듬 되찾는 법" ⭕.
+   - 명절·가족 소재는 걱정거리보다 챙겨 드릴 것·같이 할 것·편해지는 요령 쪽으로.
+   - 키워드와 제목은 사람들이 실제로 검색창에 치는 일상어로. 번역투·학술 용어 ❌("배우자 상실", "애도 반응", "대처 기제").
+   - 제목에 '신호'·'신호들'은 증상·응급 판단 글이 아니면 쓰지 않습니다.
 
 ## 난이도
 입문(1) 70%, 중급(2) 25%, 심화(3) 5%. (건강 블로그 난이도는 "정보의 깊이" 정도)

@@ -433,6 +433,11 @@ export function scoreTitleCandidates(
       score -= 14;
       reasons.push("generic formula -14");
     }
+    // '신호'는 증상·원인 글 밖에서는 어색하고, 9월 제목 74개 중 9개에 몰려 공식처럼 굳었다(2026-09-25).
+    if (/신호/.test(candidate.text) && context.intent !== "cause") {
+      score -= 15;
+      reasons.push("signal wording -15");
+    }
     if (length < 14 || length > 38) rejectionReasons.push("title length must be 14~38 characters");
     if (!entityPresent) rejectionReasons.push("entity is required");
     if (OVERCLAIM.test(candidate.text)) rejectionReasons.push("overclaim");
