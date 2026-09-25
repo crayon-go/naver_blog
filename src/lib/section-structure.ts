@@ -27,7 +27,7 @@ const PHASE_HEADINGS: Readonly<Record<string, (subject: string) => string>> = {
   기대: (subject) => `${subject}에 처음 기대했던 점`,
   사용: () => "직접 사용하며 확인한 부분",
   변화: () => "시간을 두고 살펴본 변화",
-  상황: (subject) => `${subject}${josa(subject, "이", "가")} 필요했던 상황`,
+  상황: (subject) => `${subject}${josa(subject, "이", "가")} 궁금해진 상황`,
   선택지: () => "현실적으로 비교한 선택지",
   검증: () => "같은 기준으로 다시 확인한 결과",
   준비: (subject) => `${subject} 전에 챙긴 준비`,
