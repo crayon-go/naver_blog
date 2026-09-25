@@ -42,6 +42,7 @@ import {
   INTERVAL_JITTER_MS,
   intervalRangeLabel,
   parseIntervalSeconds,
+  targetRangeLabel,
   waitInterval,
 } from "../src/lib/automation-interval";
 import { getAutopilotPreview, listAutopilotRuns, runAutopilotOnce } from "../src/lib/autopilot";
@@ -5666,6 +5667,14 @@ async function testRandomizedTargetCount() {
   // 실행 엔진이 실제로 랜덤화를 태우는지 소스 계약으로 고정.
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
   assert.match(source, /params\[counter\.key\] = randomizedTargetCount\(/, "스케줄 실행이 목표 수를 랜덤화해야 한다");
+
+  // 수동 실행도 같은 ±5 랜덤을 탄다(2026-09-25) — 5개 라우트 모두 randomizedTargetCount를 거쳐야 한다.
+  for (const route of ["request", "like", "search-like", "comment", "search-comment"]) {
+    const routeSource = await fs.readFile(path.join(process.cwd(), `src/app/api/neighbors/${route}/route.ts`), "utf8");
+    assert.match(routeSource, /randomizedTargetCount\(/, `${route}: 수동 실행 목표 수 랜덤화 누락`);
+  }
+  assert.equal(targetRangeLabel(30), "25~35");
+  assert.equal(targetRangeLabel(3), "1~8");
 }
 
 // 설정값과 실행값이 달라 보이는 세 가지(시작 지연·간격 하한·목표 ±5)를 UI가 숫자로 받는다(2026-09-22).

@@ -33,6 +33,7 @@ import {
   DEFAULT_LIKE_INTERVAL_SECONDS,
   INTERVAL_JITTER_MS,
   intervalRangeLabel,
+  targetRangeLabel,
 } from "@/lib/automation-interval";
 
 const DEFAULT_KEYWORDS = [
@@ -884,7 +885,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 신청 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 그룹 `{selectedGroup}` · 신청 성공 {requestCount}명 도달까지 반복 · 메시지 {requestMessages.length}종 랜덤
+                      키워드 `{selectedKeyword}` · 그룹 `{selectedGroup}` · 신청 성공 {targetRangeLabel(requestCount)}명 중 랜덤 목표 도달까지 반복 · 메시지 {requestMessages.length}종 랜덤
                       {status && ` · 오늘 잔여 한도 ${Math.max(0, status.dailyLimit - status.todayRequested)}명`}
                     </div>
                   </div>
@@ -979,7 +980,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      목표 {likeTargetCount}개 · 이웃 새 글 페이지 순회 · 글 사이 {intervalRangeLabel(likeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
+                      목표 {targetRangeLabel(likeTargetCount)}개 중 랜덤 · 이웃 새 글 페이지 순회 · 글 사이 {intervalRangeLabel(likeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                   </div>
                   <RunButton
@@ -1043,7 +1044,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 검색 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 목표 {searchLikeTargetCount}개 · 글 사이 {intervalRangeLabel(searchLikeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
+                      키워드 `{selectedKeyword}` · 목표 {targetRangeLabel(searchLikeTargetCount)}개 중 랜덤 · 글 사이 {intervalRangeLabel(searchLikeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                   </div>
                   <RunButton
@@ -1216,7 +1217,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      {commentStrategy !== "rotation" && commentVisitAll ? "전체 방문(목표 수 무시)" : `댓글 ${commentVisitCount}개 목표`} ·{" "}
+                      {commentStrategy !== "rotation" && commentVisitAll ? "전체 방문(목표 수 무시)" : `댓글 ${targetRangeLabel(commentVisitCount)}개 중 랜덤 목표`} ·{" "}
                       {commentStrategy === "rotation"
                         ? `전체 순회(참고 배분: 신규 ${freshSlots} / 나머지 ${commentVisitCount - freshSlots})`
                         : commentStrategy === "updated"
@@ -1320,7 +1321,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 검색 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 댓글 {searchCommentVisitCount}개 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이{" "}
+                      키워드 `{selectedKeyword}` · 댓글 {targetRangeLabel(searchCommentVisitCount)}개 중 랜덤 목표 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이{" "}
                       {intervalRangeLabel(searchCommentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                     {!searchCommentAi && (

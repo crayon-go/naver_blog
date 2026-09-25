@@ -514,7 +514,7 @@ export function AutoRunSettings({
             {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초 중 매번 랜덤(설정 {effective.intervalConfigured}초 + 0~{effective.intervalJitterSeconds}초).
           </div>
         ) : (
-          <div>자동실행 목표는 설정값 ±5 범위에서 정해집니다(최소 1). 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다.</div>
+          <div>목표는 실행마다 설정값 ±5 범위에서 정해집니다(최소 1, 수동 실행도 동일). 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다.</div>
         )}
         <div role="status" aria-live="polite" className={dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
           {saving ? "설정 저장 중..." : dirty ? "변경사항 미저장. 자동실행에는 서버에 저장된 설정이 적용됩니다." : saveState === "saved" ? "설정 저장 완료" : "입력값이 서버 확인값과 같습니다."}

@@ -1,13 +1,13 @@
 import { runNeighborComments, type NeighborCommentInput } from "@/lib/naver-neighbor-comment";
-import { DEFAULT_COMMENT_INTERVAL_SECONDS, parseIntervalSeconds } from "@/lib/automation-interval";
+import { DEFAULT_COMMENT_INTERVAL_SECONDS, parseIntervalSeconds, randomizedTargetCount } from "@/lib/automation-interval";
 import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "@/lib/neighbor-comment-rotation";
-import { emitProgress, neighborRouteHandlers } from "../_lib/route-factory";
+import { emitProgress, emitTargetPlan, neighborRouteHandlers } from "../_lib/route-factory";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 3600;
 
-const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "onEvent">>(
+const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "onEvent"> & { visitBase: number }>(
   "neighbor-comment",
   (body) => {
     const commentTemplates = Array.isArray(body.commentTemplates)
@@ -28,14 +28,19 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
       body.freshSharePercent === undefined
         ? DEFAULT_FRESH_SHARE
         : normalizeFreshShare(Number(body.freshSharePercent) / 100);
+    // 전체 방문은 목록 모드 전용 — 순회 모드에서 켜지면 명부 전체(수천 건)가 나간다.
+    const visitAll = targetOrder === "list" && Boolean(body.visitAll);
+    // 목표 댓글 수는 설정값 ±5 랜덤(수동·자동실행 공통). 전체 방문은 목표 수를 쓰지 않는다.
+    const visitBase = Math.max(1, Number(body.visitCount ?? 20));
+    const visitCount = visitAll ? visitBase : randomizedTargetCount(visitBase);
     return {
       input: {
         sortType,
         targetOrder,
         freshShare,
-        visitCount: Math.max(1, Number(body.visitCount ?? 20)),
-        // 전체 방문은 목록 모드 전용 — 순회 모드에서 켜지면 명부 전체(수천 건)가 나간다.
-        visitAll: targetOrder === "list" && Boolean(body.visitAll),
+        visitCount,
+        visitBase,
+        visitAll,
         commentTemplates,
         aiComment,
         intervalSeconds,
@@ -45,14 +50,16 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
         targetOrder,
         sortType,
         freshShare: targetOrder === "rotation" ? freshShare : undefined,
-        visitAll: targetOrder === "list" && Boolean(body.visitAll),
+        visitAll,
         aiComment,
         intervalSeconds,
+        ...(visitAll ? {} : { visitCount, visitBase }),
       },
     };
   },
-  (input, job, signal) => {
+  ({ visitBase, ...input }, job, signal) => {
     emitProgress(job, "start", { sortType: input.sortType, intervalSeconds: input.intervalSeconds });
+    if (!input.visitAll) emitTargetPlan(job, input.visitCount, visitBase, "개");
     return runNeighborComments({ ...input, signal, onEvent: (event) => emitProgress(job, event.type, event) });
   }
 );

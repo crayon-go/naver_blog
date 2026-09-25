@@ -39,6 +39,8 @@ import {
   DEFAULT_LIKE_INTERVAL_SECONDS,
   INTERVAL_JITTER_MS,
   parseIntervalSeconds,
+  randomizedTargetCount,
+  TARGET_COUNT_SPREAD,
 } from "./automation-interval";
 
 // 하루 시작 지연 상한(분, 1분 단위 랜덤)과 휴식일 확률.
@@ -160,12 +162,8 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, n));
 }
 
-// 목표 수 랜덤화 — 매일 정확히 같은 수(예: 50개)로 도는 것 자체가 봇 시그니처라
-// 자동실행마다 ±5 범위에서 실제 목표를 새로 뽑는다 (50 설정 → 45~55 중 하나).
-export function randomizedTargetCount(base: number, spread = 5): number {
-  const offset = Math.floor(Math.random() * (spread * 2 + 1)) - spread;
-  return Math.max(1, Math.floor(base) + offset);
-}
+// 목표 수 ±5 랜덤화는 수동 실행과 같은 함수(automation-interval)를 쓴다.
+export { randomizedTargetCount };
 
 // kind별 "목표 수" 파라미터 — 자동실행 5종 전부 랜덤화 대상 (2026-08-30, 신청만 → 전체로 확대).
 export const SCHEDULE_COUNT_PARAM: Record<NeighborJobKind, { key: string; fallback: number }> = {
@@ -175,7 +173,7 @@ export const SCHEDULE_COUNT_PARAM: Record<NeighborJobKind, { key: string; fallba
   "neighbor-comment": { key: "visitCount", fallback: 10 },
   "neighbor-search-comment": { key: "visitCount", fallback: 5 },
 };
-export const SCHEDULE_COUNT_SPREAD = 5;
+export const SCHEDULE_COUNT_SPREAD = TARGET_COUNT_SPREAD;
 
 // kind별 간격 기본값 — params에 값이 없거나 깨졌을 때만 쓴다. 하한은 없다(2026-09-22).
 export const SCHEDULE_INTERVAL_FALLBACK: Record<NeighborJobKind, number> = {

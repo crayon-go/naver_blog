@@ -10,6 +10,12 @@ import {
 export { emitProgress };
 export type { Job };
 
+// 수동 실행도 목표 수를 설정값 ±5에서 새로 뽑는다(2026-09-25) — 실제 목표를 진행 로그 첫 줄에 남겨
+// "30으로 뒀는데 28개에서 끝났다"를 버그로 오해하지 않게 한다.
+export function emitTargetPlan(job: Job, target: number, base: number, unit: string) {
+  emitProgress(job, "step", { message: `이번 목표 ${target}${unit} (설정 ${base}${unit} ±5 랜덤)` });
+}
+
 // 이웃 자동화 라우트 공통 핸들러 팩토리.
 // kind별 차이는 "body 파싱 + runner 구성"뿐이므로 그 부분만 콜백으로 받는다.
 //

@@ -62,6 +62,22 @@ export function parseIntervalSeconds(value: unknown, fallback: number): number {
   return parsed;
 }
 
+// 목표 수(신청 수·하트 수·댓글 수) 랜덤화 — 매번 정확히 같은 수로 도는 것 자체가 봇 시그니처라
+// 실행마다 ±5 범위에서 실제 목표를 새로 뽑는다 (50 설정 → 45~55 중 하나, 최소 1).
+// 자동실행(2026-08-30)에 이어 2026-09-25 사용자 결정으로 수동 실행에도 적용. 수동·자동실행 공통.
+export const TARGET_COUNT_SPREAD = 5;
+
+export function randomizedTargetCount(base: number, spread = TARGET_COUNT_SPREAD): number {
+  const offset = Math.floor(Math.random() * (spread * 2 + 1)) - spread;
+  return Math.max(1, Math.floor(base) + offset);
+}
+
+/** "25~35" 같은 목표 범위 라벨 — 설정값 기준 randomizedTargetCount가 뽑을 수 있는 범위. */
+export function targetRangeLabel(base: number, spread = TARGET_COUNT_SPREAD): string {
+  const n = Math.max(1, Math.floor(base));
+  return `${Math.max(1, n - spread)}~${n + spread}`;
+}
+
 /** "10~20초" 같은 표시용 라벨 — 활동 계획 문구와 진행 로그가 함께 쓴다. */
 export function intervalRangeLabel(seconds: number, jitterMs: number): string {
   const from = Math.max(0, Math.round(seconds * 10) / 10);
