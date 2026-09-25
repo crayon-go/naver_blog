@@ -69,3 +69,17 @@ export function getTickerBootStatus(): TickerBootStatus {
   }
   return { bootedAt, tickers, staleModules: staleTickerModules(bootedAt) };
 }
+
+// 서버가 꺼져 있던 동안 지나간 예약 실행은 서버를 켠 뒤 뒤늦게 돌리지 않는다(2026-09-25 사용자 요청).
+// tick 가드가 "시각이 지났고 오늘 아직 안 돌았으면 실행"이라, 07시 예약을 09시에 켜면 켜자마자 돌았다.
+// 판단 기준은 프로세스 기동 시각 — 예정 시각에 서버가 떠 있지 않았으면 놓친 것으로 본다.
+// 예정 직후 잠깐 재시작한 경우(dev 재시작 등)는 봐준다: 기동 10분 전까지의 예정은 그대로 실행.
+const MISSED_RUN_GRACE_MS = 10 * 60_000;
+
+export function processStartedAtMs(): number {
+  return Date.now() - process.uptime() * 1000;
+}
+
+export function missedWhileServerDown(plannedAt: Date, startedAtMs: number = processStartedAtMs()): boolean {
+  return plannedAt.getTime() < startedAtMs - MISSED_RUN_GRACE_MS;
+}

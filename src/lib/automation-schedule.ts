@@ -4,6 +4,7 @@
 // 실행 모델:
 //   - instrumentation.ts의 register()가 1분 간격 tick을 시작한다 (서버 프로세스당 1개).
 //   - tick마다 enabled 스케줄 중 실행 시각이 지났고 오늘 아직 안 돈 것을 전부 시작한다.
+//     단 예정 시각에 서버가 꺼져 있었으면 켠 뒤 뒤늦게 돌리지 않고 오늘은 건너뛴다(2026-09-25, ticker-boot).
 //   - (2026-09-03 보호조치 잠금 후) 자동화는 한 번에 하나만 돈다. 다른 자동화가 진행 중이면 시각이
 //     지났어도 끝날 때까지 기다린다 — 겹치면 계정 활동 밀도가 두 배가 된다. (08-30의 "겹침 허용"을 되돌림.)
 //   - 시작 시각은 매일 0~20분 랜덤 지연(day plan, 1분 단위) — 정각 :00:30에 출발하는 패턴이
@@ -32,6 +33,7 @@ import { runSearchLikes } from "./naver-search-like";
 import { runNeighborComments } from "./naver-neighbor-comment";
 import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "./neighbor-comment-rotation";
 import { runSearchComments } from "./naver-search-comment";
+import { missedWhileServerDown } from "./ticker-boot";
 import {
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   DEFAULT_LIKE_INTERVAL_SECONDS,
@@ -226,9 +228,7 @@ export function describeSchedule(schedule: AutomationSchedule, now: Date = new D
     ...schedule,
     today: {
       date: today,
-      plannedAt: planned && !schedule.dayPlanRest
-        ? `${String(Math.floor(plannedMinutes / 60)).padStart(2, "0")}:${String(plannedMinutes % 60).padStart(2, "0")}`
-        : null,
+      plannedAt: planned && !schedule.dayPlanRest ? hhmm(plannedMinutes) : null,
       rest: planned && schedule.dayPlanRest,
       planned,
       offsetMaxMin: START_OFFSET_MAX_MIN,
@@ -276,6 +276,11 @@ export function startAutomationScheduleTicker() {
   console.log("[automation-schedule] 자동실행 ticker 시작 (1분 간격)");
 }
 
+function hhmm(minutesOfDay: number): string {
+  const m = minutesOfDay % (24 * 60);
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
 function todayLocal(now: Date = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
@@ -300,7 +305,21 @@ async function tickSchedules() {
       if (schedule.dayPlanRest) continue;
     }
     if (schedule.dayPlanRest) continue;
-    if (nowMinutes < schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin) continue;
+    const plannedMinutes = schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin;
+    if (nowMinutes < plannedMinutes) continue;
+
+    // 예정 시각에 서버가 꺼져 있었으면 뒤늦게 돌리지 않고 오늘은 소진 처리한다.
+    const plannedAt = new Date(now);
+    plannedAt.setHours(0, plannedMinutes, 0, 0);
+    if (missedWhileServerDown(plannedAt)) {
+      saveSchedule(kind, { lastRunDate: today });
+      logOperation({
+        kind: "neighbor",
+        status: "progress",
+        message: `자동실행(${kindLabel(kind)}) 오늘 예정 ${hhmm(plannedMinutes)}에 서버가 꺼져 있어 건너뜁니다 — 내일 ${hhmm(schedule.hour * 60 + schedule.minute)} 이후 돕니다.`,
+      });
+      continue;
+    }
 
     // 한 tick에 하나만 출발 — 다음 자동화는 이 실행이 끝난 뒤 tick에서 시작한다.
     inFlightKinds().add(kind);

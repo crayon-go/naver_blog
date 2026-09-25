@@ -11,6 +11,7 @@
 // 실행 모델:
 //   - instrumentation.ts register()가 startAutopilotTicker()로 1분 간격 tick 시작(프로세스당 1개).
 //   - tick마다 enabled면, 설정 시각이 지났고 오늘 아직 안 돌았으면 runAutopilotOnce 1회 실행.
+//     단 설정 시각에 서버가 꺼져 있었으면 켠 뒤 뒤늦게 돌리지 않고 오늘은 건너뛴다(2026-09-25, ticker-boot).
 //   - last_run_date를 시작 시점에 기록 → 실패해도 같은 날 무한 재시도하지 않는다.
 //
 // 주제 추천은 아직 자기 HTTP API를 호출하지만, 초안·이미지는 공통 generation 서비스를
@@ -27,6 +28,7 @@ import { reviewCompletionIssues } from "./topic-state";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
 import { currentDraftImageOperation, type DraftImageLease } from "./draft-image-lock";
+import { missedWhileServerDown } from "./ticker-boot";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -447,6 +449,19 @@ async function tickAutopilot() {
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   if (nowMinutes < cfg.hour * 60) return; // 설정 시각 전.
+
+  // 설정 시각에 서버가 꺼져 있었으면 뒤늦게 돌리지 않고 오늘은 건너뛴다(2026-09-25 사용자 요청).
+  const plannedAt = new Date(now);
+  plannedAt.setHours(cfg.hour, 0, 0, 0);
+  if (missedWhileServerDown(plannedAt)) {
+    setSetting(KEYS.lastRunDate, today);
+    logOperation({
+      kind: "publish",
+      status: "progress",
+      message: `자동 운전 오늘 ${String(cfg.hour).padStart(2, "0")}:00에 서버가 꺼져 있어 건너뜁니다 — 내일 ${cfg.hour}시에 돕니다. 지금 돌리려면 '지금 실행'을 누르세요.`,
+    });
+    return;
+  }
 
   // 한 tick에 한 번만, 그리고 같은 프로세스에서 중복 진입 방지.
   if (isAutopilotRunning()) return;
