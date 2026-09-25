@@ -8,6 +8,7 @@ import type { PublishCardProgress } from "./types";
 import { publishStepPercent } from "./publish-progress";
 import { formatScheduledAt } from "./topic-utils";
 import { publishReport, type PublishSummaryInput } from "@/lib/publish-summary";
+import { TOOLBAR_BUTTON } from "./toolbar-button";
 
 // =================================
 // '발행' 버튼 — review_done 초안을 분배 + 네이버 예약등록까지 한 흐름으로.
@@ -223,7 +224,7 @@ export function PublishButton({
       <button
         onClick={publish}
         disabled={running || checking || publishTargetCount === 0}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+        className={cn(TOOLBAR_BUTTON, "bg-emerald-600 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40")}
         title={
           publishTargetCount === 0
             ? "'검토 완료' 상태 초안이나 재개할 예약 작업이 없습니다"

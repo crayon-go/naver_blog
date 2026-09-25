@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE } from "./toolbar-button";
 
 // =================================
 // 일일 발행 수 (고정) 설정 컨트롤
@@ -63,7 +64,7 @@ export function PublishSettingsControl() {
     <div className="relative">
       <button
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+        className={cn(TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE)}
         title="하루에 발행할 글 수"
       >
         <CalendarClock className="h-3.5 w-3.5" />

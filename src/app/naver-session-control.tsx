@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TOOLBAR_BUTTON } from "./home/toolbar-button";
 
 // GET /api/naver-credentials 응답 — 저장여부 + 아이디만(비밀번호는 절대 반환 안 됨).
 interface CredentialStatus {
@@ -238,7 +239,8 @@ export function NaverSessionControl() {
       <button
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
+          TOOLBAR_BUTTON,
+          "border",
           buttonTone === "ok"
             ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
             : buttonTone === "warn"

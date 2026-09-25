@@ -32,6 +32,7 @@ import type {
 } from "./home/types";
 import { consumeSseResponse } from "@/lib/sse-client";
 import { ExternalLink, Wand2, Users } from "lucide-react";
+import { TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE } from "./home/toolbar-button";
 
 const COLLAPSE_KEY = "studio.collapsedGroups";
 const NEW_IDS_KEY = "studio.newTopicIds";
@@ -666,7 +667,7 @@ export default function HomeClient({
             <nav aria-label="바로가기" className="flex shrink-0 flex-wrap items-center gap-2">
               <Link
                 href="/neighbors"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                className={cn(TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE)}
               >
                 <Users className="h-3.5 w-3.5" /> 이웃 자동화
               </Link>
@@ -675,7 +676,7 @@ export default function HomeClient({
                 target="_blank"
                 rel="noopener noreferrer"
                 title="네이버 애드포스트를 새 탭에서 엽니다."
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                className={cn(TOOLBAR_BUTTON, "bg-emerald-700 font-semibold text-white hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400")}
               >
                 애드포스트 열기 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
               </a>
@@ -687,7 +688,7 @@ export default function HomeClient({
               <button
                 onClick={() => suggestTopics(null)}
                 disabled={suggesting !== null}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                className={cn(TOOLBAR_BUTTON, "bg-emerald-600 font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600")}
                 title="모든 카테고리에 신규 주제 추천 (트렌드 데이터 반영)"
               >
                 <Wand2 className={cn("h-3.5 w-3.5", suggesting === "*" && "animate-pulse")} />

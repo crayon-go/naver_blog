@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE } from "./toolbar-button";
 
 export interface ServiceHealth {
   id: string;
@@ -71,7 +72,7 @@ export function HealthIndicator() {
     <div className="relative">
       <button
         onClick={toggleOpen}
-        className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+        className={cn(TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE)}
         title="외부 서비스 연결 상태 (클릭해서 점검)"
       >
         <span className="flex items-center gap-1">

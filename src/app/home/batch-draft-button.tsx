@@ -1,5 +1,6 @@
 import { Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TOOLBAR_BUTTON } from "./toolbar-button";
 
 export function BatchDraftButton({
   selectedCount,
@@ -23,7 +24,7 @@ export function BatchDraftButton({
       <button
         onClick={onRun}
         disabled={running || selectedCount === 0}
-        className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
+        className={cn(TOOLBAR_BUTTON, "bg-blue-600 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40")}
         title="선택한 대기 주제의 초안과 이미지를 최대 2개 주제씩 생성합니다."
       >
         <Sparkles className={cn("h-3.5 w-3.5", running && "animate-pulse")} />

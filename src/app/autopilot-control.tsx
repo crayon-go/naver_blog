@@ -5,6 +5,7 @@ import { Rocket, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { createSettingsRequestGuard } from "./settings-request";
 import { useUiPoll } from "./use-ui-poll";
+import { TOOLBAR_BUTTON } from "./home/toolbar-button";
 
 interface AutopilotConfig {
   enabled: boolean;
@@ -167,7 +168,8 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
       <button
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
+          TOOLBAR_BUTTON,
+          "border",
           statusUnknown
             ? "border-zinc-300 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
             : serverRunning
