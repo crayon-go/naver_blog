@@ -13,8 +13,13 @@
 //     연속 작업이 매번 브라우저를 띄우지 않게 한다. 단, 만료(ok:false)는 캐시하지 않는다
 //     — 재로그인 직후 다시 살아났는데 캐시 때문에 만료로 오판하면 안 되기 때문.
 //   - 보안: 비밀번호는 어디에도 싣지 않는다. getCredentialStatus(아이디/저장여부)만 참조.
+//   - (2026-09-27) 계정 확인: 세션이 살아 있어도 이 블로그(NAVER_BLOG_ID)가 아닌 계정이면 그대로
+//     진행하지 않는다. 같은 기기의 다른 프로젝트가 다른 계정을 쓰기 때문에, 한 세션이 엉뚱한 계정으로
+//     활동하면 두 계정 모두 "한 기기에서 뒤섞인 활동"이 된다. 그 세션 파일에서 인증 쿠키만 지우고
+//     저장된 우리 자격증명으로 1회 로그인해 우리 계정 세션으로 바꾼다(네이버 로그아웃은 안 부른다 —
+//     서버 세션을 끊으면 그 계정을 쓰는 다른 프로젝트가 흔들린다).
 
-import { verifyNaverLogin } from "./naver-session";
+import { clearSessionAuthCookies, verifyNaverLogin } from "./naver-session";
 import { getCredentialStatus } from "./naver-credentials";
 import { autoLoginLockReason, runAutoLogin } from "./naver-auto-login";
 
@@ -91,23 +96,34 @@ async function ensureNaverSessionInner(
     return { ok: true, message: "세션 유효.", reloggedIn: false };
   }
 
-  // 2) 만료 — 자격증명이 없으면 자동 재로그인 불가. 수동 로그인 안내.
-  step("세션 만료 감지.");
+  // 1.5) 다른 계정 세션 — 이 파일로 작업하지 않도록 인증 쿠키부터 지운다(기기 쿠키는 유지).
+  // 이후 흐름은 만료와 같다: 자격증명이 있으면 우리 계정으로 1회 로그인, 없으면 수동 로그인 안내.
+  const mismatch = verify.account === "mismatch";
+  if (mismatch) {
+    step(`${verify.detail} 이 세션은 쓰지 않습니다 — 로그인 쿠키를 지우고 이 블로그 계정으로 바꿉니다.`);
+    clearSessionAuthCookies();
+  } else {
+    step("세션 만료 감지.");
+  }
+
+  // 2) 만료(또는 다른 계정) — 자격증명이 없으면 자동 재로그인 불가. 수동 로그인 안내.
   const cred = getCredentialStatus();
   if (!cred.saved) {
     return {
       ok: false,
       reloggedIn: false,
-      message: "세션 만료 + 자격증명 없음 — 수동 로그인이 필요합니다(npm run naver:login 또는 대시보드에서 자격증명 저장).",
+      message: mismatch
+        ? `${verify.detail} 자격증명이 없어 계정을 바꿀 수 없습니다 — npm run naver:login으로 이 블로그 계정에 로그인하세요.`
+        : "세션 만료 + 자격증명 없음 — 수동 로그인이 필요합니다(npm run naver:login 또는 대시보드에서 자격증명 저장).",
     };
   }
 
-  // 3) 자격증명 있음 → 1회 자동 재로그인 시도(백오프·캡차 가드는 runAutoLogin 내부).
-  step("만료 감지 — 저장된 자격증명으로 자동 재로그인 시도…");
+  // 3) 자격증명 있음 → 1회 자동 재로그인 시도(백오프·캡차·계정 확인 가드는 runAutoLogin 내부).
+  step(mismatch ? "저장된 이 블로그 계정 자격증명으로 로그인 시도…" : "만료 감지 — 저장된 자격증명으로 자동 재로그인 시도…");
   const login = await runAutoLogin({ nowMs: Date.now() });
   if (login.ok) {
     lastVerifyOkAt = Date.now(); // 방금 로그인했으니 살아 있다고 본다.
-    step("자동 재로그인 성공 — 작업을 시작합니다.");
+    step(mismatch ? "이 블로그 계정으로 전환 완료 — 작업을 시작합니다." : "자동 재로그인 성공 — 작업을 시작합니다.");
     return { ok: true, message: "자동 재로그인 성공.", reloggedIn: true };
   }
 
@@ -124,6 +140,10 @@ async function ensureNaverSessionInner(
       break;
     case "bad-credentials":
       message = `자동 재로그인 실패(자격증명 확인 필요): ${login.message}`;
+      break;
+    case "account-mismatch":
+      // 저장된 자격증명 자체가 다른 계정 — 몇 번을 다시 해도 우리 계정이 되지 않는다.
+      message = `자동 재로그인 중단(다른 계정): ${login.message}`;
       break;
     case "backoff":
       // 연속 실패 누적으로 잠김/대기 — 지금은 재시도하지 말 것.

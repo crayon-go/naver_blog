@@ -25,7 +25,7 @@ interface LoginStatus {
 // POST /api/naver-login 응답 — 자동 로그인 엔진(runAutoLogin)의 AutoLoginResult를 그대로 전달.
 interface LoginResult {
   ok: boolean;
-  code: "ok" | "no-credentials" | "captcha" | "bad-credentials" | "backoff" | "error";
+  code: "ok" | "no-credentials" | "captcha" | "protected" | "bad-credentials" | "account-mismatch" | "backoff" | "error";
   message: string;
 }
 

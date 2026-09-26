@@ -181,6 +181,7 @@ import {
 } from "../src/lib/topic-intent-balance";
 import type { KeywordVolume } from "../src/lib/naver-searchad";
 import { mixKeywords as mixNeighborKeywords } from "../src/lib/neighbor-keywords";
+import { loggedInBlogIdFromUrl, maskBlogId, matchNaverAccount, stripAuthCookies } from "../src/lib/naver-account-identity";
 import { describeSchedule, effectiveIntervalSeconds, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
@@ -324,6 +325,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topic-intent-balance: measures skew and bounds the score adjustment", fn: testTopicIntentBalance },
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
+  { name: "naver-account: identifies the logged-in blog and blocks other accounts", fn: testNaverAccountIdentity },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
   { name: "automation-schedule: describeSchedule exposes today's planned start and effective interval/target", fn: testDescribeSchedule },
@@ -5607,6 +5609,45 @@ async function testNeighborKeywordMixContract() {
   }
   // 다양성 규칙으로 개수가 모자라면 규칙을 풀어서라도 total을 채운다.
   assert.equal(mixNeighborKeywords(squid, [], [], new Set(), 12).length, 12);
+}
+
+async function testNaverAccountIdentity() {
+  // MyBlog.naver 302 → blog.naver.com/<로그인 계정> (활동 로그 실측). 쿼리 blogId와 모바일 호스트도 읽는다.
+  assert.equal(loggedInBlogIdFromUrl("https://blog.naver.com/MyBlogOwner"), "myblogowner");
+  assert.equal(loggedInBlogIdFromUrl("https://m.blog.naver.com/PostList.naver?blogId=other_1"), "other_1");
+  assert.equal(loggedInBlogIdFromUrl("https://blog.naver.com/PostList.naver"), null, "예약 경로는 계정이 아니다");
+  assert.equal(loggedInBlogIdFromUrl("https://nid.naver.com/nidlogin.login"), null);
+  assert.equal(loggedInBlogIdFromUrl("not a url"), null);
+
+  assert.deepEqual(matchNaverAccount("https://blog.naver.com/mine", "Mine"), { status: "match" });
+  assert.deepEqual(matchNaverAccount("https://blog.naver.com/theirs", "mine"), { status: "mismatch", actual: "theirs" });
+  // 판정 불가는 막지 않는다(네이버 주소 개편 시 전 자동화 정지 방지) — 호출부가 로그만 남긴다.
+  assert.deepEqual(matchNaverAccount("https://blog.naver.com/PostList.naver", "mine"), { status: "unknown" });
+  assert.deepEqual(matchNaverAccount("https://blog.naver.com/theirs", null), { status: "unknown" });
+
+  assert.equal(maskBlogId("otheraccount"), "oth*****");
+  assert.ok(!maskBlogId("otheraccount").includes("account"), "다른 계정 ID를 통째로 남기지 않는다");
+
+  // 계정 전환은 인증 쿠키만 지운다 — 기기 쿠키(NNB·BA_DEVICE)가 사라지면 '처음 보는 기기' 로그인이 된다.
+  const kept = stripAuthCookies([
+    { name: "NID_AUT" }, { name: "NID_SES" }, { name: "NNB" }, { name: "BA_DEVICE" }, { name: "nid_inf" },
+  ]).map((cookie) => cookie.name);
+  assert.deepEqual(kept, ["NNB", "BA_DEVICE", "nid_inf"]);
+
+  // 호출 계약: 세션 보증은 다른 계정이면 쿠키를 지우고 재로그인, 자동/수동 로그인은 계정을 확인하고
+  // 인증 쿠키를 뺀 상태로 시작하며, 네이버 로그아웃 주소는 어디서도 부르지 않는다.
+  const ensure = await fs.readFile("src/lib/ensure-naver-session.ts", "utf8");
+  assert.match(ensure, /verify\.account === "mismatch"/);
+  assert.match(ensure, /clearSessionAuthCookies\(\)/);
+  const autoLogin = await fs.readFile("src/lib/naver-auto-login.ts", "utf8");
+  assert.match(autoLogin, /readSessionStateWithoutAuth\(\)/);
+  assert.match(autoLogin, /code: "account-mismatch"/);
+  assert.doesNotMatch(autoLogin, /storageState: NAVER_SESSION_PATH/);
+  const manualLogin = await fs.readFile("scripts/naver-login.ts", "utf8");
+  assert.match(manualLogin, /matchNaverAccount\(finalUrl/);
+  for (const source of [ensure, autoLogin, manualLogin]) {
+    assert.doesNotMatch(source, /nidlogin\.logout/, "다른 프로젝트의 서버 세션까지 끊지 않는다");
+  }
 }
 
 async function testAutomationIntervalContract() {

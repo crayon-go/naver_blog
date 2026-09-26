@@ -30,6 +30,7 @@ export type NaverIncidentCode =
   | "protected" // 아이디 보호조치·이용 제한
   | "captcha" // 캡차·2FA·신규기기
   | "bad-credentials"
+  | "account-mismatch" // 이 블로그가 아닌 네이버 계정으로 로그인된 세션
   | "session-expired" // 살아 있던 세션이 끊김 — 보호조치의 첫 신호인 경우가 많다
   | "rate-limited" // 네이버가 "제한된 개수" 류로 거절
   | "unknown";

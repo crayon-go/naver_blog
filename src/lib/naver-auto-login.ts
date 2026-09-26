@@ -31,7 +31,9 @@ import path from "node:path";
 import { recordNaverIncident } from "./naver-incident";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { getCredentials } from "./naver-credentials";
-import { NAVER_SESSION_PATH } from "./naver-session";
+import { NAVER_SESSION_PATH, readSessionStateWithoutAuth } from "./naver-session";
+import { blogIdOrNull } from "./blog-identity";
+import { maskBlogId, matchNaverAccount } from "./naver-account-identity";
 
 const SESSION_DIR = path.join(process.cwd(), ".playwright-session");
 const BACKOFF_PATH = path.join(SESSION_DIR, "login-backoff.json");
@@ -55,6 +57,7 @@ export type AutoLoginCode =
   | "captcha" // 캡차/2FA/신규기기 — 사람이 풀어야 함
   | "protected" // 네이버 아이디 보호조치·이용 제한 — nid.naver.com에서 사람이 해제해야 함
   | "bad-credentials" // 아이디/비번 틀림(추정)
+  | "account-mismatch" // 로그인은 됐는데 이 블로그(NAVER_BLOG_ID)가 아닌 계정 — 저장된 자격증명이 다른 계정
   | "backoff" // 연속 실패로 잠김 — 수동 로그인 필요
   | "error"; // 그 외 오류
 
@@ -190,12 +193,15 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
     return { ok: false, code: "backoff", message: `최근 로그인 실패로 대기 중입니다. ${Math.ceil(cooldown / 60_000)}분 후 다시 시도하세요.` };
   }
 
+  const baseState = readSessionStateWithoutAuth();
   const browser = await chromium.launch(chromiumLaunchOptions(!opts.headed));
   try {
     const context = await browser.newContext({
       // 기존 세션을 얹은 채 로그인한다 — NID_*는 죽었어도 NNB·BA_DEVICE(기기 식별)는 살아 있어,
       // 네이버가 '등록된 기기의 재로그인'으로 본다. 백지 컨텍스트는 매번 신규 기기였다.
-      ...(fs.existsSync(NAVER_SESSION_PATH) ? { storageState: NAVER_SESSION_PATH } : {}),
+      // 단 인증 쿠키(NID_AUT·NID_SES)는 빼고 얹는다(2026-09-27) — 남아 있던 로그인이 다른 계정이면
+      // 로그인 폼이 그 계정으로 곧장 넘어가 버린다. 기기 쿠키만 이어 가고 로그인은 새로 한다.
+      ...(baseState ? { storageState: baseState } : {}),
       // 다른 자동화(발행·하트·댓글)와 같은 지문 — 한 세션이 여러 기기로 보이지 않게(2026-09-03).
       ...desktopContextOptions(browser),
     });
@@ -272,6 +278,16 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       return { ok: false, code: protectedAfter ? "protected" : "bad-credentials", message };
     }
 
+    // 계정 확인 — 로그인은 됐어도 이 블로그 계정이 아니면 세션을 저장하지 않는다. 저장된 자격증명이
+    // 다른 계정이라는 뜻이라 다시 해도 같다 → 즉시 잠금(자격증명을 다시 저장하면 풀린다).
+    const mismatch = accountMismatchMessage(finalUrl);
+    if (mismatch) {
+      lockAutoLogin(mismatch, opts.nowMs);
+      await recordNaverIncident({ code: "account-mismatch", detector: "auto-login/verifyAccount", message: mismatch, page });
+      await context.close().catch(() => {});
+      return { ok: false, code: "account-mismatch", message: mismatch };
+    }
+
     // 2차 검증 — 네이버는 로그인을 받아준 뒤 몇 초 후 세션을 회수했다(09-08·09-09). 그 창을
     // 지나서도 내 블로그에 들어가야 성공이다. 여기서 튕기면 세션을 저장하지 않고 즉시 잠근다:
     // 저장하면 죽은 쿠키가 남고, 백오프가 풀리면 잠긴 계정에 로그인을 또 넣게 된다.
@@ -297,6 +313,13 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       return { ok: false, code: "protected", message };
     }
 
+    const recheckMismatch = accountMismatchMessage(recheckUrl);
+    if (recheckMismatch) {
+      lockAutoLogin(recheckMismatch, opts.nowMs);
+      await context.close().catch(() => {});
+      return { ok: false, code: "account-mismatch", message: recheckMismatch };
+    }
+
     await context.storageState({ path: NAVER_SESSION_PATH });
     clearLoginBackoff(); // 성공 — 실패 카운터 리셋.
     await context.close().catch(() => {});
@@ -308,6 +331,25 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
   } finally {
     await browser.close().catch(() => {});
   }
+}
+
+const ACCOUNT_MISMATCH_LOCK_PREFIX = "저장된 자격증명으로 로그인한 계정";
+
+// 자격증명을 다시 저장하면 "다른 계정 자격증명" 잠금만 푼다. 보호조치·캡차 잠금은 그대로 둔다 —
+// 그건 자격증명과 무관하게 네이버 쪽에서 사람이 풀어야 한다.
+export function clearAccountMismatchLock() {
+  if (readBackoff().lockedReason?.startsWith(ACCOUNT_MISMATCH_LOCK_PREFIX)) clearLoginBackoff();
+}
+
+// 로그인 직후 도착한 MyBlog.naver 리다이렉트 주소가 이 블로그 계정이 아니면 안내 문구, 맞거나 판정 불가면 null.
+function accountMismatchMessage(url: string): string | null {
+  const expected = blogIdOrNull();
+  const account = matchNaverAccount(url, expected);
+  if (account.status !== "mismatch") return null;
+  return (
+    `${ACCOUNT_MISMATCH_LOCK_PREFIX}(${maskBlogId(account.actual)})이 이 블로그 계정(${expected})이 아닙니다. ` +
+    "세션을 저장하지 않았습니다 — 대시보드에서 이 블로그 계정의 아이디/비밀번호를 다시 저장하세요."
+  );
 }
 
 function recordFailure(nowMs: number) {

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { setCredentials, getCredentialStatus, clearCredentials } from "@/lib/naver-credentials";
-import { clearLoginBackoff } from "@/lib/naver-auto-login";
+import { clearAccountMismatchLock, clearLoginBackoff } from "@/lib/naver-auto-login";
 
 // 네이버 자동 로그인용 자격증명(아이디/비밀번호) 관리.
 //   GET    — 저장 여부 + 아이디만 조회. 비밀번호는 절대 응답에 싣지 않는다.
@@ -25,6 +25,8 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: "아이디와 비밀번호가 모두 필요합니다." }, { status: 400 });
   }
   setCredentials({ id, password });
+  // "저장된 자격증명이 다른 계정" 잠금은 새 자격증명으로 풀린다(보호조치 잠금은 유지).
+  clearAccountMismatchLock();
   // 응답에는 saved/id만 — 저장한 비밀번호는 되돌려주지 않는다.
   return NextResponse.json({ saved: true, id });
 }

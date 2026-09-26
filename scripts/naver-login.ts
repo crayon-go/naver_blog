@@ -8,6 +8,9 @@
 //   - 로그인 후 스크립트가 글쓰기 페이지(PostWriteForm.naver)에 접근해 세션을
 //     검증하고, 성공 시 .playwright-session/naver.json에 storageState 저장.
 //   - 이후 자동 발행은 이 파일을 로드해 컨텍스트를 복원한다.
+//   - (2026-09-27) 로그인한 계정이 이 블로그(NAVER_BLOG_ID)인지 확인한다. 다른 계정이면 저장하지
+//     않는다. 기존 세션은 인증 쿠키(NID_AUT·NID_SES)를 뺀 채 얹는다 — 남아 있던 로그인이 다른
+//     계정이면 로그인 폼이 곧장 넘어가 그 계정이 저장됐다. 기기 쿠키는 그대로 이어 간다.
 //
 // 검증 로직: 로그인 성공의 가장 신뢰할 수 있는 신호는
 //   - 글쓰기 폼 URL이 그대로 유지되거나(redirect 없음)
@@ -20,12 +23,17 @@ import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { chromiumLaunchOptions, desktopContextOptions } from "../src/lib/browser-ua";
 import { ensureKeepLoginChecked } from "../src/lib/naver-auto-login";
+import { readSessionStateWithoutAuth } from "../src/lib/naver-session";
+import { blogIdOrNull } from "../src/lib/blog-identity";
+import { maskBlogId, matchNaverAccount } from "../src/lib/naver-account-identity";
 
 const SESSION_DIR = path.join(process.cwd(), ".playwright-session");
 const SESSION_PATH = path.join(SESSION_DIR, "naver.json");
 
 const LOGIN_URL = "https://nid.naver.com/nidlogin.login";
-const VERIFY_URL = "https://blog.naver.com/PostWriteForm.naver";
+// MyBlog.naver는 로그인한 계정의 블로그로 리다이렉트한다 — 도착 주소로 계정을 확인한다.
+// (PostWriteForm.naver는 세션이 죽어도 에러 페이지를 200으로 띄워 검증이 샌다.)
+const VERIFY_URL = "https://blog.naver.com/MyBlog.naver";
 
 async function main() {
   await fs.mkdir(SESSION_DIR, { recursive: true });
@@ -38,8 +46,9 @@ async function main() {
 
   // 자동화와 같은 데스크톱 지문으로 로그인해야 "로그인한 기기"와 "활동하는 기기"가 일치한다.
   // 기존 세션 파일이 있으면 얹는다 — 기기 식별 쿠키(NNB·BA_DEVICE)가 이어져 신규 기기로 보이지 않는다.
+  const baseState = existsSync(SESSION_PATH) ? readSessionStateWithoutAuth() : undefined;
   const context = await browser.newContext({
-    ...(existsSync(SESSION_PATH) ? { storageState: SESSION_PATH } : {}),
+    ...(baseState ? { storageState: baseState } : {}),
     ...desktopContextOptions(browser),
   });
 
@@ -55,7 +64,7 @@ async function main() {
   );
 
   console.log("[naver-login] 로그인 후 스크립트가 자동으로 검증합니다.");
-  console.log("[naver-login] 검증을 위해 잠시 후 글쓰기 페이지로 이동합니다...");
+  console.log(`[naver-login] 이 블로그 계정(${blogIdOrNull() ?? "NAVER_BLOG_ID 미설정"})으로 로그인해주세요.`);
 
   // 사용자가 로그인 완료할 시간 — 최대 5분 대기.
   // 네이버는 로그인 직후 main 페이지로 리디렉트되므로 nid가 빠지는 순간을 기준 삼는다.
@@ -70,8 +79,9 @@ async function main() {
     process.exit(1);
   }
 
-  console.log("[naver-login] 로그인 감지 완료. 글쓰기 페이지로 세션 검증 중...");
+  console.log("[naver-login] 로그인 감지 완료. 내 블로그로 이동해 계정 확인 중...");
   await page.goto(VERIFY_URL, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(1500);
 
   // 검증: 글쓰기 페이지 접근 후 nidlogin으로 튕기면 실패. 그 외(글쓰기 폼 또는
   // 블로그 메인 등 blog.naver.com 도메인 안)이면 성공으로 간주.
@@ -86,6 +96,22 @@ async function main() {
     );
     await browser.close();
     process.exit(1);
+  }
+
+  const expected = blogIdOrNull();
+  const account = matchNaverAccount(finalUrl, expected);
+  if (account.status === "mismatch") {
+    console.error(
+      `[naver-login] ✖ 다른 네이버 계정(${maskBlogId(account.actual)})으로 로그인했습니다 — 이 블로그 계정은 ${expected}입니다. ` +
+        "세션을 저장하지 않았습니다. 다시 실행해 이 블로그 계정으로 로그인해주세요."
+    );
+    await browser.close();
+    process.exit(1);
+  }
+  if (account.status === "unknown") {
+    console.log(`[naver-login] ⚠ 로그인 계정을 주소로 확인하지 못했습니다(${finalUrl}). 저장은 진행합니다.`);
+  } else {
+    console.log(`[naver-login] 계정 확인: ${expected}`);
   }
 
   await context.storageState({ path: SESSION_PATH });
