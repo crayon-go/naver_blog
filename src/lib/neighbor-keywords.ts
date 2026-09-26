@@ -24,10 +24,15 @@ import {
   PURE_HANGUL,
   STOPWORDS,
   isOffTopicKeyword,
+  compactKeyword,
   isUsableKeyword,
   looksLikeProduct,
   normalizeKeyword,
 } from "./keyword-filters";
+
+// [키워드, 점수, 소재 그룹]. 그룹이 같은 키워드는 한 번의 샘플링에서 1개만 뽑힌다.
+// 그룹이 없으면 키워드 자신이 그룹이다.
+type PoolEntry = [keyword: string, score: number, group?: string];
 
 interface TopicKeywordRow {
   title: string;
@@ -50,9 +55,10 @@ export async function collectNeighborKeywords(exclude: Set<string> = new Set(), 
 // ---------------------------------------------------------------------
 // 발굴 풀 (주력) — 외부 검색 수요. 카테고리별로 모아 한 풀로 합친다.
 // ---------------------------------------------------------------------
-async function buildDiscoveryPool(): Promise<[string, number][]> {
+async function buildDiscoveryPool(): Promise<PoolEntry[]> {
   const byCategory = await discoverKeywordsByCategory(SUGGEST_CATEGORIES).catch(() => ({}));
   const scores = new Map<string, number>();
+  const groups = new Map<string, string>();
   for (const items of Object.values(byCategory)) {
     for (const item of items) {
       // 이웃 검색은 "그 키워드로 글을 쓴 블로거"를 찾는 행위다. 상품 검색어는 이미
@@ -61,15 +67,18 @@ async function buildDiscoveryPool(): Promise<[string, number][]> {
       if (!isUsableKeyword(item.keyword) || looksLikeProduct(item.keyword)) continue;
       // 발굴 점수(검색량·경쟁도 기반)를 그대로 가중치로 쓴다.
       addScore(scores, item.keyword, Math.max(4, item.score));
+      // 어느 hint에서 파생됐는지를 그룹으로 넘긴다 — 한 hint가 풀을 독점해도 새로고침마다
+      // 그 소재가 1개 이하로만 나오게 하려는 것(아래 mixKeywords).
+      if (item.hint) groups.set(normalizeKeyword(item.keyword), `hint:${item.hint}`);
     }
   }
-  return [...scores.entries()];
+  return [...scores.entries()].map(([keyword, score]) => [keyword, score, groups.get(keyword)]);
 }
 
 // ---------------------------------------------------------------------
 // 실시간 인기 풀 (보조)
 // ---------------------------------------------------------------------
-async function buildTrendPool(bundle: TrendsBundle | null): Promise<[string, number][]> {
+async function buildTrendPool(bundle: TrendsBundle | null): Promise<PoolEntry[]> {
   if (!bundle) return [];
   const scores = new Map<string, number>();
 
@@ -109,7 +118,7 @@ async function buildTrendPool(bundle: TrendsBundle | null): Promise<[string, num
 // ---------------------------------------------------------------------
 // 내 블로그 주제 풀 (관련성 앵커 — 소수만)
 // ---------------------------------------------------------------------
-function buildTopicPool(): [string, number][] {
+function buildTopicPool(): PoolEntry[] {
   const rows = db()
     .prepare(
       `SELECT title, keyword
@@ -143,52 +152,87 @@ function buildTopicPool(): [string, number][] {
 // 발굴을 주력으로 두는 건 외부 검색 수요에서 매번 다른 키워드가 나와야 이웃 탐색 대상이
 // 넓어지기 때문이고, 내 주제 풀은 결이 완전히 벗어나지 않게 잡아주는 앵커로만 남긴다.
 // 한쪽이 부족하면 남은 풀에서 순서대로 채운다.
+//
+// 소재 다양성(2026-09-27): 발굴 풀은 12시간 캐시라 새로고침해도 같은 풀에서 뽑고, 그 풀이
+// 소수 hint에 쏠려 있다(실측: 몸 건강정보 56개 중 "오징어" 파생 35개 → 새로고침 10번 중
+// 7번 오징어 변종 등장). 키워드가 매번 달라도 소재가 같아 "매번 비슷하다"로 느껴졌다.
+// 그래서 ① 같은 그룹은 한 번에 1개만, ② 그룹 크기로 가중치를 나눠 큰 그룹도 키워드 1개
+// 몫의 확률만 갖게, ③ 서로 포함하는 키워드("수도세"·"수도세 조회")는 함께 뽑지 않는다.
+// hint를 못 찾은 검색광고 연관어(치매예방·치매영양제·치매검사…)는 앞 2글자를 그룹으로 쓴다 —
+// 한국어 복합명사는 머리 명사가 앞에 와서 소재 근사로 충분하다.
 // ---------------------------------------------------------------------
 const MIX_RATIO = { discovery: 0.6, trend: 0.25 } as const;
 
 export function mixKeywords(
-  discoveryPool: [string, number][],
-  trendPool: [string, number][],
-  topicPool: [string, number][],
+  discoveryPool: PoolEntry[],
+  trendPool: PoolEntry[],
+  topicPool: PoolEntry[],
   exclude: Set<string>,
   total: number
 ): string[] {
   // exclude 적용. 단, 빼고 났더니 풀이 부족하면 exclude를 무시한다(후보 고갈 대비).
-  const fresh = (pool: [string, number][]) => pool.filter(([k]) => !exclude.has(k));
+  const fresh = (pool: PoolEntry[]) => pool.filter(([k]) => !exclude.has(k));
   const enough =
     fresh(discoveryPool).length + fresh(trendPool).length + fresh(topicPool).length >= total;
   const discovery = enough ? fresh(discoveryPool) : discoveryPool;
   const trend = enough ? fresh(trendPool) : trendPool;
   const topic = enough ? fresh(topicPool) : topicPool;
 
-  const picked = new Set<string>();
-  const take = (pool: [string, number][], count: number) => {
+  const picked: string[] = [];
+  const pickedCompact: string[] = [];
+  const usedGroups = new Set<string>();
+  const collides = (keyword: string, group: string) => {
+    if (usedGroups.has(group) || usedGroups.has(stemGroup(keyword))) return true;
+    const compact = compactKeyword(keyword);
+    return pickedCompact.some((other) => other.includes(compact) || compact.includes(other));
+  };
+  const take = (pool: PoolEntry[], count: number, strict = true) => {
     if (count <= 0) return;
-    for (const kw of weightedSample(pool.filter(([k]) => !picked.has(k)), count)) picked.add(kw);
+    let added = 0;
+    for (const [keyword, group] of weightedSample(pool.filter(([k]) => !picked.includes(k)))) {
+      if (added >= count) break;
+      if (strict && collides(keyword, group)) continue;
+      picked.push(keyword);
+      pickedCompact.push(compactKeyword(keyword));
+      usedGroups.add(group);
+      usedGroups.add(stemGroup(keyword));
+      added++;
+    }
   };
 
   take(discovery, Math.min(discovery.length, Math.round(total * MIX_RATIO.discovery)));
   take(trend, Math.min(trend.length, Math.round(total * MIX_RATIO.trend)));
   // 남는 자리를 주제 풀로 채우고, 그래도 모자라면 발굴 → 트렌드 순으로 마저 채운다.
-  take(topic, total - picked.size);
-  take(discovery, total - picked.size);
-  take(trend, total - picked.size);
+  take(topic, total - picked.length);
+  take(discovery, total - picked.length);
+  take(trend, total - picked.length);
+  // 다양성 규칙 때문에 모자라면 마지막에만 규칙을 풀어 개수를 맞춘다.
+  take([...discovery, ...trend, ...topic], total - picked.length, false);
 
-  return sampleRandom([...picked], picked.size);
+  return sampleRandom(picked, picked.length);
 }
 
 // 점수를 가중치로 쓰는 비복원 랜덤 추출(weighted reservoir, Efraimidis–Spirakis).
-// 각 항목에 key = random^(1/weight)를 부여하고 key 내림차순 상위 count개를 고른다.
-// weight에 점수 원값 대신 sqrt(점수)를 써서 고득점 키워드가 매번 뽑히는 쏠림을 완화한다.
-function weightedSample(entries: [string, number][], count: number): string[] {
+// 각 항목에 key = random^(1/weight)를 부여하고 key 내림차순으로 전체를 정렬해 돌려준다
+// (호출 측이 앞에서부터 규칙에 맞는 것만 골라 담는다).
+// weight에 점수 원값 대신 sqrt(점수)를 써서 고득점 키워드가 매번 뽑히는 쏠림을 완화하고,
+// 그룹 크기로 나눠 그룹 하나가 키워드 1개 몫의 확률만 갖게 한다.
+function stemGroup(keyword: string): string {
+  return `stem:${compactKeyword(keyword).slice(0, 2)}`;
+}
+
+function weightedSample(entries: PoolEntry[]): [keyword: string, group: string][] {
+  const groupOf = ([keyword, , group]: PoolEntry) => group ?? stemGroup(keyword);
+  const groupSize = new Map<string, number>();
+  for (const entry of entries) groupSize.set(groupOf(entry), (groupSize.get(groupOf(entry)) ?? 0) + 1);
   return entries
-    .map(([keyword, score]) => {
-      const weight = Math.sqrt(Math.max(score, 0.0001));
-      return { keyword, key: Math.pow(Math.random(), 1 / weight) };
+    .map((entry) => {
+      const group = groupOf(entry);
+      const weight = Math.sqrt(Math.max(entry[1], 0.0001)) / (groupSize.get(group) ?? 1);
+      return { keyword: entry[0], group, key: Math.pow(Math.random(), 1 / weight) };
     })
     .sort((a, b) => b.key - a.key)
-    .slice(0, count)
-    .map((item) => item.keyword);
+    .map((item) => [item.keyword, item.group] as [string, string]);
 }
 
 function titlePhrases(title: string): string[] {

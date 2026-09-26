@@ -5583,6 +5583,30 @@ async function testNeighborKeywordMixContract() {
   assert.ok(!excluded.includes("d0") && !excluded.includes("d1"));
   const exhausted = mixNeighborKeywords(pool("d", 3), [], [], new Set(["d0", "d1", "d2"]), 3);
   assert.equal(exhausted.length, 3, "후보가 고갈되면 exclude를 무시해 빈 결과를 피한다");
+
+  // 한 hint가 발굴 풀을 독점해도(실측: 오징어 파생 35개) 한 번에 1개만 나와야 한다.
+  const squid = Array.from({ length: 35 }, (_, index) => [`오징어${index}`, 60, "hint:오징어"] as [string, number, string]);
+  const others = "사과 대추 녹차 비염 변비 낮잠 수면 결로 곰팡 창틀 행주 냉장 근육 칼슘 두통 편도 위염 치아 탈모 어깨"
+    .split(" ")
+    .map((word) => [`${word} 정보`, 20] as [string, number]);
+  for (let round = 0; round < 20; round++) {
+    const mixed = mixNeighborKeywords([...squid, ...others], [], [], new Set(), 12);
+    assert.equal(mixed.length, 12);
+    assert.ok(mixed.filter((keyword) => keyword.startsWith("오징어")).length <= 1, "같은 hint는 한 번에 1개");
+  }
+  // hint가 없어도 앞 2글자가 같은 키워드(치매예방·치매검사)는 같은 소재로 본다.
+  const dementia = ["치매예방", "치매검사", "치매영양제", "치매원인"].map((keyword) => [keyword, 40] as [string, number]);
+  for (let round = 0; round < 20; round++) {
+    const mixed = mixNeighborKeywords([...dementia, ...others], [], [], new Set(), 12);
+    assert.ok(mixed.filter((keyword) => keyword.startsWith("치매")).length <= 1, "같은 머리 명사는 한 번에 1개");
+  }
+  // 서로 포함하는 키워드("수도세"·"수도세 조회")는 여유가 있으면 함께 뽑지 않는다.
+  for (let round = 0; round < 20; round++) {
+    const mixed = mixNeighborKeywords([["수도세", 30], ["세금 수도세 조회", 30], ...others], [], [], new Set(), 12);
+    assert.ok(!(mixed.includes("수도세") && mixed.includes("세금 수도세 조회")), "포함 관계 키워드 동시 선정 금지");
+  }
+  // 다양성 규칙으로 개수가 모자라면 규칙을 풀어서라도 total을 채운다.
+  assert.equal(mixNeighborKeywords(squid, [], [], new Set(), 12).length, 12);
 }
 
 async function testAutomationIntervalContract() {

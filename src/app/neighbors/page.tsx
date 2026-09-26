@@ -45,6 +45,9 @@ const DEFAULT_KEYWORDS = [
   "리빙 정보",
 ];
 
+// 새로고침 시 제외할 최근 키워드 수 — 12개씩 3회분. 풀(~300개)에 비해 작아 고갈되지 않는다.
+const KEYWORD_HISTORY_LIMIT = 36;
+
 const DEFAULT_GROUPS = ["그룹1"];
 
 const DEFAULT_NEIGHBOR_MESSAGES = [
@@ -178,6 +181,8 @@ export default function NeighborsPage() {
   // ── 페이지 공용 검색 키워드 — 신청·검색 하트·검색 댓글 패널이 모두 이 선택값을 참조 ──
   const [keywords, setKeywords] = usePersistedState<string[]>("neighbors.keywords", DEFAULT_KEYWORDS);
   const [selectedKeyword, setSelectedKeyword] = usePersistedState("neighbors.selectedKeyword", DEFAULT_KEYWORDS[0]);
+  // 직전 몇 번의 새로고침 결과 — 현재 표시분만 빼면 A→B→A로 되돌아오는 일이 생겨 함께 제외한다.
+  const [keywordHistory, setKeywordHistory] = usePersistedState<string[]>("neighbors.keywordHistory", []);
   const [keywordsRefreshing, setKeywordsRefreshing] = useState(false);
   const [keywordsNotice, setKeywordsNotice] = useState<string | null>(null);
 
@@ -394,7 +399,8 @@ export default function NeighborsPage() {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 90_000);
     try {
-      const params = new URLSearchParams({ exclude: keywords.join(",") });
+      const recent = [...new Set([...keywords, ...keywordHistory])].slice(0, KEYWORD_HISTORY_LIMIT);
+      const params = new URLSearchParams({ exclude: recent.join(",") });
       const res = await fetch(`/api/neighbors/keywords?${params}`, { cache: "no-store", signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { keywords?: string[] };
@@ -402,6 +408,7 @@ export default function NeighborsPage() {
       if (next.length > 0) {
         setKeywords(next);
         setSelectedKeyword(next[0]);
+        setKeywordHistory(recent);
       }
       setKeywordsNotice(null);
     } catch (err) {
