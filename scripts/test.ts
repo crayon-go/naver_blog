@@ -2685,6 +2685,8 @@ async function testAutopilotImageRecovery() {
     },
     async waitForGenerationJob(job) { await waitForJobFinal(job); },
     async runSuggest(need) {
+      assert.equal(typeof need, "number", "full mode requests an exact total");
+      if (typeof need !== "number") return [];
       suggestions.push(need);
       const added: number[] = [];
       for (let i = 0; i < need; i++) {

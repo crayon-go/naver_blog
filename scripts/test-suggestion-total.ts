@@ -126,6 +126,11 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       ...[null, "", categories[0]].map((category) => JSON.stringify({ total: 6, category })),
       '{"total": 1e400}', '{"total":', "null", "[]", '"6"', "6", "",
       ...[0, 11, 1.5, "3", null].map((count) => JSON.stringify({ count })),
+      ...[null, [], 3, {}, { [categories[0]]: 0 }, { [categories[0]]: 11 }, { [categories[0]]: 1.5 },
+        { [categories[0]]: "3" }, { unknown: 1 }].map((counts) => JSON.stringify({ counts })),
+      JSON.stringify({ counts: { [categories[0]]: 3 }, total: 3 }),
+      JSON.stringify({ counts: { [categories[0]]: 3 }, count: 3 }),
+      JSON.stringify({ counts: { [categories[0]]: 3 }, category: categories[0] }),
     ];
     for (const body of bodies) {
       const response = await suggestTopics(new Request("http://localhost/api/topics/suggest", { method: "POST", body }));
@@ -138,6 +143,7 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     const bodies = [
       ...Array.from({ length: 10 }, (_, i) => ({ total: i + 1 })),
       {}, { count: 2 }, { category: categories[0] }, { category: categories[0], count: 5 },
+      { counts: Object.fromEntries(categories.map((cat) => [cat, 3])) }, { counts: { [categories[0]]: 1, [categories[1]]: 0 } },
     ];
     for (const body of bodies) {
       await assert.rejects(suggestTopics(new Request("http://localhost/api/topics/suggest", {
@@ -145,17 +151,20 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       })), /NAVER_BLOG_DATA_DIR/);
     }
   } },
-  { name: "source contract skips global URL backfill in total mode but retains manual backfill", fn: async () => {
+  { name: "source contract skips global URL backfill in total/counts mode but retains manual backfill", fn: async () => {
     const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
     assert.equal([...source.matchAll(/\bbackfillPostUrls\s*\(/g)].length, 1);
-    assert.match(source, /if \(total === undefined && !runningPublishJob\(\) && !runningNeighborJob\(\)\) \{\s*await backfillPostUrls\(\)\.catch\(\(\) => \{\}\);\s*\}/);
+    assert.match(source, /const exact = total !== undefined \|\| counts !== undefined;/);
+    assert.match(source, /if \(!exact && !runningPublishJob\(\) && !runningNeighborJob\(\)\) \{\s*await backfillPostUrls\(\)\.catch\(\(\) => \{\}\);\s*\}/);
   } },
   { name: "source contract budgets before generation and guards before all persistence", fn: async () => {
     const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
     const settings = await fs.readFile(path.join(process.cwd(), "src/app/api/settings/route.ts"), "utf8");
     assert.match(settings, /!Number\.isInteger\(count\) \|\| count < 1 \|\| count > 10/);
     assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts, weeklyLimits, total\)/);
-    assert.match(source, /const requestedCategories = category \? \[category\] : \[\.\.\.SUGGEST_CATEGORIES\]/);
+    assert.match(source, /const requestedCategories = category\s*\? \[category\]\s*: counts\s*\? SUGGEST_CATEGORIES\.filter\(\(cat\) => \(counts\[cat\] \?\? 0\) > 0\)\s*: \[\.\.\.SUGGEST_CATEGORIES\]/);
+    // counts는 가중치 배분 없이 그대로, 주간 상한만 적용한다.
+    assert.match(source, /Math\.min\(counts\[cat\] \?\? 0, weeklyLimits\[cat\] \?\? Infinity\)/);
     assert.match(source, /const perCategory = count \?\? \(category \? 5 : 3\)/);
     assert.match(source, /recentTopicCountsByCategory\(14\)/);
     assert.match(source, /recentTopicCountsByCategory\(7\)/);
@@ -173,7 +182,7 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       "await backfillPostUrls()", "await getTrends(false)", "anthropic().messages.stream(",
       "findNearDuplicate(", "await fetchKeywordVolumes(", "gated.push(s)",
       "selectTopicPortfolio(", "selectDiverseTopicPortfolio(", "picked = selectEditorialFocus(",
-      "if (enriched.length > total", 'throw new Error("Suggestion selection exceeds',
+      "if (exact) {", "if (enriched.length > (total ?? Infinity)", 'throw new Error("Suggestion selection exceeds',
       "const tx = conn.transaction(", "upsertContentEntity(conn", "INSERT INTO topics (", "insertedIds.push(topicId)",
     ];
     let previous = -1;

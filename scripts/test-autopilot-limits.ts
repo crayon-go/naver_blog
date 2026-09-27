@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
 import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
-import { nextPublishingDate, planAndPersistSchedules, upcomingPublishingDates } from "../src/lib/scheduler";
+import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
 import { startPublishJob } from "../src/lib/publish-job";
@@ -57,8 +57,8 @@ after(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-function topic(status = "queued") {
-  return Number(db().prepare("INSERT INTO topics (title, category, status) VALUES ('offline topic', 'test', ?)").run(status).lastInsertRowid);
+function topic(status = "queued", category = "test") {
+  return Number(db().prepare("INSERT INTO topics (title, category, status) VALUES ('offline topic', ?, ?)").run(category, status).lastInsertRowid);
 }
 
 function draft(topicId: number) {
@@ -73,8 +73,8 @@ function images(draftId: number) {
   db().prepare("INSERT OR REPLACE INTO draft_body_images (draft_id, payload) VALUES (?, ?)").run(draftId, JSON.stringify({ images: [image] }));
 }
 
-function ready(status = "review_done") {
-  const id = topic(status);
+function ready(status = "review_done", category = "test") {
+  const id = topic(status, category);
   const draftId = draft(id);
   images(draftId);
   return { id, draftId };
@@ -135,7 +135,7 @@ function workerServices() {
 function fakeAutopilot(date = now, deferred = false) {
   const drafts: number[] = [];
   const imageDrafts: number[] = [];
-  const suggestions: number[] = [];
+  const suggestions: (number | Record<string, number>)[] = [];
   const publishScopes: PublishScope[] = [];
   const active = { draft: new Set<Job>(), images: new Set<Job>() };
   const maxima = { draft: 0, images: 0, total: 0 };
@@ -186,7 +186,8 @@ function fakeAutopilot(date = now, deferred = false) {
     async waitForGenerationJob(job) { await waitForJobFinal(job); },
     async runSuggest(need) {
       suggestions.push(need);
-      return Array.from({ length: need }, () => topic());
+      if (typeof need === "number") return Array.from({ length: need }, () => topic());
+      return Object.entries(need).flatMap(([category, n]) => Array.from({ length: n }, () => topic("queued", category)));
     },
     async runPublishViaJob(runScope) {
       assert.equal(active.draft.size + active.images.size, 0, "all generation writes finish before publish");
@@ -435,7 +436,7 @@ test("partial budget shrink skips excess writers but finishes all four eligible 
 
 for (const [guard, query] of [
   ["publishDayBudget", "SELECT status, COUNT(*) AS count FROM publish_schedules"],
-  ["loadPendingTopics", "SELECT t.id, t.title, t.status, d.id AS draft_id"],
+  ["loadPendingTopics", "SELECT t.id, t.title, t.category, t.status, d.id AS draft_id"],
   ["reviewCompletionIssues", "SELECT d.id AS draft_id, d.title, d.body_md, dbi.payload AS images_payload"],
 ] as const) {
   test(`${guard} pre-job read error stops both queues and drains owned work, not an item failure`, async (t) => {
@@ -607,33 +608,53 @@ test("recommendations fill only the selected deficit", async () => {
   assert.deepEqual(statuses(stock.map((row) => row.id)), Array(5).fill("scheduled"));
 });
 
-test("prepare mode fills the first open publishing day up to review_done and never publishes", async () => {
-  // 다음 발행일이 이미 차 있으면 prepare는 그다음 빈 발행일을 잡는다(수동 '예약 등록'도 빈 날부터 채운다).
-  const [first, second] = upcomingPublishingDates(now, 2);
-  assert.equal(first, nextPublishingDate(now));
-  for (let i = 0; i < 6; i++) schedule(first, "submitted", 7 + i * 2);
-  const stock = Array.from({ length: 2 }, () => ready("review"));
-  const status = getPrepareStatus(now);
+test("prepare mode fills each category's stock up to review_done and never publishes", async () => {
+  // 수동 '새 글 준비'는 날짜 몫이 아니라 카테고리별 재고를 채운다(2026-09-27). 예약이 찬 날과 무관하다.
+  for (let i = 0; i < 6; i++) schedule(nextPublishingDate(now), "submitted", 7 + i * 2);
+  const body = Array.from({ length: 2 }, () => ready("review", "생활건강::몸 건강정보"));
+  const living = topic("queued", "리빙::리빙 정보");
+  const parents = Array.from({ length: 4 }, () => ready("review_done", "생활건강::부모님 건강"));
+  const other = topic("queued", "test");
+  topic("published", "생활건강::꿈 심리"); // 이번 주 꿈 심리 상한(1건) 소진
+  const status = getPrepareStatus();
   assert.deepEqual(
-    [status.targetDate, status.scheduled, status.ready, status.inProgress, status.toSuggest, status.running],
-    [second, 0, 2, 0, 4, false],
+    status.categories.map((row) => [row.category, row.target, row.ready, row.inProgress, row.toSuggest]),
+    [
+      ["생활건강::몸 건강정보", 3, 2, 0, 1],
+      ["생활건강::생활건강 가이드", 3, 0, 0, 3],
+      ["생활건강::마음건강 심리", 1, 0, 0, 1],
+      ["생활건강::꿈 심리", 1, 0, 0, 0],
+      ["생활건강::부모님 건강", 3, 3, 0, 0],
+      ["리빙::리빙 정보", 3, 0, 1, 2],
+    ],
   );
+  assert.deepEqual([status.perCategory, status.target, status.ready, status.inProgress, status.toSuggest, status.running],
+    [3, 14, 5, 1, 7, false]);
   const fake = fakeAutopilot();
   await runAutopilotOnce(fake.services, now, { mode: "prepare" });
-  assert.deepEqual(fake.suggestions, [4]);
-  assert.equal(fake.drafts.length, 4);
-  assert.equal(fake.imageDrafts.length, 4);
+  assert.deepEqual(fake.suggestions, [{
+    "생활건강::몸 건강정보": 1,
+    "생활건강::생활건강 가이드": 3,
+    "생활건강::마음건강 심리": 1,
+    "리빙::리빙 정보": 2,
+  }]);
+  assert.equal(fake.drafts.length, 8);
+  assert.ok(fake.drafts.includes(living));
+  assert.ok(!fake.drafts.includes(other), "non-suggest categories are left alone");
+  assert.equal(fake.imageDrafts.length, 8);
   assert.deepEqual(fake.publishScopes, [], "prepare stops before registration");
   assert.equal(fake.worker.calls.length, 0);
   assert.equal(schedules().length, 6);
-  assert.deepEqual(statuses([...stock.map((row) => row.id), ...fake.drafts]), Array(6).fill("review_done"));
+  assert.deepEqual(statuses([...body.map((row) => row.id), ...fake.drafts]), Array(10).fill("review_done"));
+  assert.deepEqual(statuses([other]), ["queued"]);
   const log = finalLog();
-  assert.deepEqual([log.mode, log.targetDate, log.status, log.summary.promoted], ["prepare", second, "success", 6]);
-  assert.equal(getPrepareStatus(now).ready, 6);
-  assert.equal(getPrepareStatus(now).toSuggest, 0);
+  assert.deepEqual([log.mode, log.targetDate, log.perCategory, log.status, log.summary.promoted], ["prepare", undefined, 3, "success", 10]);
+  const after = getPrepareStatus();
+  assert.deepEqual([after.ready, after.inProgress, after.toSuggest], [13, 0, 0]);
+  assert.equal(statuses(parents.map((row) => row.id)).filter((s) => s === "review_done").length, 4);
   await runAutopilotOnce(fake.services, now, { mode: "prepare" });
-  assert.deepEqual(fake.suggestions, [4], "a prepared day is a no-op");
-  assert.equal(fake.drafts.length, 4);
+  assert.equal(fake.suggestions.length, 1, "a prepared stock is a no-op");
+  assert.equal(fake.drafts.length, 8);
   assert.equal(autopilotRunSnapshot().mode, undefined);
 });
 

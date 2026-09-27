@@ -26,6 +26,7 @@ import {
 import { fetchBlogCompetition } from "@/lib/naver-blog-competition";
 import { explorationSeeds, underexploredGroups } from "@/lib/theme-coverage";
 import { findNearDuplicate } from "@/lib/topic-dedupe";
+import { recentTopicCountsByCategory } from "@/lib/topic-state";
 import { fetchKeywordVolumes, normalizeAdKeyword, type KeywordVolume } from "@/lib/naver-searchad";
 import {
   discoverKeywordsByCategory,
@@ -68,6 +69,9 @@ interface SuggestRequest {
   count?: number;
   // Exact slot budget across all automatic categories; exclusive with category/count.
   total?: number;
+  // 카테고리별 정확한 개수(수동 '새 글 준비', 2026-09-27). 가중치 배분 없이 이 수만큼만 뽑고
+  // 주간 상한만 적용한다. category·count·total과 함께 쓸 수 없다.
+  counts?: Record<string, number>;
 }
 
 interface Suggestion {
@@ -84,7 +88,19 @@ async function handlePOST(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "요청은 JSON 객체여야 합니다." }, { status: 400 });
   }
-  const { category, count, total } = body as SuggestRequest;
+  const { category, count, total, counts } = body as SuggestRequest;
+  if ("counts" in body) {
+    const valid = counts && typeof counts === "object" && !Array.isArray(counts) &&
+      Object.entries(counts).every(([cat, n]) =>
+        SUGGEST_CATEGORIES.includes(cat) && Number.isInteger(n) && n >= 0 && n <= 10) &&
+      Object.values(counts).some((n) => n > 0);
+    if (!valid) {
+      return NextResponse.json({ error: "counts는 추천 카테고리별 0~10 정수이고 하나 이상은 1 이상이어야 합니다." }, { status: 400 });
+    }
+    if ("total" in body || "count" in body || "category" in body) {
+      return NextResponse.json({ error: "counts는 total·count·category와 함께 사용할 수 없습니다." }, { status: 400 });
+    }
+  }
   if ("total" in body) {
     if (typeof total !== "number" || !Number.isInteger(total) || total < 1 || total > 10) {
       return NextResponse.json({ error: "total은 1~10 사이 정수여야 합니다." }, { status: 400 });
@@ -98,7 +114,11 @@ async function handlePOST(req: Request) {
   }
 
   // 자동 추천 대상은 SUGGEST_CATEGORIES. 단일 요청이면 그 카테고리만.
-  const requestedCategories = category ? [category] : [...SUGGEST_CATEGORIES];
+  const requestedCategories = category
+    ? [category]
+    : counts
+      ? SUGGEST_CATEGORIES.filter((cat) => (counts[cat] ?? 0) > 0)
+      : [...SUGGEST_CATEGORIES];
   const perCategory = count ?? (category ? 5 : 3);
   // 성과 기반 차등 배분 — 균등 배분은 저성과 카테고리에 발행 자원을 계속 쏟는 구조였다.
   // 가중치는 CATEGORY_SUGGEST_WEIGHTS(최근 45일 평균 조회수 실측 기반).
@@ -118,7 +138,11 @@ async function handlePOST(req: Request) {
     weeklyLimits[cat] = remaining;
     if (remaining === 0) cappedOut.push(cat);
   }
-  const allocation = allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits, total);
+  const allocation = counts
+    ? Object.fromEntries(requestedCategories.map((cat) => [cat, Math.min(counts[cat] ?? 0, weeklyLimits[cat] ?? Infinity)]))
+    : allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits, total);
+  // 개수를 정해서 부른 요청(total·counts)은 그 배분을 넘겨 저장하면 안 된다(아래 fail closed 검사).
+  const exact = total !== undefined || counts !== undefined;
   // 배분이 0인 카테고리는 LLM에게 아예 요청하지 않는다(후보를 만들어도 버려질 몫).
   const targetCategories = requestedCategories.filter((cat) => (allocation[cat] ?? 0) > 0);
   // 뽑을 게 없으면 LLM 호출 없이 종료한다.
@@ -141,7 +165,7 @@ async function handlePOST(req: Request) {
   // 예약 발행 글의 URL을 채운다(관련글 후보 확보). 발행/이웃 자동화 중이면 세션 충돌을 피해 건너뛴다.
   // 대상이 0개면 backfill 내부에서 브라우저를 안 띄우므로 비용이 없다.
   // Exact-total automatic runs must not mutate older, out-of-scope publish records.
-  if (total === undefined && !runningPublishJob() && !runningNeighborJob()) {
+  if (!exact && !runningPublishJob() && !runningNeighborJob()) {
     await backfillPostUrls().catch(() => {});
   }
 
@@ -353,12 +377,12 @@ async function handlePOST(req: Request) {
     ));
 
     // Fail closed before any writes if a selector ever violates the exact-total contract.
-    if (total !== undefined) {
+    if (exact) {
       const selectedCounts: Record<string, number> = {};
       for (const item of enriched) {
         selectedCounts[item.category] = (selectedCounts[item.category] ?? 0) + 1;
       }
-      if (enriched.length > total || Object.entries(selectedCounts).some(
+      if (enriched.length > (total ?? Infinity) || Object.entries(selectedCounts).some(
         ([cat, selected]) => selected > (allocation[cat] ?? 0)
       )) {
         throw new Error("Suggestion selection exceeds the requested allocation");
@@ -618,22 +642,6 @@ function summarizeDiscovery(
 function summarizePortfolio(items: EnrichedSuggestion[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const item of items) out[item.strategy] = (out[item.strategy] ?? 0) + 1;
-  return out;
-}
-
-// 최근 N일 안에 만들어진 토픽 수를 카테고리별로 집계 — 주간 발행 상한(categoryWeeklyCap) 계산용.
-// archived는 취소된 후보라 상한 계산에서 제외한다.
-function recentTopicCountsByCategory(days: number): Record<string, number> {
-  const rows = db()
-    .prepare(
-      `SELECT category, COUNT(*) AS count FROM topics
-       WHERE status != 'archived'
-         AND created_at >= datetime('now', ?)
-       GROUP BY category`
-    )
-    .all(`-${Math.max(1, Math.floor(days))} days`) as { category: string; count: number }[];
-  const out: Record<string, number> = {};
-  for (const row of rows) out[row.category] = row.count;
   return out;
 }
 

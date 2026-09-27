@@ -15,7 +15,8 @@
 //   - last_run_date를 시작 시점에 기록 → 실패해도 같은 날 무한 재시도하지 않는다.
 //
 // 글 준비(prepare, 2026-09-25): 헤더 '새 글 준비' 버튼이 같은 파이프라인을 예약 등록 직전까지만
-// 돌린다(④ 생략). 대상 날짜는 예약이 비어 있는 첫 발행일 — 사람은 결과를 보고 '예약 등록'만 누른다.
+// 돌린다(④ 생략). 사람은 결과를 보고 '예약 등록'만 누른다. 2026-09-27부터 날짜 몫(하루 발행 설정)이
+// 아니라 카테고리별 재고(PREPARE_PER_CATEGORY)를 채운다 — 예약 등록이 내일부터 하루 몫씩 나눠 잡는다.
 //
 // 주제 추천은 아직 자기 HTTP API를 호출하지만, 초안·이미지는 공통 generation 서비스를
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
@@ -25,9 +26,10 @@ import { listOperationsBetween, listRecentOperations, logOperation, type Operati
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
-import { nextPublishingDate, upcomingPublishingDates } from "./scheduler";
+import { nextPublishingDate } from "./scheduler";
 import { publishDayBudget, type PublishScope } from "./publish-scope";
-import { reviewCompletionIssues } from "./topic-state";
+import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-state";
+import { SUGGEST_CATEGORIES, categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
 import { currentDraftImageLease, currentDraftImageOperation, draftImageLeases, type DraftImageLease } from "./draft-image-lock";
@@ -386,33 +388,45 @@ function isLowQualityReport(raw: string | null): boolean {
   }
 }
 
-// '새 글 준비' 버튼 상태 — 대상 날짜와 그날 몫(예약·준비 완료·작업 중·새로 추천할 수).
+// '새 글 준비' 버튼 상태 — 카테고리별 목표와 준비 완료·작업 중·새로 추천할 수.
+export interface PrepareCategoryStatus {
+  category: string;
+  target: number;
+  ready: number;
+  inProgress: number;
+  toSuggest: number;
+}
+
 export interface PrepareStatus {
   running: boolean;
   mode: AutopilotMode | null;
-  targetDate: string;
-  dailyLimit: number;
-  scheduled: number;
+  perCategory: number;
+  categories: PrepareCategoryStatus[];
+  target: number;
   ready: number;
   inProgress: number;
   toSuggest: number;
   reviewDone: number;
 }
 
-export function getPrepareStatus(now: Date = new Date()): PrepareStatus {
-  const { scope, selected, daily, tomorrowScheduled, need } = computeSuggestNeed(now, "prepare");
-  const ready = selected.filter((topic) => reviewCompletionIssues(topic.id).length === 0).length;
+export function getPrepareStatus(): PrepareStatus {
+  const { categories } = computePrepareNeed();
+  const rows = categories.map(({ category, target, stock, toSuggest }) => {
+    const ready = stock.filter((topic) => reviewCompletionIssues(topic.id).length === 0).length;
+    return { category, target, ready, inProgress: stock.length - ready, toSuggest };
+  });
+  const sum = (key: "target" | "ready" | "inProgress" | "toSuggest") => rows.reduce((total, row) => total + row[key], 0);
   const reviewDone = (db().prepare("SELECT COUNT(*) AS n FROM topics WHERE status = 'review_done'").get() as { n: number }).n;
   const running = isAutopilotRunning();
   return {
     running,
     mode: running ? runState().mode ?? "full" : null,
-    targetDate: scope.targetDate,
-    dailyLimit: daily,
-    scheduled: tomorrowScheduled,
-    ready,
-    inProgress: selected.length - ready,
-    toSuggest: need,
+    perCategory: PREPARE_PER_CATEGORY,
+    categories: rows,
+    target: sum("target"),
+    ready: sum("ready"),
+    inProgress: sum("inProgress"),
+    toSuggest: sum("toSuggest"),
     reviewDone,
   };
 }
@@ -422,8 +436,8 @@ export function startPrepareRunInBackground(): { started: boolean; message?: str
     return { started: false, message: `${runningModeLabel()}이 이미 진행 중입니다. 끝나면 결과를 확인하세요.` };
   }
   const status = getPrepareStatus();
-  if (status.ready >= status.dailyLimit - status.scheduled) {
-    return { started: false, message: `${status.targetDate} 발행분 ${status.ready}건이 이미 준비돼 있습니다. '예약 등록'을 누르세요.` };
+  if (status.inProgress === 0 && status.toSuggest === 0) {
+    return { started: false, message: `카테고리별 준비분(${status.ready}건)이 이미 채워져 있습니다. '예약 등록'을 누르세요.` };
   }
   runState().running = true;
   runAutopilotOnce(undefined, new Date(), { mode: "prepare" })
@@ -567,7 +581,7 @@ interface AutopilotServices {
 }
 
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
-// prepare 모드는 ④ 예약 등록을 건너뛰고 대상 날짜를 '예약이 빈 첫 발행일'로 잡는다.
+// prepare 모드는 대상 날짜 없이 카테고리별 재고를 채우고 ④ 예약 등록을 건너뛴다.
 export async function runAutopilotOnce(services: AutopilotServices = {
   startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
 }, now: Date = new Date(), options: { mode?: AutopilotMode } = {}) {
@@ -581,17 +595,21 @@ export async function runAutopilotOnce(services: AutopilotServices = {
   const stageElapsedMs: Record<string, number> = {};
   const generation = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
   try {
-    const initial = computeSuggestNeed(now, mode);
-    const { scope } = initial;
-    let selected = initial.selected;
+    // 자동 운전은 대상 날짜의 남은 몫까지, 글 준비는 카테고리별 목표로 이미 잘라 둔 선택 전부를 다룬다.
+    const dayPlan = mode === "full" ? computeSuggestNeed(now) : null;
+    let selected = dayPlan ? dayPlan.selected : computePrepareNeed().selected;
+    const selection: { topicIds: number[] } = dayPlan?.scope ?? { topicIds: selected.map((topic) => topic.id) };
+    const admitted = () => dayPlan
+      ? selection.topicIds.slice(0, publishDayBudget(dayPlan.scope).newRemaining)
+      : selection.topicIds;
     const excludedIds = new Set<number>();
     runState().startedAt = startedAtMs;
     logOperation({
       kind: "publish",
       status: "started",
-      message: mode === "prepare"
-        ? `글 준비 시작 — ${scope.targetDate} 발행분 (하루 ${scope.dailyLimit}건, 예약 등록 제외)`
-        : `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`,
+      message: dayPlan
+        ? `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`
+        : `글 준비 시작 — 카테고리별 ${PREPARE_PER_CATEGORY}건 기준 (예약 등록 제외)`,
       detail: { jobKind: "autopilot", mode, startedAt: new Date(startedAtMs).toISOString() },
     });
     let hasFailures = false;
@@ -601,7 +619,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     // Recovery attempts are bounded by the initial selection, not the backlog.
     let stageStarted = Date.now();
     try {
-      const recovered = await generateSelectedTopics(services, selected.filter((topic) => topic.draft_title?.trim() && topic.body_md?.trim()), generation, scope);
+      const recovered = await generateSelectedTopics(services, selected.filter((topic) => topic.draft_title?.trim() && topic.body_md?.trim()), generation, admitted);
       counts.draftFailed += recovered.failed;
       if (recovered.failed > 0 || generation.paused) hasFailures = true;
       if (!generation.paused) {
@@ -621,29 +639,36 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     }
     stageElapsedMs.recovery = Date.now() - stageStarted;
 
-    // ① 내일 몫 부족분만 자동 추천 ----------------------------------------------
+    // ① 부족분만 자동 추천 -------------------------------------------------------
     // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
-    // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — pipeline이 새 queued를
-    // 반영하므로 매회 부족분만 다시 요청한다.
+    // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — 매회 부족분만 다시 요청한다.
+    // 자동 운전은 대상 날짜 몫의 부족분(total), 글 준비는 카테고리별 부족분(counts)을 요청한다.
     stageStarted = Date.now();
     try {
+      const shortfall = () => dayPlan
+        ? Math.min(10, Math.max(0, publishDayBudget(dayPlan.scope).newRemaining - selected.length))
+        : prepareDeficits(selected);
+      const shortCount = (need: number | Record<string, number>) =>
+        typeof need === "number" ? need : Object.values(need).reduce((sum, n) => sum + n, 0);
       for (let attempt = 1; attempt <= 3; attempt++) {
-        const need = Math.min(10, Math.max(0, publishDayBudget(scope).newRemaining - selected.length));
-        if (need === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
+        const need = shortfall();
+        if (shortCount(need) === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
         const before = new Set(loadPendingTopics().map((topic) => topic.id));
         const suggestedIds = await services.runSuggest(need);
         const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
-          topic.status === "queued" && suggestedIds.includes(topic.id)).slice(0, need);
+          topic.status === "queued" && suggestedIds.includes(topic.id)).slice(0, shortCount(need));
         selected = [...selected, ...added];
         counts.suggested += added.length;
       }
-      const need = Math.max(0, publishDayBudget(scope).newRemaining - selected.length);
-      if (!generation.paused && need > 0) {
+      const missing = shortCount(shortfall());
+      if (!generation.paused && missing > 0) {
         hasFailures = true;
         logOperation({
           kind: "publish",
           status: "warn",
-          message: `추천 보충 후에도 ${need}개 부족 — ${scope.targetDate} 예약이 하루 ${scope.dailyLimit}건에 못 미칠 수 있습니다.`,
+          message: dayPlan
+            ? `추천 보충 후에도 ${missing}개 부족 — ${dayPlan.scope.targetDate} 예약이 하루 ${dayPlan.scope.dailyLimit}건에 못 미칠 수 있습니다.`
+            : `추천 보충 후에도 ${missing}개 부족 — 카테고리별 ${PREPARE_PER_CATEGORY}건에 못 미친 카테고리가 있습니다.`,
         });
       }
     } catch (err) {
@@ -651,14 +676,14 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       logFail("자동 추천", err);
     }
     stageElapsedMs.suggestion = Date.now() - stageStarted;
-    scope.topicIds = selected.map((topic) => topic.id);
+    selection.topicIds = selected.map((topic) => topic.id);
 
     // ② queued 토픽 → 초안 + 썸네일 생성 ---------------------------------------
     stageStarted = Date.now();
     try {
       const drafts = stopRequested()
         ? { total: 0, failed: 0 }
-        : await generateSelectedTopics(services, selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim())), generation, scope);
+        : await generateSelectedTopics(services, selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim())), generation, admitted);
       counts.drafted = drafts.total - drafts.failed;
       counts.draftFailed += drafts.failed;
       if (drafts.failed > 0) hasFailures = true;
@@ -677,11 +702,11 @@ export async function runAutopilotOnce(services: AutopilotServices = {
 
     // ③ 제목·본문·필수 이미지가 준비된 글만 review → review_done 승격.
     stageStarted = Date.now();
-    scope.topicIds = scope.topicIds.slice(0, publishDayBudget(scope).newRemaining);
+    selection.topicIds = admitted();
     try {
       const { promoted, held } = runningPublishJob() || stopRequested()
         ? { promoted: 0, held: 0 }
-        : promoteReviewToDone(scope.topicIds);
+        : promoteReviewToDone(selection.topicIds);
       counts.promoted = promoted;
       if (promoted > 0 || held > 0) {
         logOperation({
@@ -695,14 +720,15 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       logFail("검수 자동 승격", err);
     }
     stageElapsedMs.promotion = Date.now() - stageStarted;
-    scope.topicIds = scope.topicIds.filter((id) => reviewCompletionIssues(id).length === 0);
+    selection.topicIds = selection.topicIds.filter((id) => reviewCompletionIssues(id).length === 0);
 
     // ④ 예약 분배 + 네이버 예약발행 -------------------------------------------
     // 수동 발행(헤더 '발행' 버튼)과 같은 publish-job 큐를 타게 해 동시 실행을 차단한다.
     // 직접 planAndPersistSchedules/runScheduledRegistrations를 호출하면 사용자 발행과
     // 같은 슬롯을 두 Playwright가 동시에 등록해 세션 충돌·봇 판정 위험이 있다.
     stageStarted = Date.now();
-    if (mode === "full") try {
+    if (dayPlan) try {
+      const { scope } = dayPlan;
       const budget = publishDayBudget(scope);
       if (runningPublishJob()) throw new Error("예약발행 양보: 다른 발행 작업이 실행 중입니다.");
       const summary: PublishJobSummary = !stopRequested() && budget.remoteRemaining > 0 && (budget.pending > 0 || scope.topicIds.length > 0)
@@ -720,13 +746,13 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     stageElapsedMs.registration = Date.now() - stageStarted;
 
     const stopped = stopRequested();
-    const doneMessage = mode === "prepare"
-      ? `글 준비 완료 — ${scope.targetDate} 발행분 준비 ${scope.topicIds.length}건, '예약 등록'을 누르세요`
-      : "자동 운전 종료";
+    const doneMessage = dayPlan
+      ? "자동 운전 종료"
+      : `글 준비 완료 — 카테고리별 준비 ${selection.topicIds.length}건, '예약 등록'을 누르세요`;
     logOperation({
       kind: "publish",
       status: stopped ? "cancelled" : hasFailures ? "warn" : "success",
-      message: stopped ? `${label} 중지됨(사용자 요청)` : hasFailures ? `${label} 종료(일부 단계 실패) — 준비 ${scope.topicIds.length}건` : doneMessage,
+      message: stopped ? `${label} 중지됨(사용자 요청)` : hasFailures ? `${label} 종료(일부 단계 실패) — 준비 ${selection.topicIds.length}건` : doneMessage,
       // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
       detail: {
         jobKind: "autopilot",
@@ -734,7 +760,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         startedAt: new Date(startedAtMs).toISOString(),
         endedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
-        targetDate: scope.targetDate,
+        ...(dayPlan ? { targetDate: dayPlan.scope.targetDate } : { perCategory: PREPARE_PER_CATEGORY }),
         stageElapsedMs,
         summary: counts,
       },
@@ -759,18 +785,11 @@ function logFail(stage: string, err: unknown) {
 // ---------------------------------------------------------------------
 
 // One fixed day and selection are shared by preview and execution.
-// prepare는 예약이 이미 찬 날을 건너뛴 첫 발행일 — 수동 '예약 등록'도 빈 날부터 채운다.
-function computeSuggestNeed(now: Date = new Date(), mode: AutopilotMode = "full") {
+function computeSuggestNeed(now: Date = new Date()) {
   const daily = getSettings().daily_publish_count;
-  const targetDate = mode === "prepare" ? firstOpenPublishingDate(now, daily) : nextPublishingDate(now);
-  const scope: PublishScope = { targetDate, dailyLimit: daily, topicIds: [] };
+  const scope: PublishScope = { targetDate: nextPublishingDate(now), dailyLimit: daily, topicIds: [] };
   const budget = publishDayBudget(scope);
-  const ranked = loadPendingTopics().filter((topic) => topic.status !== "drafting").map((topic) => ({
-    topic,
-    rank: reviewCompletionIssues(topic.id).length === 0 ? 0
-      : topic.draft_title?.trim() && topic.body_md?.trim() ? 1 : 2,
-  })).filter(({ topic, rank }) => rank < 2 || topic.status === "queued");
-  const selected = ranked.sort((a, b) => a.rank - b.rank).slice(0, budget.newRemaining).map(({ topic }) => topic);
+  const selected = rankedStock().slice(0, budget.newRemaining);
   scope.topicIds = selected.map((topic) => topic.id);
   const pipeline = selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim()) ||
     reviewCompletionIssues(topic.id).length === 0).length;
@@ -778,15 +797,60 @@ function computeSuggestNeed(now: Date = new Date(), mode: AutopilotMode = "full"
     need: Math.max(0, budget.newRemaining - pipeline) };
 }
 
-function firstOpenPublishingDate(now: Date, daily: number): string {
-  const dates = upcomingPublishingDates(now, 30);
-  return dates.find((targetDate) => publishDayBudget({ targetDate, dailyLimit: daily, topicIds: [] }).newRemaining > 0) ?? dates[0];
+// 예약 전 재고를 준비 완료 → 저장된 미완료 초안 → queued 순으로. 남이 초안을 쓰는 중(drafting)이거나
+// 초안 없이 queued도 아닌 토픽은 뺀다.
+function rankedStock() {
+  return loadPendingTopics().filter((topic) => topic.status !== "drafting").map((topic) => ({
+    topic,
+    rank: reviewCompletionIssues(topic.id).length === 0 ? 0
+      : topic.draft_title?.trim() && topic.body_md?.trim() ? 1 : 2,
+  })).filter(({ topic, rank }) => rank < 2 || topic.status === "queued")
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ topic }) => topic);
+}
+
+// 수동 '새 글 준비'가 카테고리마다 채우는 예약 전 재고 수(2026-09-27 사용자 결정 — 예전 '새 주제 추천'의
+// 카테고리당 3개). 자동 운전(매일 배치)은 여전히 하루 발행 설정만큼만 만든다.
+export const PREPARE_PER_CATEGORY = 3;
+
+// 비중을 낮춘 카테고리(가중치 < 1)는 그 비율만큼 줄이되 최소 1개 — 08-07·08-22 비중 결정을 유지한다.
+function prepareTarget(category: string): number {
+  return Math.max(1, Math.round(PREPARE_PER_CATEGORY * categorySuggestWeight(category)));
+}
+
+// 카테고리별 새로 추천할 수 = 목표 − 이미 고른 재고, 단 주간 상한이 남은 만큼까지(추천 API도 같은 상한을 건다).
+function prepareDeficits(selected: { category: string }[]): Record<string, number> {
+  const weekly = recentTopicCountsByCategory(7);
+  const out: Record<string, number> = {};
+  for (const category of SUGGEST_CATEGORIES) {
+    const have = selected.filter((topic) => topic.category === category).length;
+    const cap = categoryWeeklyCap(category);
+    const room = cap == null ? Infinity : Math.max(0, cap - (weekly[category] ?? 0));
+    const need = Math.min(Math.max(0, prepareTarget(category) - have), room);
+    if (need > 0) out[category] = need;
+  }
+  return out;
+}
+
+function computePrepareNeed() {
+  const ranked = rankedStock();
+  const stockByCategory = SUGGEST_CATEGORIES.map((category) => ({
+    category,
+    target: prepareTarget(category),
+    stock: ranked.filter((topic) => topic.category === category).slice(0, prepareTarget(category)),
+  }));
+  const selected = stockByCategory.flatMap(({ stock }) => stock);
+  const deficits = prepareDeficits(selected);
+  return {
+    selected,
+    categories: stockByCategory.map((row) => ({ ...row, toSuggest: deficits[row.category] ?? 0 })),
+  };
 }
 
 function loadPendingTopics() {
   return db()
     .prepare(
-      `SELECT t.id, t.title, t.status, d.id AS draft_id, d.title AS draft_title, d.body_md
+      `SELECT t.id, t.title, t.category, t.status, d.id AS draft_id, d.title AS draft_title, d.body_md
        FROM topics t
        LEFT JOIN drafts d ON d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
        WHERE t.status IN ('queued','drafting','thumbnailing','review','review_done')
@@ -796,16 +860,16 @@ function loadPendingTopics() {
          )
        ORDER BY t.sort_order, t.id`
     )
-    .all() as { id: number; title: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
+    .all() as { id: number; title: string; category: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
 }
 
 // 자기 자신의 /api/topics/suggest를 호출해 queued 토픽을 보충.
-// The route allocates this exact total across category weights.
-async function runSuggest(need: number): Promise<number[]> {
+// 숫자면 그 총량을 라우트가 카테고리 가중치로 나누고, 객체면 카테고리별로 정확히 그만큼만 뽑는다.
+async function runSuggest(need: number | Record<string, number>): Promise<number[]> {
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ total: need }),
+    body: JSON.stringify(typeof need === "number" ? { total: need } : { counts: need }),
   });
   if (!res.ok) throw new Error(`suggest 실패: HTTP ${res.status} ${await safeText(res)}`);
   const data = (await res.json().catch(() => ({}))) as {
@@ -874,7 +938,7 @@ async function generateSelectedTopics(
   services: AutopilotServices,
   topics: ReturnType<typeof loadPendingTopics>,
   run: GenerationRun,
-  scope: PublishScope
+  admitted: () => number[]
 ): Promise<{ total: number; failed: number }> {
   let failed = 0;
   let completed = 0;
@@ -920,8 +984,7 @@ async function generateSelectedTopics(
       for (const stage of ["images", "draft"] as const) {
         while (queues[stage].length > 0 && active[stage].size < 2 && canLaunchGeneration(run)) {
           const id = queues[stage].shift()!;
-          const index = scope.topicIds.indexOf(id);
-          if (index < 0 || index >= publishDayBudget(scope).newRemaining) continue;
+          if (!admitted().includes(id)) continue;
           // Re-read at dispatch, outside the per-item catch: guard failures stop both queues.
           const draft = loadPendingTopics().find((topic) => topic.id === id);
           if (!draft || draft.status === "drafting" || reviewCompletionIssues(id).length === 0) continue;

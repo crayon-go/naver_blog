@@ -97,3 +97,19 @@ function parseJson<T>(raw: string | null): T | null {
     return null;
   }
 }
+
+// 최근 N일 안에 만들어진 토픽 수를 카테고리별로 집계 — 주간 발행 상한(categoryWeeklyCap) 계산용.
+// archived는 취소된 후보라 상한 계산에서 제외한다.
+export function recentTopicCountsByCategory(days: number): Record<string, number> {
+  const rows = db()
+    .prepare(
+      `SELECT category, COUNT(*) AS count FROM topics
+       WHERE status != 'archived'
+         AND created_at >= datetime('now', ?)
+       GROUP BY category`
+    )
+    .all(`-${Math.max(1, Math.floor(days))} days`) as { category: string; count: number }[];
+  const out: Record<string, number> = {};
+  for (const row of rows) out[row.category] = row.count;
+  return out;
+}
