@@ -28,10 +28,12 @@ import { requireBlogId } from "./blog-identity";
 import { fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
 import { db } from "./db";
 import { runNaverOperation } from "./naver-operation-lock";
+import { currentAccountKey } from "./account-context";
 
 
 // Coalesce only identical scopes; never let AUTO attach to an unrestricted run.
-let inflight: { publishedOnly: boolean; promise: Promise<BackfillResult> } | null = null;
+// 계정별 — 한 계정의 확인이 도는 동안 다른 계정 요청이 그 결과를 받아 가면 안 된다.
+const inflightByAccount = new Map<string, { publishedOnly: boolean; promise: Promise<BackfillResult> }>();
 
 interface BackfillOptions {
   onProgress?: (msg: string) => void;
@@ -99,14 +101,16 @@ export async function backfillPostUrls(
   services = { collectPosts }
 ): Promise<BackfillResult> {
   const publishedOnly = opts.publishedOnly === true;
+  const account = currentAccountKey();
+  const inflight = inflightByAccount.get(account);
   if (inflight) {
     if (inflight.publishedOnly !== publishedOnly) throw new Error("URL backfill scope conflict; retry after the active run");
     return inflight.promise;
   }
   const promise = runNaverOperation("post-url-backfill", "발행 URL 확인", () => runBackfill(opts, services)).finally(() => {
-    inflight = null;
+    inflightByAccount.delete(account);
   });
-  inflight = { publishedOnly, promise };
+  inflightByAccount.set(account, { publishedOnly, promise });
   return promise;
 }
 

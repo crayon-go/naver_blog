@@ -1,3 +1,4 @@
+import "./_account-arg";
 import { db } from "../src/lib/db";
 import { candidatePoolTarget } from "../src/lib/topic-universe";
 import { backfillTopicUniverse } from "../src/lib/topic-universe-backfill";

@@ -22,6 +22,7 @@
 import { clearSessionAuthCookies, verifyNaverLogin } from "./naver-session";
 import { getCredentialStatus } from "./naver-credentials";
 import { autoLoginLockReason, runAutoLogin } from "./naver-auto-login";
+import { currentAccountKey } from "./account-context";
 
 export interface EnsureSessionResult {
   ok: boolean;
@@ -35,31 +36,36 @@ export interface EnsureSessionOptions {
 }
 
 // 세션이 "살아 있음" 확인 결과만 짧게 캐시한다(만료는 캐시하지 않음 — 위 설계 참고).
+// 캐시·공유는 계정별이다 — 한 계정 세션이 살아 있다고 다른 계정 확인을 건너뛰면 안 된다.
 const VERIFY_OK_TTL_MS = 60_000;
-let lastVerifyOkAt = 0;
+const lastVerifyOkAt = new Map<string, number>();
 
 // 이웃 자동화가 겹쳐 돌 수 있게 되면서(2026-08-30) 세션 확인·재로그인이 동시에 두 번
 // 시작될 수 있다. 재로그인 이중 실행은 캡차·백오프를 부르므로 진행 중이면 그 결과를 공유한다.
-let inFlight: Promise<EnsureSessionResult> | null = null;
+const inFlight = new Map<string, Promise<EnsureSessionResult>>();
 
 export async function ensureNaverSession(
   opts?: EnsureSessionOptions
 ): Promise<EnsureSessionResult> {
-  if (inFlight) {
+  const account = currentAccountKey();
+  const shared = inFlight.get(account);
+  if (shared) {
     try {
       opts?.onStep?.("세션 확인 중(동시 작업과 공유)…");
     } catch {
       // 로그 콜백 실패 무시
     }
-    return inFlight;
+    return shared;
   }
-  inFlight = ensureNaverSessionInner(opts).finally(() => {
-    inFlight = null;
+  const promise = ensureNaverSessionInner(account, opts).finally(() => {
+    inFlight.delete(account);
   });
-  return inFlight;
+  inFlight.set(account, promise);
+  return promise;
 }
 
 async function ensureNaverSessionInner(
+  account: string,
   opts?: EnsureSessionOptions
 ): Promise<EnsureSessionResult> {
   const step = (msg: string) => {
@@ -72,7 +78,7 @@ async function ensureNaverSessionInner(
 
   // 0) 최근에 "살아 있음"을 확인했으면 브라우저를 띄우지 않고 통과(빠른 경로).
   const now = Date.now();
-  if (now - lastVerifyOkAt < VERIFY_OK_TTL_MS) {
+  if (now - (lastVerifyOkAt.get(account) ?? 0) < VERIFY_OK_TTL_MS) {
     step("세션 확인 생략(최근 확인됨)");
     return { ok: true, message: "세션 유효(캐시).", reloggedIn: false };
   }
@@ -91,7 +97,7 @@ async function ensureNaverSessionInner(
   step("세션 확인 중…");
   const verify = await verifyNaverLogin();
   if (verify.ok) {
-    lastVerifyOkAt = Date.now();
+    lastVerifyOkAt.set(account, Date.now());
     step("세션 유효 — 작업을 시작합니다.");
     return { ok: true, message: "세션 유효.", reloggedIn: false };
   }
@@ -122,7 +128,7 @@ async function ensureNaverSessionInner(
   step(mismatch ? "저장된 이 블로그 계정 자격증명으로 로그인 시도…" : "만료 감지 — 저장된 자격증명으로 자동 재로그인 시도…");
   const login = await runAutoLogin({ nowMs: Date.now() });
   if (login.ok) {
-    lastVerifyOkAt = Date.now(); // 방금 로그인했으니 살아 있다고 본다.
+    lastVerifyOkAt.set(account, Date.now()); // 방금 로그인했으니 살아 있다고 본다.
     step(mismatch ? "이 블로그 계정으로 전환 완료 — 작업을 시작합니다." : "자동 재로그인 성공 — 작업을 시작합니다.");
     return { ok: true, message: "자동 재로그인 성공.", reloggedIn: true };
   }

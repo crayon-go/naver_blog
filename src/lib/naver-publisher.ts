@@ -30,7 +30,6 @@ import fs from "node:fs/promises";
 import { normalizeNaverTags } from "./tags";
 import { sessionPath } from "./data-path";
 
-const SESSION_PATH = sessionPath("naver.json");
 
 const STICKER_ALLOWED_INDEXES = [0, 1, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 23];
 
@@ -84,18 +83,18 @@ export interface NaverPublishResult {
 }
 
 export async function publishToNaver(input: NaverPublishInput): Promise<NaverPublishResult> {
-  const sessionExists = await fs.stat(SESSION_PATH).catch(() => null);
+  const sessionExists = await fs.stat(sessionPath("naver.json")).catch(() => null);
   if (!sessionExists) {
     return {
       ok: false,
       lastStep: "preflight",
-      error: `세션 없음: ${SESSION_PATH}. \`npm run naver:login\` 실행 필요.`,
+      error: `세션 없음: ${sessionPath("naver.json")}. \`npm run naver:login\` 실행 필요.`,
     };
   }
 
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
-    storageState: SESSION_PATH,
+    storageState: sessionPath("naver.json"),
     // 공통 데스크톱 지문(1440×1100 — 날짜 캘린더 팝오버가 하단으로 잘리지 않을 높이).
     ...desktopContextOptions(browser),
   });
@@ -170,7 +169,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       await safeClick(page, "button[class*='save_btn__']", 8_000);
       // '임시저장 완료' 토스트 또는 dialog 대기
       await page.waitForTimeout(2_500);
-      await context.storageState({ path: SESSION_PATH }); // 갱신된 세션 저장
+      await context.storageState({ path: sessionPath("naver.json") }); // 갱신된 세션 저장
       await browser.close();
       return { ok: true, lastStep };
     }
@@ -211,7 +210,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       // 5초 헤드 모드면 사용자 검증 대기
       if (input.headed) await page.waitForTimeout(5_000);
       // 세션 갱신 (가능한 한 오래 살리기)
-      await context.storageState({ path: SESSION_PATH }).catch(() => {});
+      await context.storageState({ path: sessionPath("naver.json") }).catch(() => {});
       await browser.close();
       return { ok: true, lastStep };
     }
@@ -237,7 +236,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       }
     }
 
-    await context.storageState({ path: SESSION_PATH });
+    await context.storageState({ path: sessionPath("naver.json") });
     await browser.close();
     return { ok: true, lastStep, url: resultUrl };
   } catch (err) {
@@ -1196,14 +1195,14 @@ export interface AppendToPostResult {
 export async function appendToExistingPost(
   input: AppendToPostInput
 ): Promise<AppendToPostResult> {
-  const sessionExists = await fs.stat(SESSION_PATH).catch(() => null);
+  const sessionExists = await fs.stat(sessionPath("naver.json")).catch(() => null);
   if (!sessionExists) {
-    return { ok: false, lastStep: "preflight", error: `세션 없음: ${SESSION_PATH}. npm run naver:login 실행 필요.` };
+    return { ok: false, lastStep: "preflight", error: `세션 없음: ${sessionPath("naver.json")}. npm run naver:login 실행 필요.` };
   }
 
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
-    storageState: SESSION_PATH,
+    storageState: sessionPath("naver.json"),
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "publisher" });
@@ -1289,7 +1288,7 @@ export async function appendToExistingPost(
     await page.click("button[class*='confirm_btn__']", { timeout: 8000 });
     await page.waitForTimeout(4_000);
 
-    await context.storageState({ path: SESSION_PATH }).catch(() => {});
+    await context.storageState({ path: sessionPath("naver.json") }).catch(() => {});
     await browser.close();
     return { ok: true, lastStep };
   } catch (err) {

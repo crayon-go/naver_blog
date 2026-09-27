@@ -22,6 +22,7 @@
 //     categories: [ { categoryNo, name, parentCategoryNo, open } ]
 //   }
 
+import "./_account-arg";
 import { chromium } from "playwright";
 import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";

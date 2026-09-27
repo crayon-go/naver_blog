@@ -27,17 +27,14 @@
 import { chromium } from "playwright";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import fs from "node:fs";
-import path from "node:path";
 import { recordNaverIncident } from "./naver-incident";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { getCredentials } from "./naver-credentials";
-import { NAVER_SESSION_PATH, readSessionStateWithoutAuth } from "./naver-session";
+import { naverSessionPath, readSessionStateWithoutAuth } from "./naver-session";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount } from "./naver-account-identity";
 import { sessionPath } from "./data-path";
 
-const SESSION_DIR = sessionPath();
-const BACKOFF_PATH = path.join(SESSION_DIR, "login-backoff.json");
 
 const LOGIN_URL = "https://nid.naver.com/nidlogin.login";
 // PostWriteForm.naver는 세션이 죽어도 리다이렉트 없이 에러 페이지를 보여줘 검증이 새기 때문에
@@ -77,15 +74,15 @@ interface BackoffState {
 
 function readBackoff(): BackoffState {
   try {
-    return JSON.parse(fs.readFileSync(BACKOFF_PATH, "utf8")) as BackoffState;
+    return JSON.parse(fs.readFileSync(sessionPath("login-backoff.json"), "utf8")) as BackoffState;
   } catch {
     return { failures: 0, lastAttempt: 0 };
   }
 }
 
 function writeBackoff(state: BackoffState) {
-  fs.mkdirSync(SESSION_DIR, { recursive: true });
-  fs.writeFileSync(BACKOFF_PATH, JSON.stringify(state), { mode: 0o600 });
+  fs.mkdirSync(sessionPath(), { recursive: true });
+  fs.writeFileSync(sessionPath("login-backoff.json"), JSON.stringify(state), { mode: 0o600 });
 }
 
 // 자동 로그인이 지금 허용되는지(백오프 잔여 시간). 호출 전 가드용.
@@ -100,7 +97,7 @@ export function autoLoginCooldownMs(nowMs: number): number {
 }
 
 export function clearLoginBackoff() {
-  if (fs.existsSync(BACKOFF_PATH)) fs.rmSync(BACKOFF_PATH);
+  if (fs.existsSync(sessionPath("login-backoff.json"))) fs.rmSync(sessionPath("login-backoff.json"));
 }
 
 // 자동 로그인이 잠겨 있으면 그 사유를 돌려준다(없으면 null). 세션 보증·티커가 브라우저를 띄우기 전에
@@ -321,7 +318,7 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       return { ok: false, code: "account-mismatch", message: recheckMismatch };
     }
 
-    await context.storageState({ path: NAVER_SESSION_PATH });
+    await context.storageState({ path: naverSessionPath() });
     clearLoginBackoff(); // 성공 — 실패 카운터 리셋.
     await context.close().catch(() => {});
     const keepNote = keepLogin === "checked" ? "로그인 상태 유지 켬" : keepLogin === "missing" ? "로그인 상태 유지 체크박스 못 찾음" : "로그인 상태 유지 체크 실패";

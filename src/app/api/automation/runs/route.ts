@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { getAutopilotRunLog, requestAutopilotStop } from "@/lib/autopilot";
 import { cancelNeighborJob, getNeighborRunLog, isNeighborKind } from "@/lib/neighbor-job";
@@ -11,7 +12,7 @@ function parseKind(req: Request): string {
   return new URL(req.url).searchParams.get("kind") ?? "";
 }
 
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
   const kind = parseKind(req);
   const id = Number(new URL(req.url).searchParams.get("id"));
   if (!Number.isInteger(id)) {
@@ -23,9 +24,12 @@ export async function GET(req: Request) {
   return NextResponse.json({ kind, id, ...log });
 }
 
-export async function DELETE(req: Request) {
+async function handleDELETE(req: Request) {
   const kind = parseKind(req);
   if (kind === "autopilot") return NextResponse.json({ cancelled: requestAutopilotStop() });
   if (isNeighborKind(kind)) return NextResponse.json({ cancelled: cancelNeighborJob(kind) });
   return NextResponse.json({ error: `알 수 없는 자동실행 종류: ${kind}` }, { status: 400 });
 }
+
+export const GET = withAccount(handleGET);
+export const DELETE = withAccount(handleDELETE);

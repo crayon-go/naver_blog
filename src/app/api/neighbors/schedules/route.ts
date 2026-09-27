@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { describeSchedule, listScheduleViews, saveSchedule, SCHEDULE_KINDS } from "@/lib/automation-schedule";
 import { listNeighborRuns } from "@/lib/neighbor-job";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 //         + 오늘 실제 시작 예정 시각·실제 적용 간격·목표 범위(today/effective)
 //         + 글 발행(자동 운전) 상태 — 메인 '자동실행 현황' 패널이 6종을 한 번에 읽는다.
 //   PUT — 한 종류 갱신. params는 해당 패널 UI 설정의 스냅샷.
-export async function GET() {
+async function handleGET() {
   return NextResponse.json({
     schedules: listScheduleViews(),
     // 패널 하단 '최근 실행' — 시작·완료 시각과 소요시간 (진행 중이면 맨 앞에 running).
@@ -20,7 +21,7 @@ export async function GET() {
   });
 }
 
-export async function PUT(req: Request) {
+async function handlePUT(req: Request) {
   const body = (await req.json().catch(() => ({}))) as Partial<{
     kind: string;
     enabled: boolean;
@@ -47,3 +48,6 @@ export async function PUT(req: Request) {
   });
   return NextResponse.json({ schedule: describeSchedule(schedule), schedules: listScheduleViews() });
 }
+
+export const GET = withAccount(handleGET);
+export const PUT = withAccount(handlePUT);

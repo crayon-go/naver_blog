@@ -1,5 +1,6 @@
 "use client";
 
+import { accountHref, accountStorageKey, apiFetch, useAccount } from "@/lib/account-client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
@@ -40,9 +41,9 @@ function nowMs(): number {
   return Date.now();
 }
 
-function saveCollapsed(set: Set<string>) {
+function saveCollapsed(storageKey: string, set: Set<string>) {
   try {
-    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...set]));
+    localStorage.setItem(storageKey, JSON.stringify([...set]));
   } catch {
     // ignore
   }
@@ -56,6 +57,9 @@ export default function HomeClient({
   /** 서버(page.tsx)에서 NAVER_BLOG_ID를 내려받는다. 미설정이면 null. */
   blogId: string | null;
 }) {
+  const account = useAccount();
+  const collapseKey = accountStorageKey(account, COLLAPSE_KEY);
+  const collapseInitKey = accountStorageKey(account, "studio.collapseInit");
   const [topics, setTopics] = useState<TopicRow[]>(initialTopics);
   // topicId → CreatingState. 여러 토픽 초안을 동시에 생성할 수 있도록 Map으로 관리.
   const [creatingMap, setCreatingMap] = useState<Map<number, CreatingState>>(
@@ -79,7 +83,7 @@ export default function HomeClient({
   async function fetchTopics(): Promise<boolean> {
     const ticket = ++topicsRead.current;
     try {
-      const res = await fetch("/api/topics", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+      const res = await apiFetch("/api/topics", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
       if (!res.ok) return false; // API 오류 시 기존 목록 유지 (화면 깨짐 방지)
       const data = (await res.json()) as TopicRow[];
       if (ticket !== topicsRead.current || !Array.isArray(data)) return false;
@@ -94,12 +98,12 @@ export default function HomeClient({
   useEffect(() => {
     // 접기 상태 복원
     try {
-      const raw = localStorage.getItem(COLLAPSE_KEY);
+      const raw = localStorage.getItem(collapseKey);
       if (raw) queueMicrotask(() => setCollapsed(new Set(JSON.parse(raw) as string[])));
     } catch {
       // ignore
     }
-  }, []);
+  }, [collapseKey]);
 
   // 새로고침 후 자동 재접속:
   // status가 drafting / thumbnailing인 토픽이 있으면 진행 중인 job에 SSE 다시 attach.
@@ -111,7 +115,7 @@ export default function HomeClient({
     let cancelled = false;
     const ranIds = new Set<number>();
     // 마운트 직후 한 번만 실행. creatingMap에 이미 있으면 스킵.
-    void fetch("/api/autopilot/prepare", { cache: "no-store", signal: AbortSignal.timeout(15_000) })
+    void apiFetch("/api/autopilot/prepare", { cache: "no-store", signal: AbortSignal.timeout(15_000) })
       .then((res): Promise<{ running?: boolean }> | { running?: boolean } => (res.ok ? res.json() : {}))
       .catch((): { running?: boolean } => ({}))
       .then((status) => {
@@ -169,7 +173,7 @@ export default function HomeClient({
     if (targets.length === 0) return;
     const results = await Promise.all(
       targets.map(async (t) => {
-        const res = await fetch(`/api/topics/${t.id}`, {
+        const res = await apiFetch(`/api/topics/${t.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status: "review_done" }),
@@ -193,26 +197,26 @@ export default function HomeClient({
   // 발행 완료 섹션은 기본 접기 — 한 번만 적용 (사용자가 명시적으로 펼치면 그 결정 존중)
   useEffect(() => {
     if (topics.length === 0) return;
-    const initialized = sessionStorage.getItem("studio.collapseInit");
+    const initialized = sessionStorage.getItem(collapseInitKey);
     if (initialized) return;
     queueMicrotask(() => {
       setCollapsed((prev) => {
         const next = new Set(prev);
         const publishedGroups = collectGroupKeys(topics, "published", "published");
         publishedGroups.forEach((k) => next.add(k));
-        saveCollapsed(next);
+        saveCollapsed(collapseKey, next);
         return next;
       });
     });
-    sessionStorage.setItem("studio.collapseInit", "1");
-  }, [topics]);
+    sessionStorage.setItem(collapseInitKey, "1");
+  }, [topics, collapseKey, collapseInitKey]);
 
   function toggleGroup(key: string) {
     setCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
-      saveCollapsed(next);
+      saveCollapsed(collapseKey, next);
       return next;
     });
   }
@@ -228,7 +232,7 @@ export default function HomeClient({
     }
     if (!confirm(msg)) return;
     try {
-      const res = await fetch(`/api/topics/${topicId}`, { method: "DELETE" });
+      const res = await apiFetch(`/api/topics/${topicId}`, { method: "DELETE" });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error ?? `HTTP ${res.status}`);
@@ -247,7 +251,7 @@ export default function HomeClient({
     if (!confirm("네이버에 게시되지 않았고 예약발행 목록에도 없는 글인가요?\n확인하면 실패 기록은 남기고 검토·예약·삭제를 다시 사용할 수 있습니다. 실제 발행은 하지 않습니다.")) return;
     setConfirmingUnpublishedIds((prev) => new Set(prev).add(topicId));
     try {
-      const res = await fetch(`/api/topics/${topicId}/confirm-unpublished`, {
+      const res = await apiFetch(`/api/topics/${topicId}/confirm-unpublished`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true, scheduleIds }),
       });
       if (!res.ok) {
@@ -269,7 +273,7 @@ export default function HomeClient({
   async function revertScheduled(topicId: number) {
     if (!confirm("네이버 미등록 대기를 취소하고 검토 완료로 되돌릴까요?\n다음 예약 등록 시 새 시간이 배정됩니다. 이미 등록 중이거나 등록 이력이 있으면 취소되지 않습니다.")) return;
     try {
-      const res = await fetch(`/api/topics/${topicId}`, {
+      const res = await apiFetch(`/api/topics/${topicId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "review_done" }),
@@ -311,7 +315,7 @@ export default function HomeClient({
     // thumbnailing 단계: 진행 중인 generator를 중단할 깔끔한 경로가 없어 그대로 두고
     //   끝까지 가게 둠 (썸네일은 이미 비용 지불 — 결과 캐시로 진행). 사용자에겐 즉시 UI만 정리.
     if (current.phase === "drafting") {
-      fetch(`/api/draft/${topicId}`, { method: "DELETE" }).catch(() => {});
+      apiFetch(`/api/draft/${topicId}`, { method: "DELETE" }).catch(() => {});
       setTopics((prev) =>
         prev.map((t) => (t.id === topicId ? { ...t, status: "queued" } : t))
       );
@@ -355,7 +359,7 @@ export default function HomeClient({
     let draftIdForThumbs: number | null = null;
 
     try {
-      const res = await fetch(`/api/draft/${topicId}`, {
+      const res = await apiFetch(`/api/draft/${topicId}`, {
         method: "POST",
         signal: abort.signal,
       });
@@ -419,7 +423,7 @@ export default function HomeClient({
 
   // 제목·본문·필수 이미지가 갖춰졌으면 검토 완료로. 조건 미충족이면 서버가 거절하고 '검토 필요'에 남는다.
   async function markReviewDone(topicId: number) {
-    await fetch(`/api/topics/${topicId}`, {
+    await apiFetch(`/api/topics/${topicId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "review_done" }),
@@ -451,7 +455,7 @@ export default function HomeClient({
       prev.map((t) => (t.id === topicId ? { ...t, status: "thumbnailing" } : t))
     );
 
-    const res = await fetch(`/api/drafts/${draftId}/thumbnails`, {
+    const res = await apiFetch(`/api/drafts/${draftId}/thumbnails`, {
       method: "POST",
       headers: { Accept: "text/event-stream" },
       signal: abort.signal,
@@ -517,7 +521,7 @@ export default function HomeClient({
             </div>
             <nav aria-label="바로가기" className="flex shrink-0 flex-wrap items-center gap-2">
               <Link
-                href="/neighbors"
+                href={accountHref(account, "/neighbors")}
                 className={cn(TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE)}
               >
                 <Users className="h-3.5 w-3.5" /> 이웃 자동화

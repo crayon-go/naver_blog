@@ -1,6 +1,7 @@
 // "내가 보낸 서로이웃 신청(미수락 대기)" 목록을 볼 수 있는 관리 화면을 찾는 읽기 전용 probe.
 // 목적: 그룹 maxCount 판정의 근거를 사용자가 직접 확인할 수 있는 URL을 특정한다.
 // 실행: npx tsx scripts/probe-sent-requests.ts
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";

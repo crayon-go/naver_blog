@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import { dataPath } from "./data-path";
+import { blogIdOrNull } from "./blog-identity";
 
 interface NaverCategory {
   categoryNo: number;
@@ -24,21 +25,28 @@ interface NaverCategoryMap {
   categories: NaverCategory[];
 }
 
-const MAP_PATH = dataPath("naver-category-map.json");
-
-let _cached: NaverCategoryMap | null = null;
+// 계정마다 카테고리 번호가 다르다 — 파일 경로별로 캐시한다.
+const cache = new Map<string, NaverCategoryMap>();
 
 export function loadNaverCategoryMap(): NaverCategoryMap {
-  if (_cached) return _cached;
-  if (!fs.existsSync(MAP_PATH)) {
+  const mapPath = dataPath("naver-category-map.json");
+  const cached = cache.get(mapPath);
+  if (cached) return cached;
+  if (!fs.existsSync(mapPath)) {
     throw new Error(
-      `네이버 카테고리 매핑이 없습니다: ${MAP_PATH}\n` +
+      `네이버 카테고리 매핑이 없습니다: ${mapPath}\n` +
         `먼저 \`npm run naver:categories\`를 실행해주세요.`
     );
   }
-  const raw = fs.readFileSync(MAP_PATH, "utf8");
-  _cached = JSON.parse(raw) as NaverCategoryMap;
-  return _cached;
+  const raw = fs.readFileSync(mapPath, "utf8");
+  const map = JSON.parse(raw) as NaverCategoryMap;
+  // 다른 블로그의 매핑이면 categoryNo가 엉뚱한 카테고리를 가리킨다 — 발행 전에 막는다.
+  const expected = blogIdOrNull();
+  if (expected && map.blogId && map.blogId.toLowerCase() !== expected) {
+    throw new Error(`카테고리 매핑이 다른 블로그(${map.blogId}) 것입니다. 이 계정으로 \`npm run naver:categories\`를 다시 실행해주세요.`);
+  }
+  cache.set(mapPath, map);
+  return map;
 }
 
 function normalize(s: string): string {

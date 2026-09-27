@@ -7,7 +7,10 @@ import { maskBlogId, matchNaverAccount, stripAuthCookies } from "./naver-account
 import fs from "node:fs";
 import { sessionPath } from "./data-path";
 
-export const NAVER_SESSION_PATH = sessionPath("naver.json");
+/** 지금 계정의 Playwright storageState 파일. 계정마다 다르므로 상수로 굳히지 않는다. */
+export function naverSessionPath(): string {
+  return sessionPath("naver.json");
+}
 
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
 
@@ -18,7 +21,7 @@ type StorageState = Exclude<BrowserContextOptions["storageState"], string | unde
  */
 export function readSessionStateWithoutAuth(): StorageState | undefined {
   try {
-    const state = JSON.parse(fs.readFileSync(NAVER_SESSION_PATH, "utf8")) as Partial<StorageState>;
+    const state = JSON.parse(fs.readFileSync(naverSessionPath(), "utf8")) as Partial<StorageState>;
     if (!Array.isArray(state.cookies)) return undefined;
     return { cookies: stripAuthCookies(state.cookies ?? []), origins: state.origins ?? [] };
   } catch {
@@ -29,7 +32,7 @@ export function readSessionStateWithoutAuth(): StorageState | undefined {
 /** 세션 파일에서 인증 쿠키만 지운다 — 다른 계정 로그인이 이 파일로 자동화에 쓰이지 않게. */
 export function clearSessionAuthCookies(): void {
   const state = readSessionStateWithoutAuth();
-  if (state) fs.writeFileSync(NAVER_SESSION_PATH, JSON.stringify(state, null, 2));
+  if (state) fs.writeFileSync(naverSessionPath(), JSON.stringify(state, null, 2));
 }
 
 export interface VerifyNaverLoginResult {
@@ -40,14 +43,14 @@ export interface VerifyNaverLoginResult {
 }
 
 export async function verifyNaverLogin(): Promise<VerifyNaverLoginResult> {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) {
+  if (!fs.existsSync(naverSessionPath())) {
     return { ok: false, detail: "세션 없음. npm run naver:login 실행 필요" };
   }
 
   const browser = await chromium.launch(chromiumLaunchOptions(true));
   try {
     const context = await browser.newContext({
-      storageState: NAVER_SESSION_PATH,
+      storageState: naverSessionPath(),
       ...desktopContextOptions(browser),
     });
     attachNaverActivityLog(context, { module: "session-verify" });

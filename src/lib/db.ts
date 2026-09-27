@@ -4,14 +4,16 @@ import { dataPath } from "@/lib/data-path";
 import { migrateDatabase } from "@/lib/migrations";
 import { backfillTopicUniverse } from "@/lib/topic-universe-backfill";
 
-let _db: Database.Database | null = null;
+// 계정마다 DB 파일이 다르다 — 연결은 파일 경로별로 하나씩 열어 둔다.
+const connections = new Map<string, Database.Database>();
 
 export function db(): Database.Database {
-  if (_db) return _db;
   if (process.env.NODE_ENV === "test" && !process.env.NAVER_BLOG_DATA_DIR) {
     throw new Error("테스트에서는 NAVER_BLOG_DATA_DIR로 격리된 데이터 경로를 지정해야 합니다.");
   }
   const dbPath = dataPath("studio.db");
+  const cached = connections.get(dbPath);
+  if (cached) return cached;
   fs.mkdirSync(dataPath(), { recursive: true });
   const connection = new Database(dbPath);
   try {
@@ -19,7 +21,7 @@ export function db(): Database.Database {
     connection.pragma("foreign_keys = ON");
     migrateDatabase(connection);
     backfillTopicUniverse(connection);
-    _db = connection;
+    connections.set(dbPath, connection);
     return connection;
   } catch (error) {
     try {
@@ -29,6 +31,13 @@ export function db(): Database.Database {
     }
     throw error;
   }
+}
+
+/** 지금 계정의 연결을 닫는다(테스트 정리용). 다음 db() 호출은 새로 연다. */
+export function closeDb(): void {
+  const dbPath = dataPath("studio.db");
+  connections.get(dbPath)?.close();
+  connections.delete(dbPath);
 }
 
 export type TopicStatus =

@@ -10,6 +10,7 @@
 // 있다. 이 프로젝트는 로컬 단일 사용자·단일 노드 프로세스에서만 실행한다.
 
 import { EventEmitter } from "node:events";
+import { currentAccountKey } from "./account-context";
 
 export type JobKind = "draft" | "thumbnails" | "publish-run" | NeighborJobKind;
 
@@ -29,7 +30,8 @@ export interface JobEvent {
 }
 
 export interface Job {
-  key: string;            // unique key (예: "draft:topic:42")
+  key: string;            // unique key (예: "draft:topic:42") — 계정 안에서 유일
+  account: string;
   kind: JobKind;
   status: JobStatus;
   startedAt: number;
@@ -51,23 +53,39 @@ export interface Job {
 declare global {
   // 핫리로드 시에도 같은 객체를 재사용하기 위해 globalThis에 단일 인스턴스 보관.
   // (Next.js dev에서 모듈은 다시 import되지만 globalThis는 유지됨)
-  var __naverJobRegistry__: Map<string, Job> | undefined;
+  // 계정별로 나눈다 — job key의 topic·draft id는 계정 DB마다 따로 매겨져 서로 겹친다.
+  var __naverJobRegistries__: Map<string, Map<string, Job>> | undefined;
 }
 
-const registry: Map<string, Job> =
-  globalThis.__naverJobRegistry__ ?? new Map<string, Job>();
-globalThis.__naverJobRegistry__ = registry;
+const registries: Map<string, Map<string, Job>> =
+  globalThis.__naverJobRegistries__ ?? new Map<string, Map<string, Job>>();
+globalThis.__naverJobRegistries__ = registries;
+
+function accountRegistry(account = currentAccountKey()): Map<string, Job> {
+  let registry = registries.get(account);
+  if (!registry) {
+    registry = new Map<string, Job>();
+    registries.set(account, registry);
+  }
+  return registry;
+}
 
 export function jobKey(kind: JobKind, id: number): string {
   return `${kind}:${id}`;
 }
 
 export function getJob(key: string): Job | undefined {
-  return registry.get(key);
+  return accountRegistry().get(key);
+}
+
+/** 지금 계정의 job 전체(테스트·진단용). */
+export function listJobs(): Job[] {
+  return [...accountRegistry().values()];
 }
 
 // 종료된 job을 grace period(5분) 전에 즉시 제거 — 같은 key로 새 작업을 시작할 때 사용.
 export function removeJob(key: string) {
+  const registry = accountRegistry();
   const job = registry.get(key);
   if (job && job.status !== "running") registry.delete(key);
 }
@@ -86,10 +104,13 @@ export function getOrCreateJob(
   kind: JobKind,
   options?: CreateJobOptions
 ): { job: Job; created: boolean } {
+  const account = currentAccountKey();
+  const registry = accountRegistry(account);
   const existing = registry.get(key);
   if (existing) return { job: existing, created: false };
   const job: Job = {
     key,
+    account,
     kind,
     status: "running",
     startedAt: Date.now(),
@@ -106,7 +127,7 @@ export function getOrCreateJob(
 
 // kind 그룹으로 실행 중 job 찾기 (동시 실행 가드용).
 export function findRunningJob(predicate: (job: Job) => boolean): Job | undefined {
-  for (const job of registry.values()) {
+  for (const job of accountRegistry().values()) {
     if (job.status === "running" && predicate(job)) return job;
   }
   return undefined;
@@ -147,6 +168,7 @@ export function emitFinal(
   job.finalEvent = ev;
   job.emitter.emit("final", ev);
   // 5분 뒤 GC. 그 안에 같은 key로 재접속하면 finalEvent 즉시 받음.
+  const registry = accountRegistry(job.account);
   setTimeout(() => {
     if (registry.get(job.key) === job) registry.delete(job.key);
   }, 5 * 60 * 1000).unref?.();

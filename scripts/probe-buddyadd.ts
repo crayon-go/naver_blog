@@ -1,6 +1,7 @@
 // 모바일 BuddyAddForm의 그룹 선택 UI 구조를 읽기 전용으로 덤프하는 probe.
 // 확인/신청 버튼은 절대 누르지 않는다.
 // 실행: npx tsx scripts/probe-buddyadd.ts [keyword]
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { sessionPath } from "../src/lib/data-path";

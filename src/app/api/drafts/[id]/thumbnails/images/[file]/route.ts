@@ -1,8 +1,9 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import { dataPath } from "@/lib/data-path";
 
-export async function GET(
+async function handleGET(
   _req: Request,
   { params }: { params: Promise<{ id: string; file: string }> }
 ) {
@@ -25,3 +26,5 @@ export async function GET(
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 }
+
+export const GET = withAccount(handleGET);

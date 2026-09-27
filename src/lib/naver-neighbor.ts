@@ -14,7 +14,6 @@ import { isSafeCommentText } from "./neighbor-template-quality";
 import { INTERVAL_JITTER_MS, pickIntervalMs, waitInterval } from "./automation-interval";
 import { sessionPath } from "./data-path";
 
-const SESSION_PATH = sessionPath("naver.json");
 
 export interface NeighborRequestInput {
   keyword: string;
@@ -61,8 +60,8 @@ class NeighborLimitError extends NeighborFatalError {
 }
 
 export async function runNeighborRequests(input: NeighborRequestInput): Promise<NeighborSummary> {
-  const sessionExists = await fs.stat(SESSION_PATH).catch(() => null);
-  if (!sessionExists) throw new Error(`세션 없음: ${SESSION_PATH}. npm run naver:login 실행 필요`);
+  const sessionExists = await fs.stat(sessionPath("naver.json")).catch(() => null);
+  if (!sessionExists) throw new Error(`세션 없음: ${sessionPath("naver.json")}. npm run naver:login 실행 필요`);
 
   // 댓글과 동일한 어뷰징 문구 검열을 신청 메시지에도 적용 — 위험 문구("반사", "서이추 부탁" 류)
   // 제거 후 안전한 메시지만 사용. 전부 걸러지면 진행하지 않는 게 계정에 안전하다.
@@ -100,7 +99,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
   // 이 조합(1440 데스크톱 + m.blog 검색)으로 동작해 왔다. iPhone UA·isMobile 조합은 sec-ch-ua와
   // 어긋나는 가짜 지문이었다.
   const context: BrowserContext = await browser.newContext({
-    storageState: SESSION_PATH,
+    storageState: sessionPath("naver.json"),
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "neighbor-request" });

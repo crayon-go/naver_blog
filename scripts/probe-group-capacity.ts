@@ -3,6 +3,7 @@
 // 관리페이지 이웃수와 일치하지 않으므로(그룹1 413명=여유, 그룹5 152명=포화),
 // 포화 기준을 추측하지 말고 이 값을 신뢰한다.
 // 실행: npx tsx scripts/probe-group-capacity.ts <타인_blogId>
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";

@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import { db } from "@/lib/db";
@@ -26,7 +27,7 @@ async function removeImageFile(url: string | null | undefined) {
 export const maxDuration = 300;
 
 // 이미지 1개 재생성. ?section=-1 이면 대표 이미지, 그 외는 해당 소제목.
-export async function POST(
+async function handlePOST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -194,3 +195,5 @@ export async function POST(
     releaseDraftImageLock(lease);
   }
 }
+
+export const POST = withAccount(handlePOST);

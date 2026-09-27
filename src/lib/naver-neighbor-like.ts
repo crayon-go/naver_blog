@@ -1,7 +1,7 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
-import { NAVER_SESSION_PATH } from "./naver-session";
+import { naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { hasRecentLikeHistory, normalizePostIdentity, recordLikeHistory } from "./neighbor-like-history";
 import { DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
@@ -32,13 +32,13 @@ export interface NeighborLikeSummary {
 const ABORT_MESSAGE = "이웃새글 하트 자동화 작업이 취소되었습니다.";
 
 export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<NeighborLikeSummary> {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
+  if (!fs.existsSync(naverSessionPath())) throw new Error(`세션 없음: ${naverSessionPath()}. npm run naver:login 실행 필요`);
 
   const summary: NeighborLikeSummary = { visited: 0, liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
-    storageState: NAVER_SESSION_PATH,
+    storageState: naverSessionPath(),
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "neighbor-feed-like" });

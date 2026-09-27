@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { getAutopilotConfig, getAutopilotPreview, setAutopilotConfig, startAutopilotRunInBackground } from "@/lib/autopilot";
 import { listRecentOperations } from "@/lib/operation-log";
@@ -11,7 +12,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 3600;
 
-export async function GET() {
+async function handleGET() {
   const config = getAutopilotConfig();
   return NextResponse.json({
     ...config,
@@ -23,7 +24,7 @@ export async function GET() {
   });
 }
 
-export async function PATCH(req: Request) {
+async function handlePATCH(req: Request) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const config = setAutopilotConfig(body);
   return NextResponse.json({
@@ -34,9 +35,13 @@ export async function PATCH(req: Request) {
   });
 }
 
-export async function POST() {
+async function handlePOST() {
   // await하지 않고 백그라운드로 — 자동 운전은 수 분~수십 분 걸린다.
   const result = startAutopilotRunInBackground();
   if (!result.started) return NextResponse.json({ ok: false, started: false, error: result.message }, { status: 409 });
   return NextResponse.json({ ok: true, started: true });
 }
+
+export const GET = withAccount(handleGET);
+export const PATCH = withAccount(handlePATCH);
+export const POST = withAccount(handlePOST);

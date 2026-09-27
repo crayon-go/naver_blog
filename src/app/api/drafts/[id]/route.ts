@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { analyzeDraftQuality } from "@/lib/content-quality";
@@ -15,7 +16,7 @@ function metadataForBlueprint(blueprint: TopicBlueprintShadow | null): Experienc
   );
 }
 
-export async function GET(
+async function handleGET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -33,7 +34,7 @@ export async function GET(
   return NextResponse.json({ ...draft, experience_metadata: experienceMetadata });
 }
 
-export async function PATCH(
+async function handlePATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -97,3 +98,6 @@ export async function PATCH(
   })();
   return NextResponse.json({ ok: true, ...qualityPayload, experience_metadata: experienceMetadata });
 }
+
+export const GET = withAccount(handleGET);
+export const PATCH = withAccount(handlePATCH);

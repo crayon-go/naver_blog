@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { listNaverActivity, naverActivityByMinute, summarizeNaverActivity } from "@/lib/naver-activity-log";
 import { listNaverIncidents } from "@/lib/naver-incident";
@@ -14,7 +15,7 @@ import { listNaverIncidents } from "@/lib/naver-incident";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
   const url = new URL(req.url);
   const hours = Number(url.searchParams.get("hours"));
   const day = url.searchParams.get("day");
@@ -41,3 +42,5 @@ export async function GET(req: Request) {
     touches: listNaverActivity({ sinceIso: since, untilIso: until, limit }),
   });
 }
+
+export const GET = withAccount(handleGET);

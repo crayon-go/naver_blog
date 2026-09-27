@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/account-client";
 import { useEffect, useState } from "react";
 import { KeyRound, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -92,9 +93,9 @@ export function NaverSessionControl() {
   async function refresh() {
     try {
       const [cRes, lRes, sRes] = await Promise.all([
-        fetch("/api/naver-credentials", { cache: "no-store" }),
-        fetch("/api/naver-login", { cache: "no-store" }),
-        fetch("/api/naver-session", { cache: "no-store" }),
+        apiFetch("/api/naver-credentials", { cache: "no-store" }),
+        apiFetch("/api/naver-login", { cache: "no-store" }),
+        apiFetch("/api/naver-session", { cache: "no-store" }),
       ]);
       if (cRes.ok) setCred((await cRes.json()) as CredentialStatus);
       if (lRes.ok) setLogin((await lRes.json()) as LoginStatus);
@@ -119,7 +120,7 @@ export function NaverSessionControl() {
     setSaving(true);
     setNotice(null);
     try {
-      const res = await fetch("/api/naver-credentials", {
+      const res = await apiFetch("/api/naver-credentials", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, password: pwInput }),
@@ -143,7 +144,7 @@ export function NaverSessionControl() {
     if (!confirm("저장된 네이버 자격증명을 삭제할까요? 자동 로그인이 비활성화됩니다.")) return;
     setNotice(null);
     try {
-      const res = await fetch("/api/naver-credentials", { method: "DELETE" });
+      const res = await apiFetch("/api/naver-credentials", { method: "DELETE" });
       if (res.ok) {
         setIdInput("");
         setPwInput("");
@@ -162,7 +163,7 @@ export function NaverSessionControl() {
     setRelogging(true);
     setNotice(null);
     try {
-      const res = await fetch("/api/naver-login", { method: "POST" });
+      const res = await apiFetch("/api/naver-login", { method: "POST" });
       const data = (await res.json()) as LoginResult;
       // 캡차/2FA는 봇이 못 푸므로 눈에 띄게 경고(주황)하고 수동 로그인을 안내.
       const tone: Tone = data.ok ? "ok" : data.code === "captcha" ? "warn" : "warn";
@@ -185,7 +186,7 @@ export function NaverSessionControl() {
     setVerifying(true);
     setNotice(null);
     try {
-      const res = await fetch("/api/naver-session", { method: "POST" });
+      const res = await apiFetch("/api/naver-session", { method: "POST" });
       const data = (await res.json()) as SessionVerifyResult;
       const at = data.checkedAt ? new Date(data.checkedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
       setNotice({ tone: data.ok ? "ok" : "warn", text: `세션 확인(${at}): ${data.detail}` });

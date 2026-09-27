@@ -1,6 +1,7 @@
 // 모바일 검색(SectionPostSearch) 결과 카드에 글 날짜가 노출되는지 확인하는 probe (읽기 전용).
 // 활동 필터(유령 블로그 제외) 설계 근거: 카드에서 날짜를 못 뽑으면 PostList 재방문 방식이 필요.
 // 실행: npx tsx scripts/probe-search-dates.ts [keyword]
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { sessionPath } from "../src/lib/data-path";

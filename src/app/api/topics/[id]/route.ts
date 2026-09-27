@@ -1,10 +1,11 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { logOperation } from "@/lib/operation-log";
 import { canTransitionTopicStatus, isTopicStatus, reviewCompletionIssues } from "@/lib/topic-state";
 import { topicScheduleBlockReason } from "@/lib/topic-schedule-policy";
 
-export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handlePATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const topicId = Number(id);
   if (!Number.isSafeInteger(topicId) || topicId < 1) {
@@ -91,7 +92,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }).immediate();
 }
 
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handleDELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const topicId = Number(id);
   if (!Number.isSafeInteger(topicId) || topicId < 1) {
@@ -113,3 +114,6 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     return NextResponse.json({ ok: true });
   }).immediate();
 }
+
+export const PATCH = withAccount(handlePATCH);
+export const DELETE = withAccount(handleDELETE);

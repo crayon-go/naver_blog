@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { setCredentials, getCredentialStatus, clearCredentials } from "@/lib/naver-credentials";
 import { clearAccountMismatchLock, clearLoginBackoff } from "@/lib/naver-auto-login";
@@ -11,12 +12,12 @@ import { clearAccountMismatchLock, clearLoginBackoff } from "@/lib/naver-auto-lo
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGET() {
   // saved + id만 — 비밀번호는 여기서 절대 나가지 않는다.
   return NextResponse.json(getCredentialStatus());
 }
 
-export async function PUT(req: Request) {
+async function handlePUT(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { id?: unknown; password?: unknown };
   const id = typeof body.id === "string" ? body.id.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
@@ -31,8 +32,12 @@ export async function PUT(req: Request) {
   return NextResponse.json({ saved: true, id });
 }
 
-export async function DELETE() {
+async function handleDELETE() {
   clearCredentials();
   clearLoginBackoff(); // 자격증명을 지우면 실패 백오프도 초기화.
   return NextResponse.json({ saved: false });
 }
+
+export const GET = withAccount(handleGET);
+export const PUT = withAccount(handlePUT);
+export const DELETE = withAccount(handleDELETE);

@@ -13,8 +13,11 @@ before(async () => {
       contents: `import { StrictMode } from 'react';
         import { createRoot } from 'react-dom/client';
         import HomeClient from './src/app/home-client';
+        import { AccountProvider } from './src/lib/account-client';
         createRoot(document.getElementById('root')).render(
-          <StrictMode><HomeClient initialTopics={[]} blogId={null} /></StrictMode>);`,
+          <StrictMode><AccountProvider account={{ key: "main", label: "main", isDefault: true }}>
+            <HomeClient initialTopics={[]} blogId={null} />
+          </AccountProvider></StrictMode>);`,
       resolveDir: process.cwd(), loader: "tsx",
     },
     bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic",
@@ -89,6 +92,10 @@ async function fixture(initialRunning = false) {
       errors.push(`Unexpected external request: ${url}`);
       return route.abort();
     }
+    // 화면이 /main 아래에 있으니 모든 API 호출에 계정이 붙어야 한다(apiFetch).
+    if (url.pathname.startsWith("/api/") && url.searchParams.get("account") !== "main") {
+      errors.push(`API request without account: ${url}`);
+    }
     if (request.method() !== "GET") {
       mutations.push(`${request.method()} ${url.pathname}`);
       if (url.pathname === "/api/autopilot" && request.method() === "POST") return handlers.post(route);
@@ -96,7 +103,7 @@ async function fixture(initialRunning = false) {
       errors.push(`Unexpected mutation: ${request.method()} ${url.pathname}`);
       return route.abort();
     }
-    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div><script src="/fixture.js"></script>' });
+    if (url.pathname === "/main") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div><script src="/fixture.js"></script>' });
     if (url.pathname === "/fixture.js") return route.fulfill({ contentType: "text/javascript", body: bundle });
     if (url.pathname === "/api/autopilot") { calls.autopilot++; return handlers.autopilot(route); }
     if (url.pathname === "/api/neighbors/schedules") { calls.schedules++; return handlers.schedules(route); }
@@ -109,7 +116,7 @@ async function fixture(initialRunning = false) {
     errors.push(`Unexpected request: ${url}`);
     return route.abort();
   });
-  await page.goto("http://autopilot-ui.test");
+  await page.goto("http://autopilot-ui.test/main");
   const header = page.getByTitle("자동 실행 — 매일 추천·생성·예약 등록");
   await until(async () => {
     assert.deepEqual(errors, []);

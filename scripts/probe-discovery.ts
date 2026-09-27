@@ -1,5 +1,6 @@
 // 발굴 레이어 실측 프로브 — 카테고리별 외부 검색 수요가 실제로 들어오는지 확인한다.
 //   npx tsx --env-file=.env.local scripts/probe-discovery.ts [--force]
+import "./_account-arg";
 import { SUGGEST_CATEGORIES } from "../src/lib/anthropic";
 import { discoverCategoryKeywords, formatDiscoveredKeyword } from "../src/lib/keyword-discovery";
 import { getIntentBalance, formatIntentBalance, underusedIntents, overusedIntents } from "../src/lib/topic-intent-balance";

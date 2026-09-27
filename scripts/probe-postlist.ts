@@ -1,3 +1,4 @@
+import "./_account-arg";
 import { chromium, type Page } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import fs from "node:fs";

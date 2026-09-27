@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/account-client";
 import { useEffect, useRef, useState } from "react";
 import { consumeSseResponse } from "@/lib/sse-client";
 import { cn } from "@/lib/utils";
@@ -148,7 +149,7 @@ export function PublishButton({
     const controller = new AbortController();
     (async () => {
       try {
-        const res = await fetch("/api/publish/schedule", { method: "GET", cache: "no-store", signal: controller.signal });
+        const res = await apiFetch("/api/publish/schedule", { method: "GET", cache: "no-store", signal: controller.signal });
         if (res.ok) await consumeStream(res, false);
       } catch {
         // attach 실패는 무시
@@ -173,7 +174,7 @@ export function PublishButton({
     setError(null);
     let check: PublishPreflight;
     try {
-      const res = await fetch("/api/publish/preflight", { cache: "no-store" });
+      const res = await apiFetch("/api/publish/preflight", { cache: "no-store" });
       if (!res.ok) throw new Error(`점검 실패: HTTP ${res.status}`);
       check = (await res.json()) as PublishPreflight;
     } catch (err) {
@@ -193,7 +194,7 @@ export function PublishButton({
     setProgress({ total: publishTargetCount, done: 0, failed: 0 });
 
     try {
-      const res = await fetch("/api/publish/schedule", { method: "POST" });
+      const res = await apiFetch("/api/publish/schedule", { method: "POST" });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error ?? `HTTP ${res.status}`);

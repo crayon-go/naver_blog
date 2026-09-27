@@ -2,6 +2,7 @@
 // 배경: 그룹 정원(500명)이 차면 제출 시 "선택 그룹의 이웃수가 초과되어 이웃을 추가할 수
 // 없습니다"가 떠서 전 후보 신청이 실패한다(2026-08-09 실측, 그룹5).
 // 실행: npx tsx scripts/probe-group-list.ts
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";

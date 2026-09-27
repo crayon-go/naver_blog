@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import type { BodyImagesPayload } from "@/lib/db";
@@ -7,7 +8,7 @@ import { analyzeImageQuality } from "@/lib/image-quality";
 // 본문 이미지 목록 조회.
 // 저장된 본문 이미지(draft_body_images) + 현재 body_md의 소제목을 합쳐
 // "섹션별로 어떤 이미지가 붙는지"를 검수 UI가 그릴 수 있게 돌려준다.
-export async function GET(
+async function handleGET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -62,3 +63,5 @@ export async function GET(
     generatedAt: row?.generated_at ?? null,
   });
 }
+
+export const GET = withAccount(handleGET);

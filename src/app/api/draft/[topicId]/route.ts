@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import {
   cancelDraftGeneration,
@@ -8,7 +9,7 @@ import { subscribe, type Job } from "@/lib/job-registry";
 
 export const maxDuration = 300;
 
-export async function POST(
+async function handlePOST(
   req: Request,
   { params }: { params: Promise<{ topicId: string }> }
 ) {
@@ -22,7 +23,7 @@ export async function POST(
   return new Response(buildSseStream(req, result.job), { headers: sseHeaders() });
 }
 
-export async function GET(
+async function handleGET(
   _req: Request,
   { params }: { params: Promise<{ topicId: string }> }
 ) {
@@ -38,7 +39,7 @@ export async function GET(
   });
 }
 
-export async function DELETE(
+async function handleDELETE(
   _req: Request,
   { params }: { params: Promise<{ topicId: string }> }
 ) {
@@ -84,3 +85,7 @@ function buildSseStream(req: Request, job: Job): ReadableStream {
     },
   });
 }
+
+export const POST = withAccount(handlePOST);
+export const GET = withAccount(handleGET);
+export const DELETE = withAccount(handleDELETE);

@@ -14,6 +14,7 @@ import { recordNaverFetch } from "./naver-activity-log";
 import { DESKTOP_UA_FALLBACK } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { logOperation } from "./operation-log";
+import { currentAccountKey } from "./account-context";
 
 const SEARCH_TIMEOUT = 8_000;
 
@@ -102,7 +103,8 @@ async function checkOne(target: ExposureTarget): Promise<boolean | null> {
 // 2026-09-03: 20 → 36시간, 회당 20 → 12건. 노출 추세는 며칠 단위로 봐도 충분하다.
 const REFRESH_GAP_HOURS = 36;
 const CHECK_LIMIT = 12;
-let exposureRunning = false;
+// 계정별 실행 중 표시 — 체크 대상(내 글)과 이력이 계정 DB마다 따로다.
+const exposureRunning = new Set<string>();
 
 function lastCheckedAt(): string | null {
   const row = db()
@@ -114,7 +116,8 @@ function lastCheckedAt(): string | null {
 // 조건 충족 시에만 백그라운드로 노출 체크를 시작한다(fire-and-forget).
 // 조건: 마지막 체크로부터 REFRESH_GAP_HOURS 경과(또는 체크 이력 없음) + 미실행 중.
 export function maybeCheckSearchExposure(): { started: boolean; reason: string } {
-  if (exposureRunning) return { started: false, reason: "이미 실행 중" };
+  const account = currentAccountKey();
+  if (exposureRunning.has(account)) return { started: false, reason: "이미 실행 중" };
   const last = lastCheckedAt();
   if (last) {
     const elapsedH = (Date.now() - new Date(`${last}Z`).getTime()) / 3_600_000;
@@ -122,11 +125,11 @@ export function maybeCheckSearchExposure(): { started: boolean; reason: string }
       return { started: false, reason: `마지막 체크 ${Math.round(elapsedH)}시간 전 (기준 ${REFRESH_GAP_HOURS}시간)` };
     }
   }
-  exposureRunning = true;
+  exposureRunning.add(account);
   checkSearchExposure(CHECK_LIMIT)
     .catch((err) => console.warn("[search-exposure] 체크 실패:", err instanceof Error ? err.message : err))
     .finally(() => {
-      exposureRunning = false;
+      exposureRunning.delete(account);
     });
   return { started: true, reason: "노출 체크 시작(백그라운드)" };
 }

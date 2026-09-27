@@ -1,10 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  acquireMachineLock,
-  foreignMachineLock,
-  refreshMachineLock,
-  releaseMachineLock,
-} from "./naver-machine-lock";
+import { currentAccountKeyOrNull } from "./account-context";
 
 export interface NaverOperation {
   id: symbol;
@@ -16,8 +11,9 @@ export interface NaverOperation {
   sharedGroup?: string;
   // 현재 락을 쥔 lease 수. 공유 그룹에서만 2 이상이 될 수 있다.
   holders: number;
-  // 기기 단위 락(naver-machine-lock) 토큰. 다른 계정 인스턴스와의 상호 배제용.
-  machineToken?: string | null;
+  // 락을 쥔 계정. 락은 계정을 가리지 않고 하나다 — 한 기기·한 IP에서 두 계정이 동시에 네이버를
+  // 건드리는 모양은 09-03 보호조치 진단의 위험 요인이었다. 공유 그룹도 같은 계정끼리만 겹친다.
+  account?: string | null;
 }
 
 // 이웃 자동화 공유 그룹 — 하트·댓글·신청은 서로 겹쳐 돌 수 있다(2026-08-30 사용자 결정:
@@ -61,7 +57,6 @@ function reclaimStaleOperation(nowMs: number): NaverOperation | null {
   const active = globalThis.__naverOperation__;
   if (!active || nowMs - active.startedAt < STALE_AFTER_MS) return null;
   globalThis.__naverOperation__ = undefined;
-  releaseMachineLock(active.machineToken);
   console.warn(
     `[naver-lock] 멈춘 작업 락 회수: ${active.label}(${active.owner}), ` +
       `${Math.round((nowMs - active.startedAt) / 60_000)}분 경과`
@@ -80,21 +75,18 @@ export function tryAcquireNaverOperation(
   }
   reclaimStaleOperation(Date.now());
 
+  const account = currentAccountKeyOrNull();
   const active = globalThis.__naverOperation__;
   if (active) {
-    // 같은 공유 그룹이면 함께 탄다 — holders만 올리고 stale 타이머를 갱신.
-    if (opts?.sharedGroup && active.sharedGroup === opts.sharedGroup) {
+    // 같은 계정의 같은 공유 그룹이면 함께 탄다 — holders만 올리고 stale 타이머를 갱신.
+    // 다른 계정의 이웃 자동화와는 겹치지 않는다(한 번에 한 계정만 네이버를 건드린다).
+    if (opts?.sharedGroup && active.sharedGroup === opts.sharedGroup && active.account === account) {
       active.holders += 1;
       active.startedAt = Date.now();
-      refreshMachineLock(active.machineToken, active.startedAt);
       return { operation: active, reentrant: false };
     }
     return null;
   }
-
-  // 프로세스 안이 비어 있어도 다른 계정 인스턴스가 네이버 작업 중이면 기다린다(호출부가 재시도).
-  const machine = acquireMachineLock(owner, label);
-  if (!machine.ok) return null;
 
   const operation: NaverOperation = {
     id: Symbol(owner),
@@ -103,7 +95,7 @@ export function tryAcquireNaverOperation(
     startedAt: Date.now(),
     sharedGroup: opts?.sharedGroup,
     holders: 1,
-    machineToken: machine.token,
+    account,
   };
   globalThis.__naverOperation__ = operation;
   return { operation, reentrant: false };
@@ -115,27 +107,24 @@ export function releaseNaverOperation(lease: NaverOperationLease): void {
   const active = globalThis.__naverOperation__;
   if (active !== lease.operation) return;
   active.holders -= 1;
-  if (active.holders <= 0) {
-    globalThis.__naverOperation__ = undefined;
-    releaseMachineLock(active.machineToken);
-  }
+  if (active.holders <= 0) globalThis.__naverOperation__ = undefined;
 }
 
 export interface NaverOperationBlocker {
   label: string;
   owner: string;
   startedAt: number;
-  // 다른 계정 인스턴스가 쥔 락이면 그 계정 key.
+  // 다른 계정이 쥔 락이면 그 계정 key.
   account?: string;
 }
 
-/** 지금 네이버 작업을 막고 있는 것 — 이 프로세스의 작업, 없으면 다른 계정 인스턴스의 작업. */
+/** 지금 네이버 작업을 막고 있는 것. 다른 계정의 작업이면 account가 붙는다. */
 export function currentNaverBlocker(): NaverOperationBlocker | null {
   const active = globalThis.__naverOperation__;
-  if (active) return { label: active.label, owner: active.owner, startedAt: active.startedAt };
-  const foreign = foreignMachineLock();
-  if (foreign) return { label: foreign.label, owner: foreign.owner, startedAt: foreign.startedAt, account: foreign.account };
-  return null;
+  if (!active) return null;
+  const mine = currentAccountKeyOrNull();
+  const foreign = active.account && active.account !== mine ? active.account : undefined;
+  return { label: active.label, owner: active.owner, startedAt: active.startedAt, ...(foreign ? { account: foreign } : {}) };
 }
 
 /** 409 안내 문구용 — "다른 네이버 작업(<이 값>)이 진행 중입니다." */
@@ -167,16 +156,8 @@ export async function runNaverOperation<T>(
 ): Promise<T> {
   const lease = tryAcquireNaverOperation(owner, label, opts);
   if (!lease) {
-    const blocker = currentNaverBlocker();
-    throw new NaverOperationBusyError(
-      globalThis.__naverOperation__ ?? {
-        id: Symbol("foreign"),
-        owner: blocker?.owner ?? "unknown",
-        label: naverConflictLabel(),
-        startedAt: blocker?.startedAt ?? Date.now(),
-        holders: 1,
-      }
-    );
+    const active = globalThis.__naverOperation__!;
+    throw new NaverOperationBusyError({ ...active, label: naverConflictLabel(active.label) });
   }
   return runWithNaverOperation(lease, task);
 }

@@ -1,3 +1,4 @@
+import { accountHref, useAccount } from "@/lib/account-client";
 import Link from "next/link";
 import { ExternalLink, Pencil, Sparkles, Square, X } from "lucide-react";
 import { cn, DIFFICULTY_LABELS } from "@/lib/utils";
@@ -330,6 +331,7 @@ function CardAction({
   onCancel: () => void;
   onRevertScheduled: () => void;
 }) {
+  const account = useAccount();
   // 생성 중 상태 — 같은 자리에서 [취소] 버튼으로 변신
   const isWorking =
     creating !== null ||
@@ -392,7 +394,7 @@ function CardAction({
   if (topic.status === "review" && topic.draft_id) {
     return (
       <Link
-        href={`/edit/${topic.draft_id}`}
+        href={accountHref(account, `/edit/${topic.draft_id}`)}
         className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
       >
         <Pencil className="h-3 w-3" /> 검토하기
@@ -409,7 +411,7 @@ function CardAction({
           </span>
         )}
         <Link
-          href={`/edit/${topic.draft_id}`}
+          href={accountHref(account, `/edit/${topic.draft_id}`)}
           className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
         >
           <Pencil className="h-3 w-3" /> 다시 검토
@@ -432,7 +434,7 @@ function CardAction({
           예약 대기 취소
         </button>
         <Link
-          href={`/edit/${topic.draft_id}`}
+          href={accountHref(account, `/edit/${topic.draft_id}`)}
           className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
         >
           <ExternalLink className="h-3 w-3" /> 초안 보기
@@ -455,7 +457,7 @@ function CardAction({
           </a>
         )}
         <Link
-          href={`/edit/${topic.draft_id}`}
+          href={accountHref(account, `/edit/${topic.draft_id}`)}
           className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2.5 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
         >
           <Pencil className="h-3 w-3" /> 초안 보기

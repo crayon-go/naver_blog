@@ -1,11 +1,12 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { getSettings, setSetting } from "@/lib/db";
 
-export async function GET() {
+async function handleGET() {
   return NextResponse.json(getSettings());
 }
 
-export async function PATCH(req: Request) {
+async function handlePATCH(req: Request) {
   const body = (await req.json()) as Partial<{
     daily_publish_count: number;
     publish_headed: boolean;
@@ -29,3 +30,6 @@ export async function PATCH(req: Request) {
 
   return NextResponse.json(getSettings());
 }
+
+export const GET = withAccount(handleGET);
+export const PATCH = withAccount(handlePATCH);

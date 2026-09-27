@@ -2,6 +2,7 @@
 // 목적: classifyBuddyAddText()가 어떤 문구 때문에 skip 판정을 내리는지 원문으로 확인한다.
 // 신청/확인 버튼은 절대 누르지 않는다.
 // 실행: npx tsx scripts/probe-buddyadd-text.ts [keyword] [개수]
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { db } from "../src/lib/db";

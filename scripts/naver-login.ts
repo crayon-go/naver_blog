@@ -1,6 +1,6 @@
 // 네이버 1회 수동 로그인 → storageState(.playwright-session/naver.json) 저장.
 //
-// 사용법: `npm run naver:login`
+// 사용법: `npm run naver:login` (추가 계정은 `npm run naver:login -- --account <key>`)
 //   - 헤드 브라우저(설치된 Google Chrome — browser-ua.ts 참고)가 뜨면 직접 ID/PW를 입력하고 로그인.
 //   - 자동 입력 ❌ — 네이버 자동화 탐지에 걸려 캡차/잠금이 뜨기 때문.
 //   - '로그인 상태 유지'는 스크립트가 먼저 체크해 둔다(2026-09-09). 켜져 있어야 NID 쿠키가
@@ -17,6 +17,7 @@
 //   - cookie에 NID_SES, NID_AUT 또는 BLOG 도메인 세션이 들어 있는 것.
 // nid.naver.com/nidlogin.login 경로로 리디렉트되면 로그인 안 된 상태.
 
+import "./_account-arg";
 import { chromium } from "playwright";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -28,7 +29,7 @@ import { blogIdOrNull } from "../src/lib/blog-identity";
 import { maskBlogId, matchNaverAccount } from "../src/lib/naver-account-identity";
 import { sessionPath } from "../src/lib/data-path";
 
-// 계정별 인스턴스(scripts/with-account.ts)는 NAVER_SESSION_DIR로 세션 폴더를 나눈다.
+// 계정마다 세션 폴더가 따로다 — 추가 계정은 --account <key>로 고른다(_account-arg.ts).
 const SESSION_DIR = sessionPath();
 const SESSION_PATH = sessionPath("naver.json");
 

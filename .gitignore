@@ -43,9 +43,6 @@ next-env.d.ts
 # project data
 /data/
 /.playwright-session/
-# 추가 계정 인스턴스(scripts/with-account.ts): 레지스트리·데이터·세션·백업·빌드 폴더
-/accounts/
-/.next-alt-*/
 # 백업에 세션 쿠키(naver.json) 등 민감 파일이 포함되므로 git에 올리지 않는다.
 /backups/
 # 브라우저 자동화 디버깅 산출물(콘솔 로그·페이지 스냅샷). 실행 환경 정보가 섞이므로 제외.

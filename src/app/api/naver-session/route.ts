@@ -1,6 +1,7 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import fs from "node:fs";
-import { NAVER_SESSION_PATH, verifyNaverLogin } from "@/lib/naver-session";
+import { naverSessionPath, verifyNaverLogin } from "@/lib/naver-session";
 import { autoLoginLockReason } from "@/lib/naver-auto-login";
 import { naverConflictLabel, runWithNaverOperation, tryAcquireNaverOperation } from "@/lib/naver-operation-lock";
 
@@ -24,13 +25,13 @@ export interface SessionFileStatus {
 }
 
 function readSessionFileStatus(): SessionFileStatus {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) {
+  if (!fs.existsSync(naverSessionPath())) {
     return { exists: false, savedAt: null, nidAutExpires: null, lockReason: autoLoginLockReason() };
   }
-  const savedAt = fs.statSync(NAVER_SESSION_PATH).mtime.toISOString();
+  const savedAt = fs.statSync(naverSessionPath()).mtime.toISOString();
   let nidAutExpires: SessionFileStatus["nidAutExpires"] = null;
   try {
-    const state = JSON.parse(fs.readFileSync(NAVER_SESSION_PATH, "utf8")) as {
+    const state = JSON.parse(fs.readFileSync(naverSessionPath(), "utf8")) as {
       cookies?: { name: string; expires: number }[];
     };
     const c = state.cookies?.find((x) => x.name === "NID_AUT");
@@ -41,11 +42,11 @@ function readSessionFileStatus(): SessionFileStatus {
   return { exists: true, savedAt, nidAutExpires, lockReason: autoLoginLockReason() };
 }
 
-export async function GET() {
+async function handleGET() {
   return NextResponse.json(readSessionFileStatus());
 }
 
-export async function POST() {
+async function handlePOST() {
   const lease = tryAcquireNaverOperation("naver-session-verify", "세션 확인");
   if (!lease) {
     return NextResponse.json(
@@ -58,3 +59,6 @@ export async function POST() {
     return NextResponse.json({ ...result, checkedAt: new Date().toISOString(), file: readSessionFileStatus() });
   });
 }
+
+export const GET = withAccount(handleGET);
+export const POST = withAccount(handlePOST);

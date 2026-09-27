@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { runAutoLogin, autoLoginCooldownMs } from "@/lib/naver-auto-login";
 import { getCredentialStatus } from "@/lib/naver-credentials";
@@ -17,11 +18,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120; // 로그인 Playwright(타이핑 흔들림·네비게이션 대기) 여유.
 
-export async function GET() {
+async function handleGET() {
   // UI가 버튼 상태를 정하는 데 쓰는 값만. 비밀번호는 saved 여부로만 노출.
   // blockedBy: 로그인이 아닌 다른 네이버 작업이 락을 쥐고 있을 때 그 정체와 경과 시간.
   // 이게 없으면 재로그인이 409로 막힐 때 화면에는 이유가 안 보인다(2026-07-26).
-  // 다른 계정 인스턴스가 쥔 기기 락도 여기 잡힌다 — 그 계정 작업이 끝나야 로그인할 수 있다.
+  // 다른 계정이 네이버 작업 중이어도 여기 잡힌다 — 서버 전체에 락이 하나라 그 작업이 끝나야 로그인할 수 있다.
   const active = currentNaverBlocker();
   const isLogin = !active?.account && active?.owner === "naver-login";
   return NextResponse.json({
@@ -39,7 +40,7 @@ export async function GET() {
   });
 }
 
-export async function POST() {
+async function handlePOST() {
   const lease = tryAcquireNaverOperation("naver-login", "네이버 로그인");
   if (!lease) {
     return NextResponse.json(
@@ -55,3 +56,6 @@ export async function POST() {
     return NextResponse.json(result, { status });
   });
 }
+
+export const GET = withAccount(handleGET);
+export const POST = withAccount(handlePOST);

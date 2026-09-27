@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/account-client";
 import { useEffect, useRef, useState } from "react";
 import { Wand2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -50,7 +51,7 @@ export function PrepareButton({
 
   async function load(): Promise<PrepareStatus | null> {
     try {
-      const res = await fetch("/api/autopilot/prepare", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+      const res = await apiFetch("/api/autopilot/prepare", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
       if (!res.ok) return null;
       const next = (await res.json()) as PrepareStatus;
       // 진행 → 종료 전환 때 한 번 더 카드 목록 동기화.
@@ -99,7 +100,7 @@ export function PrepareButton({
         "끝나면 '예약 등록'만 누르세요. (수 분~수십 분 소요, 진행은 자동실행 현황에서 확인·중지)",
       ];
       if (!confirm(lines.join("\n"))) return;
-      const res = await fetch("/api/autopilot/prepare", { method: "POST", signal: AbortSignal.timeout(15_000) });
+      const res = await apiFetch("/api/autopilot/prepare", { method: "POST", signal: AbortSignal.timeout(15_000) });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       await load();

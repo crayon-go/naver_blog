@@ -1,3 +1,4 @@
+import "./_account-arg";
 import { db } from "../src/lib/db";
 
 interface Seed {

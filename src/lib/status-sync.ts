@@ -5,6 +5,7 @@
 // 5분 간격으로 syncPublishedStatus()를 돌려 서버가 항상 최신 상태를 유지한다.
 
 import { syncPublishedStatus } from "./topics-query";
+import { forEachAccount } from "./account-context";
 
 declare global {
   var __statusSyncTimer__: NodeJS.Timeout | undefined;
@@ -12,14 +13,11 @@ declare global {
 
 export function startStatusSyncTicker() {
   if (globalThis.__statusSyncTimer__) return;
-  const tick = () => {
-    try {
+  const tick = () =>
+    void forEachAccount((account) => {
       const changed = syncPublishedStatus();
-      if (changed > 0) console.log(`[status-sync] ${changed}건 published 전환`);
-    } catch (err) {
-      console.warn("[status-sync] tick 실패", err);
-    }
-  };
+      if (changed > 0) console.log(`[status-sync] ${account.key}: ${changed}건 published 전환`);
+    }, "status-sync");
   tick(); // 기동 직후 1회
   const timer = setInterval(tick, 5 * 60 * 1000);
   timer.unref?.();

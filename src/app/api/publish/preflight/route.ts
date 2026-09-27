@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db, type BodyImagesPayload } from "@/lib/db";
 import { extractBodyHeadings } from "@/lib/markdown";
@@ -29,7 +30,7 @@ interface DraftCheckRow {
   body_images_payload: string | null;
 }
 
-export async function GET() {
+async function handleGET() {
   const lease = tryAcquireNaverOperation("publish-preflight", "발행 사전 점검");
   if (!lease) {
     return NextResponse.json(
@@ -220,3 +221,5 @@ function inspectImages(bodyMd: string, payload: string | null) {
     failed,
   };
 }
+
+export const GET = withAccount(handleGET);

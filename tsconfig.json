@@ -28,10 +28,6 @@
     "**/*.tsx",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    ".next-alt-1/types/**/*.ts",
-    ".next-alt-1/dev/types/**/*.ts",
-    ".next-alt-2/types/**/*.ts",
-    ".next-alt-2/dev/types/**/*.ts",
     "**/*.mts"
   ],
   "exclude": ["node_modules"]

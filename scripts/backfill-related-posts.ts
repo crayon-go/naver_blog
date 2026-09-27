@@ -17,6 +17,7 @@
 //   --headed     브라우저 화면 표시
 //   --draft N    특정 draft.id만 (테스트용)
 
+import "./_account-arg";
 import { db } from "../src/lib/db";
 import { requireBlogId } from "../src/lib/blog-identity";
 import { recordRelatedLinkUsage, selectRelatedPosts } from "../src/lib/related-posts";

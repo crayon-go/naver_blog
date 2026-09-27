@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { getPrepareStatus, startPrepareRunInBackground } from "@/lib/autopilot";
 
@@ -7,12 +8,15 @@ import { getPrepareStatus, startPrepareRunInBackground } from "@/lib/autopilot";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGET() {
   return NextResponse.json(getPrepareStatus());
 }
 
-export async function POST() {
+async function handlePOST() {
   const result = startPrepareRunInBackground();
   if (!result.started) return NextResponse.json({ ok: false, started: false, error: result.message }, { status: 409 });
   return NextResponse.json({ ok: true, started: true, status: getPrepareStatus() });
 }
+
+export const GET = withAccount(handleGET);
+export const POST = withAccount(handlePOST);

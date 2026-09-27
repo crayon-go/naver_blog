@@ -8,12 +8,14 @@
 // 같은 이유로 블로그 필명(인사말·프롬프트에 들어가는 한글 이름)도 여기서 관리한다.
 // 필명은 blogId보다 검색으로 사람을 찾기 쉬운 값이라 코드에 남기면 안 된다.
 //
-// 설정: .env.local의 NAVER_BLOG_ID (blog.naver.com/<이 값>), NAVER_BLOG_NAME (한글 필명)
+// 설정: 기본 계정은 .env.local의 NAVER_BLOG_ID (blog.naver.com/<이 값>), NAVER_BLOG_NAME (한글 필명).
+// 추가 계정은 data/accounts.json. 어느 쪽이든 지금 컨텍스트 계정(account-context) 값을 돌려준다.
+
+import { currentAccount } from "./account-context";
 
 /** 환경변수에 설정된 blogId. 미설정이면 null. */
 export function blogIdOrNull(): string | null {
-  const raw = process.env.NAVER_BLOG_ID?.trim();
-  return raw ? raw.toLowerCase() : null;
+  return currentAccount().blogId;
 }
 
 /**
@@ -39,7 +41,7 @@ export function requireBlogId(): string {
  * 여기서 던지면 프롬프트 상수를 만드는 모듈 로드 자체가 실패한다.
  */
 export function blogName(): string {
-  return process.env.NAVER_BLOG_NAME?.trim() || "블로거";
+  return currentAccount().blogName || "블로거";
 }
 
 /** 인사말 마지막 줄. 본문 파서·품질 체커가 인사말의 끝을 찾는 기준이다. */
@@ -58,7 +60,7 @@ export function blogSignature(): string {
  * .env 파일은 여러 줄 값을 담기 번거롭다). 미설정이면 필명만 넣은 기본 인사말.
  */
 export function greeting(): string {
-  const custom = process.env.NAVER_BLOG_GREETING?.trim();
+  const custom = currentAccount().greeting;
   if (custom) return custom.replace(/\\n/g, "\n");
   return `안녕하세요.\n${blogSignature()}`;
 }

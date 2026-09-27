@@ -34,6 +34,8 @@ import { runNeighborComments } from "./naver-neighbor-comment";
 import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "./neighbor-comment-rotation";
 import { runSearchComments } from "./naver-search-comment";
 import { missedWhileServerDown } from "./ticker-boot";
+import { currentAccountKey, forEachAccount } from "./account-context";
+import { currentNaverBlocker } from "./naver-operation-lock";
 import {
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   DEFAULT_LIKE_INTERVAL_SECONDS,
@@ -253,21 +255,20 @@ export function listScheduleViews(now: Date = new Date()): AutomationScheduleVie
 declare global {
   // dev hot-reload에도 tick 루프/시작 중 집합이 중복 생성되지 않도록 globalThis에 보관.
   var __automationScheduleTimer__: NodeJS.Timeout | undefined;
-  // 시작 절차(키워드 선정 등)가 진행 중인 kind — 다음 tick이 같은 kind를 이중 시작하지 않게.
+  // 시작 절차(키워드 선정 등)가 진행 중인 "계정:kind" — 다음 tick이 같은 kind를 이중 시작하지 않게.
   var __automationScheduleInFlight__: Set<string> | undefined;
 }
 
-function inFlightKinds(): Set<string> {
+function inFlightEntries(): Set<string> {
   return (globalThis.__automationScheduleInFlight__ ??= new Set<string>());
 }
 
 export function startAutomationScheduleTicker() {
   if (globalThis.__automationScheduleTimer__) return;
   // 1분 간격. unref로 프로세스 종료를 막지 않는다.
+  // 계정마다 차례로 본다 — 스케줄은 계정 DB 설정이라 계정별 시각에 따로 돈다.
   const timer = setInterval(() => {
-    tickSchedules().catch((err) => {
-      console.warn("[automation-schedule] tick 실패", err);
-    });
+    void forEachAccount(() => tickSchedules(), "automation-schedule");
   }, 60_000);
   timer.unref?.();
   globalThis.__automationScheduleTimer__ = timer;
@@ -289,8 +290,12 @@ async function tickSchedules() {
   const today = todayLocal();
 
   // 이웃 자동화가 하나라도 돌고 있으면(자동·수동 불문) 이번 tick은 아무것도 시작하지 않는다.
-  if (inFlightKinds().size > 0) return;
+  // 다른 계정 것도 마찬가지 — 네이버 작업은 한 번에 한 계정이라, 지금 시작하면 락 충돌로 실패
+  // 로그만 쌓이고 키워드만 소진된다. 그쪽이 끝난 뒤 tick에서 시작한다(예정 시각은 지났으니 곧바로).
+  if (inFlightEntries().size > 0) return;
   if (SCHEDULE_KINDS.some((k) => getJob(neighborJobKey(k))?.status === "running")) return;
+  if (currentNaverBlocker()?.account) return;
+  const account = currentAccountKey();
 
   for (const kind of SCHEDULE_KINDS) {
     let schedule = getSchedule(kind);
@@ -320,10 +325,11 @@ async function tickSchedules() {
     }
 
     // 한 tick에 하나만 출발 — 다음 자동화는 이 실행이 끝난 뒤 tick에서 시작한다.
-    inFlightKinds().add(kind);
+    const entry = `${account}:${kind}`;
+    inFlightEntries().add(entry);
     void runScheduledAutomation(schedule, today)
       .catch((err) => console.warn(`[automation-schedule] ${kind} 실행 오류`, err))
-      .finally(() => inFlightKinds().delete(kind));
+      .finally(() => inFlightEntries().delete(entry));
     return;
   }
 }

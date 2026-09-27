@@ -4,13 +4,18 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
+import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules, upcomingPublishingDates } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
 import { startPublishJob } from "../src/lib/publish-job";
-import { emitFinal, getOrCreateJob, removeJob, waitForJobFinal, type Job } from "../src/lib/job-registry";
-import { releaseDraftImageLock, tryAcquireDraftImageLock } from "../src/lib/draft-image-lock";
+import { emitFinal, findRunningJob, getOrCreateJob, listJobs, removeJob, waitForJobFinal, type Job } from "../src/lib/job-registry";
+import {
+  currentDraftImageLease,
+  draftImageLeases,
+  releaseDraftImageLock,
+  tryAcquireDraftImageLock,
+} from "../src/lib/draft-image-lock";
 import { currentNaverOperation, runNaverOperation } from "../src/lib/naver-operation-lock";
 import { startImageGeneration } from "../src/lib/image-generation";
 import { logOperation } from "../src/lib/operation-log";
@@ -34,10 +39,10 @@ before(() => {
 
 beforeEach(() => {
   mock.timers.setTime(now.getTime());
-  assert.equal(globalThis.__autopilotExecuting__ ?? false, false);
-  assert.equal(globalThis.__draftImageLocks__?.size ?? 0, 0);
+  assert.equal(autopilotRunSnapshot().executing ?? false, false);
+  assert.equal(draftImageLeases().length, 0);
   assert.equal(currentNaverOperation(), undefined);
-  for (const job of globalThis.__naverJobRegistry__?.values() ?? []) {
+  for (const job of listJobs()) {
     assert.notEqual(job.status, "running");
     removeJob(job.key);
   }
@@ -185,7 +190,7 @@ function fakeAutopilot(date = now, deferred = false) {
     },
     async runPublishViaJob(runScope) {
       assert.equal(active.draft.size + active.images.size, 0, "all generation writes finish before publish");
-      assert.ok(imageDrafts.every((id) => !globalThis.__draftImageLocks__?.has(id)), "owned lease cleanup finishes before publish");
+      assert.ok(imageDrafts.every((id) => !currentDraftImageLease(id)), "owned lease cleanup finishes before publish");
       assert.equal(isAutopilotRunning(), true);
       publishScopes.push(runScope);
       planAndPersistSchedules(date, runScope);
@@ -307,7 +312,7 @@ for (const conflict of ["draft", "images", "lease", "publish", "attached"] as co
       assert.equal(fake.imageDrafts.length, 2);
       assert.equal(foreign?.abort?.signal.aborted ?? false, false);
       if (foreign) assert.equal(foreign.status, "running", "AUTO neither waits for nor finalizes attached/manual work");
-      if (lease) assert.equal(globalThis.__draftImageLocks__?.get(lease.draftId), lease);
+      if (lease) assert.equal(currentDraftImageLease(lease.draftId), lease);
       if (conflict === "publish") assert.deepEqual(fake.publishScopes, []);
       assert.deepEqual(statuses(ids.slice(4)), Array(5).fill("queued"));
     } finally {
@@ -629,7 +634,7 @@ test("prepare mode fills the first open publishing day up to review_done and nev
   await runAutopilotOnce(fake.services, now, { mode: "prepare" });
   assert.deepEqual(fake.suggestions, [4], "a prepared day is a no-op");
   assert.equal(fake.drafts.length, 4);
-  assert.equal(globalThis.__autopilotMode__, undefined);
+  assert.equal(autopilotRunSnapshot().mode, undefined);
 });
 
 test("ready stock wins over saved work, which wins over queued work", async () => {
@@ -825,7 +830,7 @@ test("timeout stops queued launches and retains run guard through other lane and
   await immediate();
   assert.equal(jobs.length, 2);
   assert.equal(ended, false);
-  assert.equal(globalThis.__autopilotExecuting__, true);
+  assert.equal(autopilotRunSnapshot().executing, true);
   await runAutopilotOnce(fake.services, now);
   assert.equal(jobs.length, 2, "second run cannot overlap owned work");
   emitFinal(jobs[1], "done", "done", {});
@@ -858,7 +863,7 @@ test("timeout stops queued launches and retains run guard through other lane and
   emitFinal(imageJob, "done", "done", {});
   await immediate();
   assert.equal(ended, false);
-  assert.equal(globalThis.__autopilotExecuting__, true);
+  assert.equal(autopilotRunSnapshot().executing, true);
   assert.ok(imageLease);
   releaseDraftImageLock(imageLease);
   await imageRun;
@@ -941,8 +946,8 @@ test("failed recovery attempts stay within the initial budget and release at mos
   };
   const suggest = fake.services.runSuggest;
   fake.services.runSuggest = async (need) => {
-    assert.equal(globalThis.__draftImageLocks__?.size, 0, "replenishment waits for recovery leases");
-    assert.equal([...globalThis.__naverJobRegistry__!.values()].some((job) => job.status === "running"), false);
+    assert.equal(draftImageLeases().length, 0, "replenishment waits for recovery leases");
+    assert.equal(findRunningJob(() => true), undefined);
     return suggest(need);
   };
   await runAutopilotOnce(fake.services, now);

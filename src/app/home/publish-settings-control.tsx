@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/account-client";
 import { useEffect, useState } from "react";
 import { CalendarClock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -19,7 +20,7 @@ export function PublishSettingsControl() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/settings")
+    apiFetch("/api/settings")
       .then((r) => r.json())
       .then((s: { daily_publish_count: number; publish_headed?: boolean }) => {
         setCount(s.daily_publish_count);
@@ -33,7 +34,7 @@ export function PublishSettingsControl() {
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch("/api/settings", {
+      const res = await apiFetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(next),

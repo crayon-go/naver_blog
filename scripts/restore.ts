@@ -1,12 +1,22 @@
+import "./_account-arg";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { currentAccount } from "../src/lib/account-context";
 import { restoreProjectBackup } from "./backup-utils";
 
 const ROOT = process.cwd();
-// 계정별 인스턴스는 백업 폴더도 나눈다(scripts/with-account.ts가 NAVER_BACKUP_DIR 지정).
-const BACKUP_ROOT = process.env.NAVER_BACKUP_DIR ? path.resolve(process.env.NAVER_BACKUP_DIR) : path.join(ROOT, "backups");
-const DATA_DIR = process.env.NAVER_BLOG_DATA_DIR;
-const SESSION_DIR = process.env.NAVER_SESSION_DIR;
+// 복구는 한 계정씩 — 계정이 여러 개면 --account <key>가 필요하다(지정 없이 부르면 여기서 멈춘다).
+const ACCOUNT = (() => {
+  try {
+    return currentAccount();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+})();
+const BACKUP_ROOT = ACCOUNT.backupDir;
+const DATA_DIR = ACCOUNT.dataDir;
+const SESSION_DIR = ACCOUNT.sessionDir;
 
 async function main() {
   const args = process.argv.slice(2);
@@ -46,7 +56,8 @@ function printHelp() {
   console.log(`사용법:\n` +
     `  npm run restore -- --list\n` +
     `  npm run restore -- --from backups/YYYYMMDD-HHMMSS\n` +
-    `  npm run restore -- --from YYYYMMDD-HHMMSS\n\n` +
+    `  npm run restore -- --from YYYYMMDD-HHMMSS\n` +
+    `  npm run restore -- --account <key> --from YYYYMMDD-HHMMSS   (계정이 여러 개일 때)\n\n` +
     `복구 전에 개발·운영 서버와 별도 생성·발행 작업을 모두 종료해야 합니다. 현재 상태는 backups/before-restore-<timestamp>/ 아래에 보존됩니다.\n` +
     `원상복구까지 실패하면 원본 보존 폴더를 남기고 그 위치를 출력합니다.`);
 }

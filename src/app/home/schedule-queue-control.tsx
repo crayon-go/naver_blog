@@ -1,5 +1,6 @@
 "use client";
 
+import { accountHref, apiFetch, useAccount } from "@/lib/account-client";
 import { useState } from "react";
 import Link from "next/link";
 import { CalendarClock, ExternalLink, Pencil, RefreshCw, X } from "lucide-react";
@@ -36,7 +37,7 @@ export function ScheduleQueueControl() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/publish/schedules", { cache: "no-store" });
+      const res = await apiFetch("/api/publish/schedules", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { schedules?: ScheduleQueueRow[] };
       setRows(data.schedules ?? []);
@@ -135,6 +136,7 @@ export function ScheduleQueueControl() {
 }
 
 function ScheduleQueueItem({ row }: { row: ScheduleQueueRow }) {
+  const account = useAccount();
   const badge = scheduleStatusBadge(row.status);
   return (
     <div className="rounded-md border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -168,7 +170,7 @@ function ScheduleQueueItem({ row }: { row: ScheduleQueueRow }) {
           </a>
         )}
         <Link
-          href={`/edit/${row.draft_id}`}
+          href={accountHref(account, `/edit/${row.draft_id}`)}
           className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[10px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <Pencil className="h-3 w-3" /> 초안

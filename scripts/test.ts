@@ -8,22 +8,23 @@ import { __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from
 import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
-import { db } from "../src/lib/db";
+import { closeDb, db } from "../src/lib/db";
 import { applyTitleOverlay, buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
 import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
-import { emitFinal, emitProgress, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
+import { emitFinal, emitProgress, getJob, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
 import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topics/[id]/route";
 import { POST as confirmUnpublishedTopic } from "../src/app/api/topics/[id]/confirm-unpublished/route";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AccountProvider } from "../src/lib/account-client";
 import { TopicCard } from "../src/app/home/topic-card";
 import { PrepareButton } from "../src/app/home/prepare-button";
-import { AutoRunSettings, LogViewer, SelectedKeywordBadge, statusLabel } from "../src/app/neighbors/components";
+import { AutoRunSettings, LogViewer, SelectedKeywordBadge, statusLabel } from "../src/app/[account]/neighbors/components";
 import { buildDashboardStats } from "../src/app/home/dashboard-panels";
 import HomeClient from "../src/app/home-client";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../src/app/settings-request";
-import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/neighbors/schedule-settings";
+import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/[account]/neighbors/schedule-settings";
 import { PUT as putNeighborSchedule } from "../src/app/api/neighbors/schedules/route";
 import { GET as getDraft, PATCH as patchDraft } from "../src/app/api/drafts/[id]/route";
 import { inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
@@ -51,10 +52,11 @@ import { listRewriteCandidates, suggestReplacementTitles, summarizeRewriteBacklo
 import { scoreRelatedPost } from "../src/lib/related-posts";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
 import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
-import { dataPath } from "../src/lib/data-path";
+import { dataPath, sessionPath as accountSessionPath } from "../src/lib/data-path";
 import { canTransitionTopicStatus, reviewCompletionIssues } from "../src/lib/topic-state";
 import { listTopics, syncPublishedStatus } from "../src/lib/topics-query";
 import {
+  currentNaverBlocker,
   currentNaverOperation,
   NEIGHBOR_SHARED_GROUP,
   naverConflictLabel,
@@ -183,14 +185,30 @@ import {
 import type { KeywordVolume } from "../src/lib/naver-searchad";
 import { mixKeywords as mixNeighborKeywords } from "../src/lib/neighbor-keywords";
 import { loggedInBlogIdFromUrl, maskBlogId, matchNaverAccount, stripAuthCookies } from "../src/lib/naver-account-identity";
-import { accountDirectory, accountEnv, resolveAccount, validateAccounts, type AccountEntry } from "../src/lib/account-registry";
-import { acquireMachineLock, foreignMachineLock, releaseMachineLock } from "../src/lib/naver-machine-lock";
+import {
+  AccountContextError,
+  addAccount,
+  currentAccount,
+  currentAccountKey,
+  listAccounts,
+  runWithAccount,
+  updateAccount,
+} from "../src/lib/account-context";
+import { withAccount } from "../src/lib/account-route";
 import { collectPeerTopics } from "../src/lib/peer-topics";
+import { blogName, greeting } from "../src/lib/blog-identity";
 import { describeSchedule, effectiveIntervalSeconds, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
 type TestFn = () => void | Promise<void>;
 
+
+// 계정 화면 컴포넌트는 AccountProvider(=[account] 레이아웃) 안에서만 그려진다.
+function renderInAccount(element: React.ReactElement): string {
+  return renderToStaticMarkup(
+    createElement(AccountProvider, { account: { key: "main", label: "기본", isDefault: true } } as Parameters<typeof AccountProvider>[0], element)
+  );
+}
 const tests: { name: string; fn: TestFn }[] = [
   { name: "runner: rejects a filter that selects no tests", fn: testEmptyTestFilter },
   { name: "migrations: creates v1 through v4 in a new file", fn: testMigrationFreshDatabase },
@@ -330,9 +348,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
   { name: "naver-account: identifies the logged-in blog and blocks other accounts", fn: testNaverAccountIdentity },
-  { name: "accounts: validates the registry and isolates per-account env", fn: testAccountRegistry },
-  { name: "accounts: machine lock keeps two account instances off naver at once", fn: testNaverMachineLock },
-  { name: "accounts: reads peer blog topics for cross-blog dedupe", fn: testPeerTopics },
+  { name: "accounts: one server isolates data, jobs, locks and routes per account", fn: testAccountContext },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
   { name: "automation-schedule: describeSchedule exposes today's planned start and effective interval/target", fn: testDescribeSchedule },
@@ -1352,7 +1368,7 @@ async function testConfirmUnpublished() {
       assert.equal(row.unpublished_schedule_ids.length, 1);
       assert.equal(row.schedule_status, "failed", "review failures remain visible in cards and dashboard");
       assert.equal(buildDashboardStats([row]).find((stat) => stat.label === "확인 필요")?.value, 1);
-      const html = renderToStaticMarkup(createElement(TopicCard, {
+      const html = renderInAccount(createElement(TopicCard, {
         topic: row, creating: null, now: 0, publishProgress: null,
         onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onConfirmUnpublished() {},
       }));
@@ -1592,7 +1608,7 @@ function testReservationCardControls() {
         ).run(draftId, status);
       }
       const topic = listTopics().find((item) => item.id === topicId) as TopicRow;
-      const html = renderToStaticMarkup(createElement(TopicCard, {
+      const html = renderInAccount(createElement(TopicCard, {
         topic, creating: null, now: 0, publishProgress: null,
         onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onDelete() {},
       }));
@@ -1609,7 +1625,7 @@ function testReservationCardControls() {
         assert.ok(html.includes(`id="topic-${topicId}-reservation-notice"`));
         assert.ok(deletion[1].includes(`aria-describedby="topic-${topicId}-reservation-notice"`));
       }
-      assert.ok(html.includes(`href="/edit/${topic.draft_id}"`), "draft remains viewable");
+      assert.ok(html.includes(`href="/main/edit/${topic.draft_id}"`), "draft remains viewable");
     } finally {
       conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
     }
@@ -1617,7 +1633,7 @@ function testReservationCardControls() {
 }
 
 function testHomeHeaderActions() {
-  const html = renderToStaticMarkup(createElement(HomeClient, { initialTopics: [], blogId: null }));
+  const html = renderInAccount(createElement(HomeClient, { initialTopics: [], blogId: null }));
   const header = html.match(/<header\b[\s\S]*?<\/header>/)?.[0];
   assert.ok(header);
   const actionsAt = header.indexOf('aria-label="글 작업"');
@@ -1640,7 +1656,7 @@ function testHomeHeaderActions() {
   assert.match(shortcut, /새 탭/);
   assert.equal(header.split('href="https://adpost.naver.com/"').length - 1, 1);
   assert.ok(header.indexOf("애드포스트 열기") < actionsAt);
-  assert.match(header, /href="\/neighbors"/);
+  assert.match(header, /href="\/main\/neighbors"/);
 }
 
 async function testOperationCopy() {
@@ -2630,7 +2646,6 @@ async function testAutopilotImageRecovery() {
   const conn = db();
   const dailyBefore = conn.prepare("SELECT value FROM settings WHERE key = 'daily_publish_count'").get() as { value: string } | undefined;
   const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
-  const startedBefore = globalThis.__autopilotStartedAt__;
   const failed = await createResumeFixture("review", []);
   const late = await createResumeFixture("thumbnailing", []);
   const topicIds = [failed.topicId, late.topicId];
@@ -2773,7 +2788,6 @@ async function testAutopilotImageRecovery() {
     if (dailyBefore) conn.prepare("UPDATE settings SET value = ? WHERE key = 'daily_publish_count'").run(dailyBefore.value);
     else conn.prepare("DELETE FROM settings WHERE key = 'daily_publish_count'").run();
     conn.prepare("DELETE FROM operation_logs WHERE id > ?").run(logStart);
-    globalThis.__autopilotStartedAt__ = startedBefore;
   }
 }
 
@@ -2856,8 +2870,8 @@ function testSseClientParser() {
 async function testUiAccessibilityContracts() {
   const root = process.cwd();
   const [editPage, neighborsPage, sessionControl, errorPage, globalError, loadingPage, notFoundPage, topicCard, regenerateRoute] = await Promise.all([
-    fs.readFile(path.join(root, "src/app/edit/[id]/page.tsx"), "utf8"),
-    fs.readFile(path.join(root, "src/app/neighbors/page.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/[account]/edit/[id]/page.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/[account]/neighbors/page.tsx"), "utf8"),
     fs.readFile(path.join(root, "src/app/naver-session-control.tsx"), "utf8"),
     fs.readFile(path.join(root, "src/app/error.tsx"), "utf8"),
     fs.readFile(path.join(root, "src/app/global-error.tsx"), "utf8"),
@@ -2934,8 +2948,8 @@ async function testHomeModuleBoundaries() {
   assert.match(homeClient, /const \[publishProgressMap, setPublishProgressMap\]/);
   assert.doesNotMatch(homeClient, /function PublishButton\(/);
   assert.doesNotMatch(homeClient, /function TopicCard\(/);
-  const page = await fs.readFile(path.join(root, "src", "app", "page.tsx"), "utf8");
-  assert.match(page, /import type \{ TopicRow \} from "\.\/home\/types"/);
+  const page = await fs.readFile(path.join(root, "src", "app", "[account]", "page.tsx"), "utf8");
+  assert.match(page, /import type \{ TopicRow \} from "\.\.\/home\/types"/);
 
   const [publishControl, preflightRoute, draftGeneration, imageGeneration, backupScript] = await Promise.all([
     fs.readFile(path.join(homeDir, "publish-control.tsx"), "utf8"),
@@ -4161,7 +4175,7 @@ async function testDraftContentStudioSourceContract() {
 async function testDraftGenerationChoicesUiContract() {
   const root = process.cwd();
   const [page, route, bodyImagesRoute] = await Promise.all([
-    fs.readFile(path.join(root, "src/app/edit/[id]/page.tsx"), "utf8"),
+    fs.readFile(path.join(root, "src/app/[account]/edit/[id]/page.tsx"), "utf8"),
     fs.readFile(path.join(root, "src/app/api/drafts/[id]/route.ts"), "utf8"),
     fs.readFile(path.join(root, "src/app/api/drafts/[id]/body-images/route.ts"), "utf8"),
   ]);
@@ -4174,7 +4188,7 @@ async function testDraftGenerationChoicesUiContract() {
   assert.match(page, /<StructurePlanPanel plan=\{draft\.experience_metadata\?\.structure\.sectionPlan\}/);
   assert.match(page, /H2 구조 계획/);
   assert.match(page, /구조 편집됨/);
-  assert.match(page, /fetch\(`\/api\/drafts\/\$\{id\}\/body-images`/);
+  assert.match(page, /apiFetch\(`\/api\/drafts\/\$\{id\}\/body-images`/);
   const patchPayload = page.match(/body: JSON\.stringify\(\{([\s\S]*?)\}\),/)?.[1] ?? "";
   assert.ok(patchPayload);
   assert.doesNotMatch(patchPayload, /generation_choices/);
@@ -5634,135 +5648,103 @@ async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Pr
   }
 }
 
-async function testAccountRegistry() {
-  const main: AccountEntry = { key: "main", default: true, port: 3200, label: "기본" };
-  const second: AccountEntry = { key: "second", port: 3201, blogId: "Second_Blog", distDir: ".next-alt-1" };
-  assert.doesNotThrow(() => validateAccounts([main, second]));
-  assert.throws(() => validateAccounts([main, { ...second, port: 3200 }]), /port 3200/);
-  assert.throws(() => validateAccounts([{ ...main, default: false, blogId: "x", distDir: ".next-alt-2" }, second]), /정확히 1개/);
-  assert.throws(() => validateAccounts([main, { ...second, distDir: "../out" }]), /distDir/, "프로젝트 밖 빌드 폴더 금지");
-  assert.throws(() => validateAccounts([main, { ...second, blogId: " " }]), /blogId/);
-
-  const root = "/tmp/project";
-  assert.deepEqual(accountEnv(resolveAccount(main, root)), { NAVER_ACCOUNT_KEY: "main", PORT: "3200" },
-    "기본 계정은 예전 위치·.env.local을 그대로 쓴다");
-  const env = accountEnv(resolveAccount(second, root));
-  assert.equal(env.NAVER_BLOG_ID, "Second_Blog");
-  assert.equal(env.NAVER_SESSION_DIR, path.join(root, "accounts", "second", "session"));
-  assert.equal(env.NAVER_BLOG_DATA_DIR, path.join(root, "accounts", "second", "data"));
-  assert.equal(env.NEXT_DIST_DIR, ".next-alt-1");
-  // 빈 값이라도 넘겨야 .env.local의 기본 계정 필명·인사말이 새어 들어가지 않는다.
-  assert.equal(env.NAVER_BLOG_NAME, "");
-  assert.equal(env.NAVER_BLOG_GREETING, "");
-
-  const tsconfig = await fs.readFile("tsconfig.json", "utf8");
-  assert.match(tsconfig, /\.next-alt-1\/dev\/types/, "tsconfig include에 미리 넣어야 Next가 tsconfig를 고치지 않는다");
-
+async function testAccountContext() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naver-accounts-"));
+  const roots = {
+    NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
+    NAVER_SESSION_DIR: path.join(dir, "session"),
+    NAVER_BACKUP_DIR: path.join(dir, "backups"),
+    NAVER_BLOG_ID: "Main_Blog",
+    NAVER_ACCOUNT_KEY: undefined,
+  };
   try {
-    const registry = path.join(dir, "registry.json");
-    await fs.writeFile(registry, JSON.stringify({ accounts: [main, second] }));
-    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: "second" }, () => {
-      assert.deepEqual(accountDirectory(dir), [
-        { key: "main", label: "기본", port: 3200, current: false },
-        { key: "second", label: "second", port: 3201, current: true },
-      ]);
-    });
-    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: undefined }, () => {
-      assert.equal(accountDirectory(dir).find((account) => account.current)?.key, "main", "런처 없이 띄우면 기본 계정");
-    });
-    await fs.writeFile(registry, JSON.stringify({ accounts: [main] }));
-    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry }, () => {
-      assert.deepEqual(accountDirectory(dir), [], "계정이 하나면 전환 탭을 숨긴다");
-    });
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-}
+    await withEnv(roots, async () => {
+      // 레지스트리가 없으면 예전 그대로 계정 하나 — 컨텍스트 없이도 동작한다.
+      assert.deepEqual(listAccounts().map((account) => account.key), ["main_blog"]);
+      assert.equal(currentAccountKey(), "main_blog");
+      assert.equal(dataPath("studio.db"), path.join(dir, "data", "studio.db"));
 
-async function testNaverMachineLock() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naver-machine-lock-"));
-  const file = path.join(dir, "machine-lock.json");
-  const foreign = (overrides: Record<string, unknown>) =>
-    fs.writeFile(file, JSON.stringify({
-      token: "foreign-token", pid: process.ppid, account: "second", owner: "neighbor-feed-like",
-      label: "이웃새글 하트", startedAt: Date.now(), ...overrides,
-    }));
-  try {
-    await withEnv({ NAVER_MACHINE_LOCK_PATH: file, NAVER_ACCOUNT_KEY: "main" }, async () => {
-      // 내 인스턴스가 잡고 놓는다.
-      const mine = acquireMachineLock("publish", "예약 발행");
-      assert.ok(mine.ok && mine.token);
-      assert.equal(foreignMachineLock(), null, "내 락은 남의 락이 아니다");
-      releaseMachineLock(mine.ok ? mine.token : null);
-      await assert.rejects(fs.stat(file), "놓으면 파일이 사라진다");
+      const second = addAccount({ blogId: "Second_Blog", label: "둘째" });
+      assert.equal(second.key, "second_blog");
+      assert.equal(second.dataDir, path.join(dir, "data", "accounts", "second_blog"));
+      assert.ok((await fs.stat(second.sessionDir)).isDirectory());
+      assert.throws(() => addAccount({ blogId: "second_blog" }), /중복/);
+      assert.throws(() => addAccount({ blogId: "main_blog" }), /중복/, "기본 계정 key와도 겹치면 안 된다");
+      assert.throws(() => addAccount({ blogId: "neighbors" }), /쓸 수 없는/, "화면 경로와 겹치는 key 금지");
+      assert.throws(() => addAccount({ blogId: "a b" }), /영문 소문자/);
 
-      // 다른 계정 인스턴스(살아 있는 pid)가 쥐고 있으면 프로세스 안 락도 못 잡는다.
-      await foreign({});
-      assert.equal(acquireMachineLock("publish", "예약 발행").ok, false);
-      assert.equal(tryAcquireNaverOperation("publish", "예약 발행"), null);
-      assert.equal(currentNaverOperation(), undefined, "실패한 획득이 프로세스 락을 남기지 않는다");
-      assert.equal(naverConflictLabel(), "다른 계정 second의 이웃새글 하트");
-      assert.equal(startPublishJob().conflict, "다른 계정 second의 이웃새글 하트");
+      // 계정이 둘이면 컨텍스트 없이 계정 자원을 건드리지 못한다(fail closed).
+      assert.throws(() => currentAccount(), AccountContextError);
+      assert.throws(() => dataPath("studio.db"), AccountContextError);
 
-      // 죽은 pid·2시간 넘긴 락은 회수한다.
-      await foreign({ pid: 2 ** 22 + 12345 });
-      const reclaimedDead = tryAcquireNaverOperation("publish", "예약 발행");
-      assert.ok(reclaimedDead, "죽은 프로세스의 락은 회수");
-      await runWithNaverOperation(reclaimedDead, async () => {
-        assert.equal(JSON.parse(await fs.readFile(file, "utf8")).account, "main");
+      await runWithAccount("second_blog", async () => {
+        assert.equal(accountSessionPath("naver.json"), path.join(dir, "session", "accounts", "second_blog", "naver.json"));
+        // .env.local의 기본 계정 필명·인사말이 다른 블로그 글에 새어 들어가지 않는다.
+        assert.equal(blogName(), "블로거");
+        assert.doesNotMatch(greeting(), /테스트블로거/);
+        const later = await new Promise<string>((resolve) => setTimeout(() => resolve(currentAccountKey()), 0));
+        assert.equal(later, "second_blog", "타이머·promise도 컨텍스트를 물려받는다");
       });
-      await assert.rejects(fs.stat(file), "작업이 끝나면 기기 락도 놓는다");
-      await foreign({ startedAt: Date.now() - 3 * 60 * 60 * 1000 });
-      const reclaimedOld = acquireMachineLock("publish", "예약 발행");
-      assert.ok(reclaimedOld.ok, "2시간 넘긴 락은 회수");
-      releaseMachineLock(reclaimedOld.ok ? reclaimedOld.token : null);
+      updateAccount("second_blog", { blogName: "새필명", greeting: "반갑습니다." });
+      runWithAccount("second_blog", () => {
+        assert.equal(blogName(), "새필명");
+        assert.equal(greeting(), "반갑습니다.");
+      });
+      assert.throws(() => updateAccount("main_blog", { label: "x" }), /추가 계정/, "기본 계정은 .env.local이 원본");
 
-      // 공유 그룹은 프로세스 안에서만 겹친다 — 기기 락은 첫 holder가 잡고 마지막이 놓는다.
-      const a = tryAcquireNaverOperation("neighbor-feed-like", "이웃새글 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
-      const b = tryAcquireNaverOperation("neighbor-search-like", "검색 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
-      assert.ok(a && b);
-      releaseNaverOperation(a);
-      assert.ok(await fs.stat(file), "holder가 남아 있으면 기기 락 유지");
-      releaseNaverOperation(b);
-      await assert.rejects(fs.stat(file));
-    });
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-}
+      // API 라우트: ?account=로 계정을 고르고, 모르면 404, 여러 개인데 생략하면 400.
+      const route = withAccount(async () => Response.json({ account: currentAccountKey() }));
+      const call = async (url: string) => {
+        const res = await route(new Request(url));
+        return { status: res.status, body: (await res.json()) as { account?: string } };
+      };
+      assert.deepEqual(await call("http://x/api/t?account=second_blog"), { status: 200, body: { account: "second_blog" } });
+      assert.equal((await call("http://x/api/t?account=nope")).status, 404);
+      assert.equal((await call("http://x/api/t")).status, 400);
 
-async function testPeerTopics() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naver-peer-topics-"));
-  try {
-    const registry = path.join(dir, "accounts", "registry.json");
-    await fs.mkdir(path.dirname(registry), { recursive: true });
-    await fs.writeFile(registry, JSON.stringify({
-      accounts: [
-        { key: "main", default: true, port: 3200 },
-        { key: "second", port: 3201, blogId: "second", distDir: ".next-alt-1" },
-      ],
-    }));
-    await fs.mkdir(path.join(dir, "data"), { recursive: true });
-    const peerDb = new Database(path.join(dir, "data", "studio.db"));
-    peerDb.exec("CREATE TABLE topics (id INTEGER PRIMARY KEY, title TEXT, keyword TEXT, status TEXT)");
-    peerDb.prepare("INSERT INTO topics (title, keyword, status) VALUES (?, ?, ?)").run("무릎 관절에 좋은 음식", "관절 음식", "published");
-    peerDb.prepare("INSERT INTO topics (title, keyword, status) VALUES (?, ?, ?)").run("버린 주제", "버림", "rejected");
-    peerDb.close();
+      // job은 계정별로 따로 보관된다 — 같은 key여도 다른 계정 job을 이어받지 않는다.
+      const job = runWithAccount("main_blog", () => getOrCreateJob("draft:1", "draft").job);
+      assert.equal(job.account, "main_blog");
+      assert.equal(runWithAccount("second_blog", () => getJob("draft:1")), undefined);
+      runWithAccount("main_blog", () => {
+        emitFinal(job, "done", "done", {});
+        removeJob("draft:1");
+      });
 
-    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: "second" }, () => {
-      assert.deepEqual(collectPeerTopics(dir), [{ title: "무릎 관절에 좋은 음식", keyword: "관절 음식", account: "main" }]);
+      // 네이버 작업 락은 서버 전체에 하나 — 이웃 공유 그룹도 같은 계정끼리만 겹친다.
+      const mine = runWithAccount("main_blog", () =>
+        tryAcquireNaverOperation("neighbor-feed-like", "이웃새글 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP })
+      );
+      assert.ok(mine);
+      runWithAccount("second_blog", () => {
+        assert.equal(
+          tryAcquireNaverOperation("neighbor-search-like", "검색 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP }),
+          null,
+          "다른 계정은 공유 그룹이어도 겹치지 않는다"
+        );
+        assert.equal(currentNaverBlocker()?.account, "main_blog");
+        assert.equal(naverConflictLabel(), "다른 계정 main_blog의 이웃새글 하트");
+      });
+      runWithAccount("main_blog", () => {
+        assert.equal(currentNaverBlocker()?.account, undefined, "내 계정 작업은 남의 작업이 아니다");
+        releaseNaverOperation(mine);
+      });
+
+      // 교차 중복: 상대 블로그의 살아 있는 주제만 읽는다.
+      runWithAccount("main_blog", () => {
+        db().prepare("INSERT INTO topics (title, keyword, category, status) VALUES (?, ?, ?, ?)")
+          .run("무릎 관절에 좋은 음식", "관절 음식", "건강", "published");
+        db().prepare("INSERT INTO topics (title, keyword, category, status) VALUES (?, ?, ?, ?)")
+          .run("버린 주제", "버림", "건강", "rejected");
+      });
+      assert.deepEqual(runWithAccount("second_blog", () => collectPeerTopics()), [
+        { title: "무릎 관절에 좋은 음식", keyword: "관절 음식", account: "main_blog" },
+      ]);
+      assert.deepEqual(runWithAccount("main_blog", () => collectPeerTopics()), []);
+      for (const key of ["main_blog", "second_blog"]) runWithAccount(key, () => closeDb());
     });
-    // 기본 계정 입장에서 상대(second)는 DB가 아직 없다 — 조용히 건너뛴다.
-    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: "main" }, () => {
-      assert.deepEqual(collectPeerTopics(dir), []);
-    });
-    // 레지스트리를 명시하지 않은 테스트는 실제 운영 DB를 읽지 않는다.
-    await withEnv({ NAVER_ACCOUNT_REGISTRY: undefined }, () => {
-      assert.deepEqual(collectPeerTopics(dir), []);
-    });
-    const route = await fs.readFile("src/app/api/topics/suggest/route.ts", "utf8");
-    assert.match(route, /\.\.\.peerTopics\.map/, "교차 중복은 기존 근접 중복 검사 풀에 합친다");
+    const suggestRoute = await fs.readFile("src/app/api/topics/suggest/route.ts", "utf8");
+    assert.match(suggestRoute, /\.\.\.peerTopics\.map/, "교차 중복은 기존 근접 중복 검사 풀에 합친다");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

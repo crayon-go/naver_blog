@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import {
   startPublishJob,
   cancelPublishJob,
@@ -16,7 +17,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800;
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
   const { job, conflict } = startPublishJob();
   if (!job) {
     return Response.json(
@@ -27,13 +28,17 @@ export async function POST(req: Request) {
   return publishSseResponse(req, job);
 }
 
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
   const job = runningPublishJob();
   if (!job) return publishIdleResponse();
   return publishSseResponse(req, job);
 }
 
-export async function DELETE() {
+async function handleDELETE() {
   const cancelled = cancelPublishJob();
   return Response.json({ cancelled });
 }
+
+export const POST = withAccount(handlePOST);
+export const GET = withAccount(handleGET);
+export const DELETE = withAccount(handleDELETE);

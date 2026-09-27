@@ -1,9 +1,10 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { canConfirmUnpublished } from "@/lib/topic-schedule-policy";
 import { currentDraftImageOperation } from "@/lib/draft-image-lock";
 
-export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handlePOST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const topicId = Number((await params).id);
   if (!Number.isSafeInteger(topicId) || topicId < 1) {
     return NextResponse.json({ error: "잘못된 주제 ID입니다." }, { status: 400 });
@@ -52,3 +53,5 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ ok: true, released: removed.changes });
   }).immediate();
 }
+
+export const POST = withAccount(handlePOST);

@@ -1,6 +1,7 @@
 // admin BuddyGroupManage의 '그룹추가' 버튼을 눌렀을 때 나타나는 UI를 덤프하는 probe.
 // 저장/확인은 절대 누르지 않는다 (그룹을 실제로 만들지 않음).
 // 실행: npx tsx scripts/probe-group-add.ts
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";

@@ -1,0 +1,49 @@
+// API 라우트를 계정 컨텍스트 안에서 돌린다(2026-09-27).
+//
+// 계정은 요청의 ?account=<key>(또는 x-naver-account 헤더)로 받는다. 대시보드 클라이언트는
+// apiFetch(account-client.ts)가 URL 첫 세그먼트의 계정을 자동으로 붙인다.
+// 계정이 하나뿐이면 생략해도 그 계정이다. 둘 이상인데 생략하면 400 — 어느 블로그인지 모르는 채로
+// 기본 계정에 떨어지면 다른 블로그 DB·세션으로 작업하는 사고가 난다.
+//
+// 핸들러가 반환한 SSE 스트림의 start()와 그 안에서 시작한 백그라운드 작업은 컨텍스트를 물려받는다.
+
+import { AccountContextError, findAccount, listAccounts, runWithAccount } from "./account-context";
+
+export const ACCOUNT_HEADER = "x-naver-account";
+
+export function requestAccountKey(req: Request): string | null {
+  try {
+    const fromQuery = new URL(req.url).searchParams.get("account")?.trim();
+    if (fromQuery) return fromQuery;
+  } catch {
+    // req.url이 상대 경로인 테스트 요청 — 헤더만 본다.
+  }
+  return req.headers.get(ACCOUNT_HEADER)?.trim() || null;
+}
+
+export function withAccount<R extends Request, A extends unknown[], O extends Response>(
+  handler: (req: R, ...args: A) => O | Promise<O>
+): (req: R, ...args: A) => Promise<O | Response> {
+  return async (req: R, ...args: A) => {
+    const key = requestAccountKey(req);
+    let account;
+    if (key) {
+      account = findAccount(key);
+      if (!account) return Response.json({ error: `등록되지 않은 계정입니다: ${key}` }, { status: 404 });
+    } else {
+      const accounts = listAccounts();
+      if (accounts.length !== 1) {
+        return Response.json({ error: "계정이 여러 개라 account 파라미터가 필요합니다." }, { status: 400 });
+      }
+      account = accounts[0];
+    }
+    try {
+      return await runWithAccount(account, () => handler(req, ...args));
+    } catch (error) {
+      if (error instanceof AccountContextError) {
+        return Response.json({ error: error.message }, { status: 400 });
+      }
+      throw error;
+    }
+  };
+}

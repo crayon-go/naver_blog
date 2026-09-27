@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import fs from "node:fs/promises";
 import { NextResponse } from "next/server";
 import { dataPath } from "@/lib/data-path";
@@ -12,7 +13,7 @@ import { subscribe, type Job, type JobEvent } from "@/lib/job-registry";
 
 export const maxDuration = 660;
 
-export async function GET(
+async function handleGET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -29,7 +30,7 @@ export async function GET(
   }
 }
 
-export async function POST(
+async function handlePOST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -43,7 +44,7 @@ export async function POST(
   return new Response(buildSseStream(req, result.job), { headers: sseHeaders() });
 }
 
-export async function DELETE(
+async function handleDELETE(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -81,7 +82,7 @@ export async function DELETE(
   }
 }
 
-export async function HEAD(
+async function handleHEAD(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
@@ -138,3 +139,8 @@ function buildSseStream(req: Request, job: Job): ReadableStream {
     },
   });
 }
+
+export const GET = withAccount(handleGET);
+export const POST = withAccount(handlePOST);
+export const DELETE = withAccount(handleDELETE);
+export const HEAD = withAccount(handleHEAD);

@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/account-client";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -32,7 +33,7 @@ export function HealthIndicator() {
     const results = await Promise.all(
       HEALTH_ENDPOINTS.map(async (id) => {
         try {
-          const res = await fetch(`/api/health/${id}`);
+          const res = await apiFetch(`/api/health/${id}`);
           return (await res.json()) as ServiceHealth;
         } catch (e) {
           return {

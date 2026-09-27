@@ -1,5 +1,6 @@
 "use client";
 
+import { accountHref, apiFetch, useAccount } from "@/lib/account-client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
@@ -70,6 +71,7 @@ interface AutopilotRow {
 }
 
 export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Promise<boolean> } = {}) {
+  const account = useAccount();
   const [schedules, setSchedules] = useState<Record<string, ScheduleInfo>>({});
   const [runs, setRuns] = useState<Record<string, RunEntry[]>>({});
   const [autopilot, setAutopilot] = useState<AutopilotRow | null>(null);
@@ -84,7 +86,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
 
   const load = useUiPoll(async (signal) => {
     try {
-      const res = await fetch("/api/neighbors/schedules", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      const res = await apiFetch("/api/neighbors/schedules", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         schedules: ScheduleInfo[];
@@ -144,7 +146,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
           )}
           {loaded && <Badge tone={error ? "zinc" : enabledCount > 0 ? "emerald" : "zinc"}>{error ? "마지막 확인: " : ""}켜짐 {enabledCount}/6</Badge>}
           <Link
-            href="/neighbors"
+            href={accountHref(account, "/neighbors")}
             className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
           >
             이웃 설정 →
@@ -233,7 +235,7 @@ function AutomationRow({
     setStopRequestedFor(runKey);
     setStopNotice(null);
     try {
-      const res = await fetch(`/api/automation/runs?kind=${encodeURIComponent(kind)}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) });
+      const res = await apiFetch(`/api/automation/runs?kind=${encodeURIComponent(kind)}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) });
       const data = (await res.json().catch(() => ({}))) as { cancelled?: boolean; error?: string };
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setStopNotice(data.cancelled ? "중지 요청을 보냈습니다. 현재 항목까지 처리한 뒤 멈춥니다." : "이미 끝났거나 실행 중이 아닙니다.");
@@ -319,7 +321,7 @@ function RunLog({ kind, run, runs }: { kind: string; run: RunEntry; runs: RunEnt
   const reload = useUiPoll(async (signal) => {
     const id = selected.id;
     try {
-      const res = await fetch(`/api/automation/runs?kind=${encodeURIComponent(kind)}&id=${id}`, {
+      const res = await apiFetch(`/api/automation/runs?kind=${encodeURIComponent(kind)}&id=${id}`, {
         cache: "no-store",
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       });

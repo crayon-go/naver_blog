@@ -13,12 +13,8 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import { sessionPath } from "./data-path";
 
-const SESSION_DIR = sessionPath();
-const ENC_PATH = path.join(SESSION_DIR, "credential.enc");
-const KEY_PATH = path.join(SESSION_DIR, "credential.key");
 
 const ALGO = "aes-256-gcm";
 
@@ -42,16 +38,16 @@ function loadOrCreateKey(): Buffer {
     if (buf.length === 32) return buf;
     throw new Error("NAVER_CREDENTIAL_KEY는 32바이트(base64 또는 hex)여야 합니다.");
   }
-  if (fs.existsSync(KEY_PATH)) {
-    const buf = decodeKey(fs.readFileSync(KEY_PATH, "utf8").trim());
+  if (fs.existsSync(sessionPath("credential.key"))) {
+    const buf = decodeKey(fs.readFileSync(sessionPath("credential.key"), "utf8").trim());
     if (buf.length === 32) return buf;
     // 손상된 키 — 새로 만들면 기존 enc는 복호화 불가가 되므로 명시적으로 막는다.
-    throw new Error(`키 파일이 손상됐습니다: ${KEY_PATH}. 삭제 후 자격증명을 다시 저장하세요.`);
+    throw new Error(`키 파일이 손상됐습니다: ${sessionPath("credential.key")}. 삭제 후 자격증명을 다시 저장하세요.`);
   }
-  fs.mkdirSync(SESSION_DIR, { recursive: true });
+  fs.mkdirSync(sessionPath(), { recursive: true });
   const key = crypto.randomBytes(32);
   // 키 파일은 소유자만 읽기(0600)로 제한.
-  fs.writeFileSync(KEY_PATH, key.toString("base64"), { mode: 0o600 });
+  fs.writeFileSync(sessionPath("credential.key"), key.toString("base64"), { mode: 0o600 });
   return key;
 }
 
@@ -79,16 +75,16 @@ export function setCredentials(creds: NaverCredentials): void {
     authTag: authTag.toString("base64"),
     ciphertext: ciphertext.toString("base64"),
   };
-  fs.mkdirSync(SESSION_DIR, { recursive: true });
-  fs.writeFileSync(ENC_PATH, JSON.stringify(stored), { mode: 0o600 });
+  fs.mkdirSync(sessionPath(), { recursive: true });
+  fs.writeFileSync(sessionPath("credential.enc"), JSON.stringify(stored), { mode: 0o600 });
 }
 
 // 저장된 자격증명을 복호화해 반환. 없으면 null. (자동 로그인 엔진만 호출 — API 응답에 절대 X)
 export function getCredentials(): NaverCredentials | null {
-  if (!fs.existsSync(ENC_PATH)) return null;
+  if (!fs.existsSync(sessionPath("credential.enc"))) return null;
   let stored: StoredCredential;
   try {
-    stored = JSON.parse(fs.readFileSync(ENC_PATH, "utf8")) as StoredCredential;
+    stored = JSON.parse(fs.readFileSync(sessionPath("credential.enc"), "utf8")) as StoredCredential;
   } catch {
     return null;
   }
@@ -109,9 +105,9 @@ export function getCredentials(): NaverCredentials | null {
 
 // 저장 여부 + 아이디만 반환(비밀번호는 절대 노출하지 않음). API/UI 표시용.
 export function getCredentialStatus(): { saved: boolean; id: string | null } {
-  if (!fs.existsSync(ENC_PATH)) return { saved: false, id: null };
+  if (!fs.existsSync(sessionPath("credential.enc"))) return { saved: false, id: null };
   try {
-    const stored = JSON.parse(fs.readFileSync(ENC_PATH, "utf8")) as StoredCredential;
+    const stored = JSON.parse(fs.readFileSync(sessionPath("credential.enc"), "utf8")) as StoredCredential;
     return { saved: true, id: stored.id ?? null };
   } catch {
     return { saved: false, id: null };
@@ -119,5 +115,5 @@ export function getCredentialStatus(): { saved: boolean; id: string | null } {
 }
 
 export function clearCredentials(): void {
-  if (fs.existsSync(ENC_PATH)) fs.rmSync(ENC_PATH);
+  if (fs.existsSync(sessionPath("credential.enc"))) fs.rmSync(sessionPath("credential.enc"));
 }

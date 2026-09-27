@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch } from "@/lib/account-client";
 import { useEffect, useRef, useState } from "react";
 import { Rocket, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -78,7 +79,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
     const ticket = requests.beginRead();
     if (!ticket) return;
     try {
-      const res = await fetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      const res = await apiFetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (typeof data.enabled !== "boolean" || !Number.isInteger(data.hour)) throw new Error("설정 응답이 올바르지 않습니다.");
@@ -115,7 +116,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
     setSaving(true);
     setSaved(false);
     try {
-      const res = await fetch("/api/autopilot", {
+      const res = await apiFetch("/api/autopilot", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(next),
@@ -148,7 +149,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
     setNotice(null);
     try {
       // Never retry this mutation: a lost response can still mean a started run.
-      const res = await fetch("/api/autopilot", { method: "POST", signal: AbortSignal.timeout(15_000) });
+      const res = await apiFetch("/api/autopilot", { method: "POST", signal: AbortSignal.timeout(15_000) });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (res.ok) setNotice("실행 시작 요청을 받았습니다. 서버 실행 상태를 확인하고 있습니다.");
       else setNotice(`${data.error ?? "실행 시작 응답 오류"}. 서버 실행 상태를 다시 확인합니다.`);

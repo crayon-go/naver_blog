@@ -34,7 +34,7 @@ interface BackupOptions {
   backupDir: string;
   reason?: string;
   dataDir?: string;
-  // 계정별 인스턴스(scripts/with-account.ts)는 세션 폴더도 따로 쓴다 — NAVER_SESSION_DIR.
+  // 계정마다 세션 폴더가 따로다(account-context.ts의 sessionDir).
   sessionDir?: string;
 }
 

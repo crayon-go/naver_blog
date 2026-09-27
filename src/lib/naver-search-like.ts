@@ -1,7 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Frame } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
-import { NAVER_SESSION_PATH } from "./naver-session";
+import { naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
@@ -45,7 +45,7 @@ export interface SearchLikeSummary {
 const ABORT_MESSAGE = "검색 하트 자동화 작업이 취소되었습니다.";
 
 export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLikeSummary> {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
+  if (!fs.existsSync(naverSessionPath())) throw new Error(`세션 없음: ${naverSessionPath()}. npm run naver:login 실행 필요`);
 
   const keyword = input.keyword.trim();
   if (!keyword) throw new Error("검색 키워드가 비어 있습니다.");
@@ -54,7 +54,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
-    storageState: NAVER_SESSION_PATH,
+    storageState: naverSessionPath(),
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "neighbor-search-like" });

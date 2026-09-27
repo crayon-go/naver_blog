@@ -6,6 +6,7 @@
 // 지목하는 셈이다). 실행할 때 환경변수로 넘긴다:
 //   BENCHMARK_BLOG_ID=<blogId> BENCHMARK_CATEGORIES='건강 리뷰:23,리빙 정보:33' \
 //     npx tsx scripts/_benchmark-blog.ts
+import "./_account-arg";
 import { chromium, type BrowserContext } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import fs from "node:fs/promises";

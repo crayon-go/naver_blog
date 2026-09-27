@@ -4,6 +4,7 @@
 // 주의: page.evaluate 내부에 `const fn = () => {}` 같은 명명 함수를 두면
 // tsx(esbuild)의 keepNames 변환이 __name 헬퍼를 주입해 브라우저에서 ReferenceError가 난다.
 // evaluate 본문은 전부 인라인 표현식으로 작성한다.
+import "./_account-arg";
 import { chromium, type Page } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { sessionPath } from "../src/lib/data-path";

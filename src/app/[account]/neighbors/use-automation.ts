@@ -1,12 +1,15 @@
 "use client";
 
+import { accountStorageKey, apiFetch, useAccount } from "@/lib/account-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { consumeSseResponse } from "@/lib/sse-client";
 
 // localStorage에 저장되는 useState. 설정값(숫자·체크박스·그룹 등)이 새로고침해도 유지되도록 한다.
 // 읽기는 setTimeout 매크로태스크로 미뤄 SSR 마크업과의 hydration 불일치를 피하고,
 // 읽기 완료 전에는 쓰기를 막아 기본값이 저장값을 덮는 race를 방지한다.
-export function usePersistedState<T>(key: string, defaultValue: T) {
+export function usePersistedState<T>(baseKey: string, defaultValue: T) {
+  // 계정마다 그룹·목표 수가 다르다 — 추가 계정은 키를 나눈다(기본 계정은 예전 키 그대로).
+  const key = accountStorageKey(useAccount(), baseKey);
   const [value, setValue] = useState<T>(defaultValue);
   const hydratedRef = useRef(false);
 
@@ -125,7 +128,7 @@ export function useAutomation(options: {
       while (mountedRef.current && !signal.aborted) {
         let outcome: "finished" | "idle" | "dropped" = "dropped";
         try {
-          const res = await fetch(handlersRef.current.endpoint, { signal, cache: "no-store" });
+          const res = await apiFetch(handlersRef.current.endpoint, { signal, cache: "no-store" });
           if (res.ok) outcome = await consumeStream(res, signal);
           else outcome = "dropped";
         } catch {
@@ -172,7 +175,7 @@ export function useAutomation(options: {
       // 시작하면 POST가 job을 만들고 SSE를 연다. 스트림이 끊겨도 attach 루프가
       // 이어받아 재접속하므로, 여기선 POST의 성공/실패만 처리하고 스트리밍은 루프에 맡긴다.
       try {
-        const res = await fetch(handlersRef.current.endpoint, {
+        const res = await apiFetch(handlersRef.current.endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -197,7 +200,7 @@ export function useAutomation(options: {
 
   const cancel = useCallback(async () => {
     appendLog("취소 요청");
-    await fetch(handlersRef.current.endpoint, { method: "DELETE" }).catch(() => {});
+    await apiFetch(handlersRef.current.endpoint, { method: "DELETE" }).catch(() => {});
   }, [appendLog]);
 
   return { running, logs, notice, connection, start, cancel };

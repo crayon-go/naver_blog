@@ -6,6 +6,7 @@
 //   3) 최근에 댓글을 단 이웃 몇 명의 최신 글이 '이미 댓글 단 글'로 걸리는지
 //      (= 새 글이 없으면 같은 글에 또 달지 않고 넘어가는지)
 // 실행: npx tsx --env-file=.env.local scripts/probe-comment-rotation.ts
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { db } from "../src/lib/db";

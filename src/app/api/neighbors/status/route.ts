@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { DAILY_REQUEST_LIMIT, isNeighborKind, kindLabel, runningNeighborJob, todayRequestCount } from "@/lib/neighbor-job";
@@ -21,7 +22,7 @@ export const maxDuration = 300;
 //   - 오늘 신청 누적 / 일일 한도
 //   - 현재 실행 중인 자동화 (동시 실행 가드 UI 표시용)
 //   - 키워드별 신청→수락 전환율 (수락 동기화는 후속 작업, accepted_at 기반)
-export async function GET() {
+async function handleGET() {
   const running = runningNeighborJob();
   const keywordStats = db()
     .prepare(
@@ -49,7 +50,7 @@ export async function GET() {
 
 // POST — 수락 동기화 수동 트리거. 서로이웃 신청 자동실행이 완주할 때마다 자동으로도 돈다
 // (automation-schedule.ts → syncAcceptedNeighbors). Playwright 수십 초 소요.
-export async function POST() {
+async function handlePOST() {
   const lease = tryAcquireNaverOperation("neighbor-accept-sync", "서로이웃 수락 동기화", {
     sharedGroup: NEIGHBOR_SHARED_GROUP,
   });
@@ -74,3 +75,6 @@ export async function POST() {
     }
   });
 }
+
+export const GET = withAccount(handleGET);
+export const POST = withAccount(handlePOST);

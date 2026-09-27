@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db, getSettings } from "@/lib/db";
 import {
@@ -77,7 +78,7 @@ interface Suggestion {
   rationale?: string;
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
   const recommendationDate = new Date();
   const body: unknown = await req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -221,7 +222,7 @@ export async function POST(req: Request) {
 
     // 근접 중복 하드 차단 — 사실상 같은 제목/키워드의 재발행이 유사문서 필터를 부른다.
     // 기존 전체 토픽 + 이번 배치 내 상호 중복을 모두 검사한다.
-    // 같은 기기의 다른 블로그 계정이 다룬 주제도 넣는다(교차 중복 차단, peer-topics.ts).
+    // 이 서버가 운영하는 다른 블로그 계정이 다룬 주제도 넣는다(교차 중복 차단, peer-topics.ts).
     const peerTopics = collectPeerTopics();
     const peerTitleAccount = new Map(peerTopics.map((t) => [t.title, t.account]));
     const dedupePool: { title: string; keyword: string | null }[] = [
@@ -901,3 +902,5 @@ function pick(s: string, tag: string): string {
   const m = s.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
   return m ? m[1].trim() : "";
 }
+
+export const POST = withAccount(handlePOST);

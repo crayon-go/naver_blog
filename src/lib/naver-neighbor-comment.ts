@@ -3,7 +3,7 @@ import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import { db } from "./db";
-import { NAVER_SESSION_PATH } from "./naver-session";
+import { naverSessionPath } from "./naver-session";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
 import { CommentSkippedError, hasCommentedOnPost, recordCommentAttempt, writeCommentOnce, type CommentPostInput } from "./neighbor-comment-attempt-history";
 import {
@@ -76,7 +76,7 @@ export interface NeighborCommentSummary {
 }
 
 export async function runNeighborComments(input: NeighborCommentInput): Promise<NeighborCommentSummary> {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
+  if (!fs.existsSync(naverSessionPath())) throw new Error(`세션 없음: ${naverSessionPath()}. npm run naver:login 실행 필요`);
 
   const summary: NeighborCommentSummary = { visited: 0, commented: 0, noNewPost: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_COMMENT_INTERVAL_SECONDS;
@@ -87,7 +87,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
   });
   // 데스크톱 단일 지문(2026-09-03) — 모든 자동화가 같은 UA·뷰포트를 쓴다. 자세한 배경은 browser-ua.ts.
   const context: BrowserContext = await browser.newContext({
-    storageState: NAVER_SESSION_PATH,
+    storageState: naverSessionPath(),
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "neighbor-comment" });
@@ -294,11 +294,11 @@ async function readBuddyTotal(page: Page): Promise<number | null> {
 // 내 이웃 blogId 전체 수집 — 수락 동기화(신청 이력 대조)용 단독 진입점.
 // 자체 브라우저를 띄우므로 다른 자동화와 동시 실행하지 말 것 (호출부에서 가드).
 export async function collectMyBuddyIds(): Promise<string[]> {
-  if (!fs.existsSync(NAVER_SESSION_PATH)) throw new Error(`세션 없음: ${NAVER_SESSION_PATH}. npm run naver:login 실행 필요`);
+  if (!fs.existsSync(naverSessionPath())) throw new Error(`세션 없음: ${naverSessionPath()}. npm run naver:login 실행 필요`);
   const browser = await chromium.launch(chromiumLaunchOptions(true));
   try {
     const context = await browser.newContext({
-      storageState: NAVER_SESSION_PATH,
+      storageState: naverSessionPath(),
       ...desktopContextOptions(browser),
     });
     attachNaverActivityLog(context, { module: "neighbor-comment" });

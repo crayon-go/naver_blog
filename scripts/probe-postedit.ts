@@ -1,6 +1,7 @@
 // 네이버 기존 글 "수정" 화면(SE3) DOM 구조를 읽기 전용으로 덤프하는 probe.
 // 저장/발행 버튼은 절대 누르지 않는다.
 // 실행: npx tsx --env-file=.env.local scripts/probe-postedit.ts --logno 224303102062 [--headed]
+import "./_account-arg";
 import { chromium, type Page } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";

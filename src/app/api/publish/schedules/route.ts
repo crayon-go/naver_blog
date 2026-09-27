@@ -1,7 +1,8 @@
+import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
-export async function GET() {
+async function handleGET() {
   const rows = db()
     .prepare(
       `SELECT ps.id,
@@ -36,3 +37,5 @@ export async function GET() {
 
   return NextResponse.json({ schedules: rows });
 }
+
+export const GET = withAccount(handleGET);

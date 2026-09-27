@@ -1,5 +1,6 @@
 // 공감 위젯 심층 probe: 프레임별 위젯 분포, 클릭 차단 요소, hover→레이어 동작 확인.
 // 실행: npx tsx scripts/probe-like2.ts [keyword]
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { sessionPath } from "../src/lib/data-path";

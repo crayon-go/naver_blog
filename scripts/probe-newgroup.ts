@@ -1,6 +1,7 @@
 // BuddyAddForm에서 '새그룹' 선택 시 나타나는 그룹명 입력 UI를 읽기 전용으로 덤프하는 probe.
 // 확인/신청 버튼은 절대 누르지 않는다. (그룹 포화 자동 이월의 새그룹 생성 셀렉터 검증용)
 // 실행: npx tsx scripts/probe-newgroup.ts [keyword]
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { sessionPath } from "../src/lib/data-path";

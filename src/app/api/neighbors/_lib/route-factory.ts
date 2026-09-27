@@ -1,3 +1,4 @@
+import { withAccount } from "@/lib/account-route";
 import { emitProgress, getJob, type Job, type NeighborJobKind } from "@/lib/job-registry";
 import {
   cancelNeighborJob,
@@ -57,5 +58,5 @@ export function neighborRouteHandlers<TInput>(
     return Response.json({ cancelled });
   }
 
-  return { POST, GET, DELETE };
+  return { POST: withAccount(POST), GET: withAccount(GET), DELETE: withAccount(DELETE) };
 }

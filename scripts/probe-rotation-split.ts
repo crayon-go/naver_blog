@@ -1,6 +1,7 @@
 // 순회 큐의 신규/백로그 예산 분할을 실제 명부·방문 이력으로 검증하는 읽기 전용 probe.
 // 브라우저를 띄우지 않고 캐시된 명부 + DB 이력만 본다.
 // 실행: npx tsx --env-file=.env.local scripts/probe-rotation-split.ts
+import "./_account-arg";
 import { db } from "../src/lib/db";
 import {
   lastNeighborVisitMap,

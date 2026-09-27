@@ -30,9 +30,10 @@ import { publishDayBudget, type PublishScope } from "./publish-scope";
 import { reviewCompletionIssues } from "./topic-state";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
-import { currentDraftImageOperation, type DraftImageLease } from "./draft-image-lock";
+import { currentDraftImageLease, currentDraftImageOperation, draftImageLeases, type DraftImageLease } from "./draft-image-lock";
 import { currentNaverBlocker, naverConflictLabel } from "./naver-operation-lock";
 import { missedWhileServerDown } from "./ticker-boot";
+import { currentAccountKey, forEachAccount } from "./account-context";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -98,11 +99,16 @@ export function getAutopilotConfig(): AutopilotConfig {
 }
 
 export function isAutopilotRunning(): boolean {
-  return Boolean(globalThis.__autopilotRunning__ || globalThis.__autopilotExecuting__);
+  return Boolean(runState().running || runState().executing);
+}
+
+/** 이 계정의 실행 상태 사본(테스트·진단용). */
+export function autopilotRunSnapshot(): Readonly<AutopilotRunState> {
+  return { ...runState() };
 }
 
 function runningModeLabel(): string {
-  return globalThis.__autopilotMode__ === "prepare" ? "글 준비" : "자동 운전";
+  return runState().mode === "prepare" ? "글 준비" : "자동 운전";
 }
 
 // ---------------------------------------------------------------------
@@ -171,7 +177,7 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
   });
 
   if (isAutopilotRunning()) {
-    const startedAt = globalThis.__autopilotStartedAt__;
+    const startedAt = runState().startedAt;
     entries.unshift({
       id: -1,
       status: "running",
@@ -195,7 +201,7 @@ export function getAutopilotRunLog(id: number): NeighborRunLog | null {
   const kinds: OperationLogRow["kind"][] = ["publish", "draft", "images"];
   if (id === -1) {
     if (!isAutopilotRunning()) return null;
-    const startedAt = globalThis.__autopilotStartedAt__;
+    const startedAt = runState().startedAt;
     const rows = startedAt ? listOperationsBetween(kinds, new Date(startedAt).toISOString(), null) : listRecentOperations(kinds, 12).reverse();
     return { status: "running", lines: rows.map(operationLine) };
   }
@@ -233,8 +239,8 @@ function operationLine(row: OperationLogRow): string {
 // 더 시작하지 않고(canLaunchGeneration), 예약 등록 job은 즉시 취소 요청한다.
 export function requestAutopilotStop(): boolean {
   if (!isAutopilotRunning()) return false;
-  if (globalThis.__autopilotStopRequested__) return true;
-  globalThis.__autopilotStopRequested__ = true;
+  if (runState().stopRequested) return true;
+  runState().stopRequested = true;
   cancelPublishJob();
   logOperation({
     kind: "publish",
@@ -245,7 +251,7 @@ export function requestAutopilotStop(): boolean {
 }
 
 function stopRequested(): boolean {
-  return globalThis.__autopilotStopRequested__ === true;
+  return runState().stopRequested === true;
 }
 
 export interface AutopilotStatusRow {
@@ -400,7 +406,7 @@ export function getPrepareStatus(now: Date = new Date()): PrepareStatus {
   const running = isAutopilotRunning();
   return {
     running,
-    mode: running ? globalThis.__autopilotMode__ ?? "full" : null,
+    mode: running ? runState().mode ?? "full" : null,
     targetDate: scope.targetDate,
     dailyLimit: daily,
     scheduled: tomorrowScheduled,
@@ -419,22 +425,22 @@ export function startPrepareRunInBackground(): { started: boolean; message?: str
   if (status.ready >= status.dailyLimit - status.scheduled) {
     return { started: false, message: `${status.targetDate} 발행분 ${status.ready}건이 이미 준비돼 있습니다. '예약 등록'을 누르세요.` };
   }
-  globalThis.__autopilotRunning__ = true;
+  runState().running = true;
   runAutopilotOnce(undefined, new Date(), { mode: "prepare" })
     .catch((e) => console.warn("[autopilot] prepare run 실패", e))
     .finally(() => {
-      globalThis.__autopilotRunning__ = false;
+      runState().running = false;
     });
   return { started: true };
 }
 
 export function startAutopilotRunInBackground(): { started: boolean; message?: string } {
   if (isAutopilotRunning()) return { started: false, message: `${runningModeLabel()}이 이미 진행 중입니다.` };
-  globalThis.__autopilotRunning__ = true;
+  runState().running = true;
   runAutopilotOnce()
     .catch((e) => console.warn("[autopilot] manual run 실패", e))
     .finally(() => {
-      globalThis.__autopilotRunning__ = false;
+      runState().running = false;
     });
   return { started: true };
 }
@@ -469,26 +475,41 @@ function clampHour(h: number): number {
 // 실행 엔진 (neighbor-routine.startRoutineTicker 패턴 모사)
 // ---------------------------------------------------------------------
 
+// 계정별 실행 상태 — 두 블로그의 자동 운전은 서로 독립이다(한쪽이 돌아도 다른 쪽 버튼은 살아 있다).
+export interface AutopilotRunState {
+  running?: boolean;
+  // 진행 중 실행의 시작 시각(ms) — 현황 패널의 경과 시간 표시용.
+  startedAt?: number;
+  executing?: boolean;
+  // 진행 중 실행의 모드 — 현황 패널·'새 글 준비' 버튼이 어떤 실행인지 구분한다.
+  mode?: AutopilotMode;
+  // 사용자가 '중지'를 눌렀다 — 실행 시작 시 초기화, 단계 사이마다 확인.
+  stopRequested?: boolean;
+}
+
 declare global {
   // dev hot-reload에도 tick 루프/실행 중 플래그가 중복 생성되지 않도록 globalThis에 보관.
   var __autopilotTimer__: NodeJS.Timeout | undefined;
-  var __autopilotRunning__: boolean | undefined;
-  // 진행 중 실행의 시작 시각(ms) — 현황 패널의 경과 시간 표시용.
-  var __autopilotStartedAt__: number | undefined;
-  var __autopilotExecuting__: boolean | undefined;
-  // 진행 중 실행의 모드 — 현황 패널·'새 글 준비' 버튼이 어떤 실행인지 구분한다.
-  var __autopilotMode__: AutopilotMode | undefined;
-  // 사용자가 '중지'를 눌렀다 — 실행 시작 시 초기화, 단계 사이마다 확인.
-  var __autopilotStopRequested__: boolean | undefined;
+  var __autopilotStates__: Map<string, AutopilotRunState> | undefined;
+}
+
+function runState(): AutopilotRunState {
+  const states = (globalThis.__autopilotStates__ ??= new Map<string, AutopilotRunState>());
+  const key = currentAccountKey();
+  let state = states.get(key);
+  if (!state) {
+    state = {};
+    states.set(key, state);
+  }
+  return state;
 }
 
 export function startAutopilotTicker() {
   if (globalThis.__autopilotTimer__) return;
   // 1분 간격. unref로 프로세스 종료를 막지 않는다.
+  // 계정마다 차례로 본다 — 시각·켜짐 여부는 계정 DB 설정이라 계정별로 따로 돈다.
   const timer = setInterval(() => {
-    tickAutopilot().catch((err) => {
-      console.warn("[autopilot] tick 실패", err);
-    });
+    void forEachAccount(() => tickAutopilot(), "autopilot");
   }, 60_000);
   timer.unref?.();
   globalThis.__autopilotTimer__ = timer;
@@ -529,11 +550,11 @@ async function tickAutopilot() {
 
   // 완주 여부와 무관하게 시작 시점에 기록 — 실패해도 같은 날 무한 재시도하지 않는다.
   setSetting(KEYS.lastRunDate, today);
-  globalThis.__autopilotRunning__ = true;
+  runState().running = true;
   try {
     await runAutopilotOnce();
   } finally {
-    globalThis.__autopilotRunning__ = false;
+    runState().running = false;
   }
 }
 
@@ -550,12 +571,12 @@ interface AutopilotServices {
 export async function runAutopilotOnce(services: AutopilotServices = {
   startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
 }, now: Date = new Date(), options: { mode?: AutopilotMode } = {}) {
-  if (globalThis.__autopilotExecuting__) return;
+  if (runState().executing) return;
   const mode = options.mode ?? "full";
   const label = mode === "prepare" ? "글 준비" : "자동 운전";
-  globalThis.__autopilotExecuting__ = true;
-  globalThis.__autopilotMode__ = mode;
-  globalThis.__autopilotStopRequested__ = false;
+  runState().executing = true;
+  runState().mode = mode;
+  runState().stopRequested = false;
   const startedAtMs = Date.now();
   const stageElapsedMs: Record<string, number> = {};
   const generation = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
@@ -564,7 +585,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     const { scope } = initial;
     let selected = initial.selected;
     const excludedIds = new Set<number>();
-    globalThis.__autopilotStartedAt__ = startedAtMs;
+    runState().startedAt = startedAtMs;
     logOperation({
       kind: "publish",
       status: "started",
@@ -720,8 +741,8 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     });
   } finally {
     await drainOwnedGeneration(generation);
-    globalThis.__autopilotExecuting__ = false;
-    globalThis.__autopilotMode__ = undefined;
+    runState().executing = false;
+    runState().mode = undefined;
   }
 }
 
@@ -830,7 +851,7 @@ function canLaunchGeneration(run: GenerationRun): boolean {
     return false;
   }
   const foreignJob = findRunningJob((job) => (job.kind === "draft" || job.kind === "thumbnails") && !run.jobs.has(job));
-  const foreignLease = [...(globalThis.__draftImageLocks__?.values() ?? [])].some((lease) => !run.leases.has(lease));
+  const foreignLease = draftImageLeases().some((lease) => !run.leases.has(lease));
   if (foreignJob || foreignLease || runningPublishJob()) {
     run.paused = true;
     logOperation({ kind: "images", status: "warn", message: "다른 생성·발행 작업이 있어 나머지 생성은 다음 실행으로 미룹니다." });
@@ -843,7 +864,7 @@ async function drainOwnedGeneration(run: GenerationRun) {
   await Promise.all([...run.jobs].filter((job) => job.status === "running").map((job) =>
     waitForJobFinal(job, { rejectOnError: false, rejectOnCancel: false })
   ));
-  while ([...(globalThis.__draftImageLocks__?.values() ?? [])].some((lease) => run.leases.has(lease))) {
+  while (draftImageLeases().some((lease) => run.leases.has(lease))) {
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -881,7 +902,7 @@ async function generateSelectedTopics(
         if (!result.created) { run.paused = true; return; }
         job = result.job;
         run.jobs.add(job);
-        const lease = globalThis.__draftImageLocks__?.get(draft.draft_id);
+        const lease = currentDraftImageLease(draft.draft_id);
         if (lease) run.leases.add(lease);
         await services.waitForGenerationJob(job, 13 * 60 * 1000, `이미지(draft ${draft.draft_id})`);
         if (reviewCompletionIssues(id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않았습니다.");
@@ -964,7 +985,7 @@ function isPublishJobSummary(value: unknown): value is PublishJobSummary {
   );
 }
 
-// 다른 계정 인스턴스가 네이버 작업(기기 락) 중이면 이 만큼까지 기다렸다가 예약 등록한다.
+// 다른 계정이 네이버 작업 중이면 이 만큼까지 기다렸다가 예약 등록한다(네이버 작업은 한 번에 한 계정).
 // 글 생성까지 끝낸 하루치 자동 운전을 남의 계정 하트 몇 분 때문에 통째로 실패시키지 않으려는 것.
 // 같은 프로세스 안의 충돌(수동 발행 등)은 기다리지 않는다 — 예전과 같이 실패로 기록한다.
 const FOREIGN_LOCK_WAIT_MS = 45 * 60 * 1000;
@@ -1020,8 +1041,11 @@ function selfBaseUrl(): string {
   return `http://127.0.0.1:${port}`;
 }
 
+// 자기호출도 계정을 실어 보낸다 — 계정이 둘 이상이면 계정 없는 API 호출은 400이다.
 function selfFetch(pathname: string, init?: RequestInit): Promise<Response> {
-  return fetch(`${selfBaseUrl()}${pathname}`, init);
+  const url = new URL(pathname, selfBaseUrl());
+  url.searchParams.set("account", currentAccountKey());
+  return fetch(url, init);
 }
 
 async function safeText(res: Response): Promise<string> {

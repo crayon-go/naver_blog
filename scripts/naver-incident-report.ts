@@ -7,6 +7,7 @@
 //
 // 시각은 전부 KST로 찍는다(DB는 UTC 저장).
 
+import "./_account-arg";
 import { db } from "../src/lib/db";
 import { listNaverIncidents } from "../src/lib/naver-incident";
 import { naverActivityByMinute, summarizeNaverActivity } from "../src/lib/naver-activity-log";

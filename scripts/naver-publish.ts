@@ -17,6 +17,7 @@
 //   --check-only   브라우저 실행 없이 로컬 입력/파일 점검 (DB 초기화는 수행)
 //   --help         도움말
 
+import "./_account-arg";
 import { db } from "../src/lib/db";
 import { requireBlogId } from "../src/lib/blog-identity";
 import type { BodyImagesPayload } from "../src/lib/db";

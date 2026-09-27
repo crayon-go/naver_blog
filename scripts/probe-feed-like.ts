@@ -1,5 +1,6 @@
 // 이웃새글 피드(BlogHome) 공감 위젯 구조 확인 (읽기 전용 — 클릭 안 함).
 // 실행: npx tsx scripts/probe-feed-like.ts
+import "./_account-arg";
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { sessionPath } from "../src/lib/data-path";
