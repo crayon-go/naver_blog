@@ -18,6 +18,7 @@
 //   --draft N    특정 draft.id만 (테스트용)
 
 import "./_account-arg";
+import { withNaverCliLock } from "./_naver-cli-lock";
 import { db } from "../src/lib/db";
 import { requireBlogId } from "../src/lib/blog-identity";
 import { recordRelatedLinkUsage, selectRelatedPosts } from "../src/lib/related-posts";
@@ -151,7 +152,7 @@ async function main() {
   console.log(`\n완료 — 적용 ${applied} / 건너뜀 ${skipped} / 실패 ${failed}`);
 }
 
-main().catch((err) => {
+withNaverCliLock("backfill-related-posts", "터미널 관련글 소급 수정", main).catch((err) => {
   console.error(err instanceof Error ? err.stack ?? err.message : String(err));
   process.exitCode = 1;
 });

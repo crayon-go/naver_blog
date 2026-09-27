@@ -18,6 +18,7 @@
 //   --help         도움말
 
 import "./_account-arg";
+import { withNaverCliLock } from "./_naver-cli-lock";
 import { db } from "../src/lib/db";
 import { requireBlogId } from "../src/lib/blog-identity";
 import type { BodyImagesPayload } from "../src/lib/db";
@@ -310,7 +311,7 @@ function inspectImages(bodyMd: string, payload: string | null) {
   };
 }
 
-main().catch((e) => {
+withNaverCliLock("naver-publish", "터미널 발행", main).catch((e) => {
   console.error(e);
   process.exit(1);
 });

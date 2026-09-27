@@ -23,6 +23,7 @@
 //   }
 
 import "./_account-arg";
+import { withNaverCliLock } from "./_naver-cli-lock";
 import { chromium } from "playwright";
 import { requireBlogId } from "../src/lib/blog-identity";
 import path from "node:path";
@@ -178,7 +179,7 @@ async function main() {
   await browser.close();
 }
 
-main().catch((err) => {
+withNaverCliLock("naver-categories", "터미널 카테고리 수집", main).catch((err) => {
   console.error("[naver-categories] 실패:", err);
   process.exit(1);
 });

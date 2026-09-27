@@ -18,6 +18,7 @@
 // nid.naver.com/nidlogin.login 경로로 리디렉트되면 로그인 안 된 상태.
 
 import "./_account-arg";
+import { withNaverCliLock } from "./_naver-cli-lock";
 import { chromium } from "playwright";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -134,7 +135,7 @@ async function main() {
   await browser.close();
 }
 
-main().catch((err) => {
+withNaverCliLock("naver-login", "터미널 수동 로그인", main).catch((err) => {
   console.error("[naver-login] 실패:", err);
   process.exit(1);
 });

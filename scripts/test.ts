@@ -5730,6 +5730,46 @@ async function testAccountContext() {
         releaseNaverOperation(mine);
       });
 
+      // 작업 안에서 다른 계정으로 넘어가면 재진입으로 얹히지 않는다.
+      const outer = runWithAccount("main_blog", () => tryAcquireNaverOperation("publish", "발행"));
+      assert.ok(outer);
+      await runWithAccount("main_blog", () =>
+        runWithNaverOperation(outer, async () => {
+          assert.ok(tryAcquireNaverOperation("publish-nested", "중첩")?.reentrant, "같은 계정은 재진입");
+          assert.equal(
+            runWithAccount("second_blog", () => tryAcquireNaverOperation("publish", "발행")),
+            null,
+            "다른 계정은 재진입으로 얹히지 않는다"
+          );
+        })
+      );
+
+      // 프로세스 간 표지: 락을 쥐면 기기 공용 파일에 적고 풀면 지운다. 다른 살아 있는 프로세스의
+      // 표지가 있으면(터미널 스크립트) 서버도 락을 못 잡는다. 죽은 pid 표지는 무시한다.
+      const markerFile = path.join(dir, "session", "naver-operation.json");
+      const held = runWithAccount("second_blog", () => tryAcquireNaverOperation("naver-login", "로그인"));
+      assert.ok(held);
+      const written = JSON.parse(await fs.readFile(markerFile, "utf8"));
+      assert.equal(written.pid, process.pid);
+      assert.equal(written.account, "second_blog");
+      releaseNaverOperation(held);
+      await assert.rejects(fs.access(markerFile), "풀면 표지를 지운다");
+      await fs.writeFile(
+        markerFile,
+        JSON.stringify({ pid: process.ppid, owner: "cli:naver-login", label: "터미널 수동 로그인", account: "second_blog", startedAt: Date.now() })
+      );
+      runWithAccount("main_blog", () => {
+        assert.equal(tryAcquireNaverOperation("publish", "발행"), null, "다른 프로세스가 작업 중이면 못 잡는다");
+        assert.equal(naverConflictLabel(), "다른 계정 second_blog의 터미널 수동 로그인(다른 프로세스)");
+      });
+      await fs.writeFile(
+        markerFile,
+        JSON.stringify({ pid: 2 ** 22 + 12345, owner: "cli:naver-login", label: "죽은 작업", account: null, startedAt: Date.now() })
+      );
+      const afterDead = runWithAccount("main_blog", () => tryAcquireNaverOperation("publish", "발행"));
+      assert.ok(afterDead, "죽은 프로세스의 표지는 무시한다");
+      releaseNaverOperation(afterDead);
+
       // 교차 중복: 상대 블로그의 살아 있는 주제만 읽는다.
       runWithAccount("main_blog", () => {
         db().prepare("INSERT INTO topics (title, keyword, category, status) VALUES (?, ?, ?, ?)")

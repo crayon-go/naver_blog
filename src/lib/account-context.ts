@@ -75,6 +75,11 @@ export function accountRegistryPath(): string {
   return path.join(defaultRoots().dataDir, "accounts.json");
 }
 
+/** 계정과 무관한 기기 공용 상태 파일(예: 프로세스 간 네이버 작업 표지). 기본 세션 폴더에 둔다. */
+export function machineStatePath(name: string): string {
+  return path.join(defaultRoots().sessionDir, name);
+}
+
 function defaultAccount(): Account {
   const blogId = process.env.NAVER_BLOG_ID?.trim().toLowerCase() || null;
   const blogName = process.env.NAVER_BLOG_NAME?.trim() || null;

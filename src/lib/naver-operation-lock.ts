@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { currentAccountKeyOrNull } from "./account-context";
+import fs from "node:fs";
+import { currentAccountKeyOrNull, machineStatePath } from "./account-context";
 
 export interface NaverOperation {
   id: symbol;
@@ -41,6 +42,78 @@ declare global {
 
 const context = new AsyncLocalStorage<NaverOperation>();
 
+// 프로세스 간 표지(2026-09-27). 위 락은 대시보드 서버 메모리에만 있어서 터미널 스크립트
+// (npm run naver:login -- --account <key> 등)는 서버가 다른 계정으로 네이버를 조작 중인지 모르고,
+// 서버도 터미널 작업을 모른다 — 한 기기에서 두 계정이 동시에 네이버를 건드리게 된다.
+// 그래서 락을 새로 잡을 때 기기 공용 파일에 pid·계정·작업을 적고, 다른 살아 있는 프로세스의 표지가
+// 있으면 바쁜 것으로 본다. 죽은 pid·STALE_AFTER_MS 넘은 표지는 무시한다(강제 종료로 남은 파일).
+interface OperationMarker {
+  pid: number;
+  owner: string;
+  label: string;
+  account: string | null;
+  startedAt: number;
+}
+
+function markerEnabled(): boolean {
+  // 격리하지 않은 테스트가 실제 세션 폴더에 표지를 쓰면 돌고 있는 대시보드와 서로 막는다.
+  return !(process.env.NODE_ENV === "test" && !process.env.NAVER_SESSION_DIR);
+}
+
+function markerFile(): string {
+  return machineStatePath("naver-operation.json");
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** 다른 프로세스가 네이버 작업 중이면 그 표지. 이 프로세스 것·죽은 것·오래된 것은 null. */
+export function foreignNaverOperation(nowMs = Date.now()): OperationMarker | null {
+  if (!markerEnabled()) return null;
+  let marker: OperationMarker;
+  try {
+    marker = JSON.parse(fs.readFileSync(markerFile(), "utf8")) as OperationMarker;
+  } catch {
+    return null;
+  }
+  if (!Number.isInteger(marker.pid) || marker.pid === process.pid) return null;
+  if (nowMs - marker.startedAt >= STALE_AFTER_MS || !pidAlive(marker.pid)) return null;
+  return marker;
+}
+
+function writeMarker(operation: NaverOperation): void {
+  if (!markerEnabled()) return;
+  const marker: OperationMarker = {
+    pid: process.pid,
+    owner: operation.owner,
+    label: operation.label,
+    account: operation.account ?? null,
+    startedAt: operation.startedAt,
+  };
+  try {
+    fs.mkdirSync(machineStatePath(""), { recursive: true });
+    fs.writeFileSync(markerFile(), JSON.stringify(marker), { mode: 0o600 });
+  } catch (error) {
+    console.warn(`[naver-lock] 작업 표지를 못 썼습니다: ${String(error)}`);
+  }
+}
+
+function clearMarker(): void {
+  if (!markerEnabled()) return;
+  try {
+    const marker = JSON.parse(fs.readFileSync(markerFile(), "utf8")) as OperationMarker;
+    if (marker.pid === process.pid) fs.rmSync(markerFile(), { force: true });
+  } catch {
+    // 없거나 깨졌으면 지울 것도 없다.
+  }
+}
+
 export class NaverOperationBusyError extends Error {
   constructor(public readonly operation: NaverOperation) {
     super(`다른 네이버 작업(${operation.label})이 실행 중입니다.`);
@@ -57,6 +130,7 @@ function reclaimStaleOperation(nowMs: number): NaverOperation | null {
   const active = globalThis.__naverOperation__;
   if (!active || nowMs - active.startedAt < STALE_AFTER_MS) return null;
   globalThis.__naverOperation__ = undefined;
+  clearMarker();
   console.warn(
     `[naver-lock] 멈춘 작업 락 회수: ${active.label}(${active.owner}), ` +
       `${Math.round((nowMs - active.startedAt) / 60_000)}분 경과`
@@ -69,13 +143,15 @@ export function tryAcquireNaverOperation(
   label: string,
   opts?: { sharedGroup?: string }
 ): NaverOperationLease | null {
+  const account = currentAccountKeyOrNull();
   const activeContext = context.getStore();
   if (activeContext && globalThis.__naverOperation__ === activeContext) {
-    return { operation: activeContext, reentrant: true };
+    // 작업 안에서 다른 계정 컨텍스트로 넘어가 네이버 작업을 잡으면 그 계정 작업이 이 락에 얹혀
+    // 돌게 된다 — 재진입은 같은 계정일 때만 허용한다.
+    return activeContext.account === account ? { operation: activeContext, reentrant: true } : null;
   }
   reclaimStaleOperation(Date.now());
 
-  const account = currentAccountKeyOrNull();
   const active = globalThis.__naverOperation__;
   if (active) {
     // 같은 계정의 같은 공유 그룹이면 함께 탄다 — holders만 올리고 stale 타이머를 갱신.
@@ -87,6 +163,7 @@ export function tryAcquireNaverOperation(
     }
     return null;
   }
+  if (foreignNaverOperation()) return null;
 
   const operation: NaverOperation = {
     id: Symbol(owner),
@@ -98,6 +175,7 @@ export function tryAcquireNaverOperation(
     account,
   };
   globalThis.__naverOperation__ = operation;
+  writeMarker(operation);
   return { operation, reentrant: false };
 }
 
@@ -107,7 +185,10 @@ export function releaseNaverOperation(lease: NaverOperationLease): void {
   const active = globalThis.__naverOperation__;
   if (active !== lease.operation) return;
   active.holders -= 1;
-  if (active.holders <= 0) globalThis.__naverOperation__ = undefined;
+  if (active.holders <= 0) {
+    globalThis.__naverOperation__ = undefined;
+    clearMarker();
+  }
 }
 
 export interface NaverOperationBlocker {
@@ -121,8 +202,18 @@ export interface NaverOperationBlocker {
 /** 지금 네이버 작업을 막고 있는 것. 다른 계정의 작업이면 account가 붙는다. */
 export function currentNaverBlocker(): NaverOperationBlocker | null {
   const active = globalThis.__naverOperation__;
-  if (!active) return null;
   const mine = currentAccountKeyOrNull();
+  if (!active) {
+    const foreign = foreignNaverOperation();
+    if (!foreign) return null;
+    // 다른 프로세스(터미널 스크립트나 다른 서버). 계정이 같아도 이 서버의 작업이 아니다.
+    return {
+      label: `${foreign.label}(다른 프로세스)`,
+      owner: foreign.owner,
+      startedAt: foreign.startedAt,
+      ...(foreign.account && foreign.account !== mine ? { account: foreign.account } : {}),
+    };
+  }
   const foreign = active.account && active.account !== mine ? active.account : undefined;
   return { label: active.label, owner: active.owner, startedAt: active.startedAt, ...(foreign ? { account: foreign } : {}) };
 }
@@ -156,7 +247,15 @@ export async function runNaverOperation<T>(
 ): Promise<T> {
   const lease = tryAcquireNaverOperation(owner, label, opts);
   if (!lease) {
-    const active = globalThis.__naverOperation__!;
+    const blocker = currentNaverBlocker();
+    const active: NaverOperation = globalThis.__naverOperation__ ?? {
+      id: Symbol(blocker?.owner ?? "unknown"),
+      owner: blocker?.owner ?? "unknown",
+      label: blocker?.label ?? "네이버 작업",
+      startedAt: blocker?.startedAt ?? Date.now(),
+      holders: 1,
+      account: blocker?.account ?? null,
+    };
     throw new NaverOperationBusyError({ ...active, label: naverConflictLabel(active.label) });
   }
   return runWithNaverOperation(lease, task);
