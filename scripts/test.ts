@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
+import { __testOrderDraftsForCategoryDiversity, __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
 import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
@@ -229,6 +229,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "scheduler: skips past slots and keeps 10-minute grid", fn: testSchedulerSlots },
   { name: "scheduler: spreads 6 posts across windows with a 60-minute floor", fn: testSchedulerSixPerDay },
   { name: "scheduler: fills gaps left by existing late reservations", fn: testSchedulerRespectsExistingTimes },
+  { name: "scheduler: keeps categories distinct per day for per-category stock", fn: testSchedulerCategoryPerDay },
   { name: "markdown: extracts headings and splits intro/body blocks", fn: testMarkdownBlocks },
   { name: "markdown: renders naver-friendly HTML", fn: testMarkdownHtml },
   { name: "markdown: normalizes generated draft markdown", fn: testMarkdownNormalize },
@@ -1019,6 +1020,39 @@ function testSchedulerRespectsExistingTimes() {
       }
     }
   }
+}
+
+function testSchedulerCategoryPerDay() {
+  // '새 글 준비'는 카테고리 순서대로 초안을 만든다 — 몸3·가이드3·마음1·꿈1·부모3·리빙3 = 14건.
+  const blocks: [string, number][] = [["몸", 3], ["가이드", 3], ["마음", 1], ["꿈", 1], ["부모", 3], ["리빙", 3]];
+  const drafts = blocks.flatMap(([category, n]) => Array.from({ length: n }, () => category))
+    .map((category, i) => ({ draft_id: i + 1, topic_id: i + 1, category }));
+  const slots = Array.from({ length: 15 }, (_, i) => ({
+    scheduledAt: new Date(2026, 0, 2 + Math.floor(i / 3), 8 + (i % 3) * 5, 0, 0, 0),
+    slotKind: "morning" as const,
+  }));
+  const check = (initial: Map<string, Set<string>>) => {
+    const ordered = __testOrderDraftsForCategoryDiversity(drafts, slots, initial);
+    assert.equal(ordered.length, 14);
+    const byDay = new Map<number, string[]>();
+    ordered.forEach((draft, i) => {
+      const day = slots[i].scheduledAt.getDate();
+      byDay.set(day, [...(byDay.get(day) ?? []), draft.category]);
+    });
+    for (const [day, categories] of byDay) {
+      const all = [...(initial.get(`2026-01-${String(day).padStart(2, "0")}`) ?? []), ...categories];
+      assert.equal(new Set(all).size, all.length, `${day}일 카테고리 겹침: ${all.join(",")}`);
+    }
+    // 같은 카테고리 안에서는 오래된 초안이 먼저 나간다.
+    for (const [category] of blocks) {
+      const ids = ordered.filter((draft) => draft.category === category).map((draft) => draft.draft_id);
+      assert.deepEqual(ids, [...ids].sort((a, b) => a - b), category);
+    }
+    return byDay;
+  };
+  check(new Map());
+  // 첫날에 이미 리빙 예약이 있으면 그날은 리빙을 피한다.
+  check(new Map([["2026-01-02", new Set(["리빙"])]]));
 }
 
 function testMarkdownBlocks() {

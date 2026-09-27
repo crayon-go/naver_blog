@@ -254,7 +254,17 @@ function orderDraftsForCategoryDiversity<T extends DraftToSchedule>(
     if (remaining.length === 0) break;
     const day = ymd(slot.scheduledAt);
     const used = usedByDay.get(day) ?? new Set<string>();
-    let idx = remaining.findIndex((draft) => !used.has(draft.category));
+    // 그날 안 쓴 카테고리 중 남은 글이 가장 많은 카테고리의 가장 오래된 글. 동률이면 더 오래된 글.
+    // 예전엔 '안 쓴 카테고리 중 가장 오래된 글'이라 먼저 만든 카테고리가 앞 날짜를 다 가져가고,
+    // 뒤 날짜엔 남은 한두 카테고리끼리 같은 날 겹쳤다(2026-09-27 카테고리별 3건 준비 도입 후 드러남).
+    const left = new Map<string, number>();
+    for (const draft of remaining) left.set(draft.category, (left.get(draft.category) ?? 0) + 1);
+    let idx = -1;
+    for (let i = 0; i < remaining.length; i++) {
+      const category = remaining[i].category;
+      if (used.has(category)) continue;
+      if (idx < 0 || left.get(category)! > left.get(remaining[idx].category)!) idx = i;
+    }
     if (idx < 0) idx = 0;
     const [draft] = remaining.splice(idx, 1);
     ordered.push(draft);
@@ -264,6 +274,8 @@ function orderDraftsForCategoryDiversity<T extends DraftToSchedule>(
 
   return ordered;
 }
+
+export const __testOrderDraftsForCategoryDiversity = orderDraftsForCategoryDiversity;
 
 function existingCategoriesByDay(conn: ReturnType<typeof db>, now: Date): Map<string, Set<string>> {
   const rows = conn
