@@ -46,7 +46,7 @@ import { ensureNaverSession } from "./ensure-naver-session";
 import { publishReport } from "./publish-summary";
 import type { PublishScope } from "./publish-scope";
 import {
-  currentNaverOperation,
+  naverConflictLabel,
   releaseNaverOperation,
   runWithNaverOperation,
   tryAcquireNaverOperation,
@@ -91,7 +91,7 @@ export function startPublishJob(services: PublishServices = {
 
   const lease = tryAcquireNaverOperation("publish", "예약 발행");
   if (!lease) {
-    return { created: false, conflict: currentNaverOperation()?.label ?? "네이버 자동화" };
+    return { created: false, conflict: naverConflictLabel("네이버 자동화") };
   }
 
   let job: Job;

@@ -2,7 +2,6 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
-import path from "node:path";
 import fs from "node:fs/promises";
 import { createSearchFeeder, fetchLatestPostDate, gotoMobileSearch } from "./naver-search-feeder";
 import {
@@ -13,8 +12,9 @@ import {
 } from "./neighbor-job";
 import { isSafeCommentText } from "./neighbor-template-quality";
 import { INTERVAL_JITTER_MS, pickIntervalMs, waitInterval } from "./automation-interval";
+import { sessionPath } from "./data-path";
 
-const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
+const SESSION_PATH = sessionPath("naver.json");
 
 export interface NeighborRequestInput {
   keyword: string;

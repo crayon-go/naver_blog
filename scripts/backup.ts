@@ -3,8 +3,10 @@ import path from "node:path";
 import { createProjectBackup } from "./backup-utils";
 
 const ROOT = process.cwd();
-const BACKUP_ROOT = path.join(ROOT, "backups");
+// 계정별 인스턴스는 백업 폴더도 나눈다(scripts/with-account.ts가 NAVER_BACKUP_DIR 지정).
+const BACKUP_ROOT = process.env.NAVER_BACKUP_DIR ? path.resolve(process.env.NAVER_BACKUP_DIR) : path.join(ROOT, "backups");
 const DATA_DIR = process.env.NAVER_BLOG_DATA_DIR;
+const SESSION_DIR = process.env.NAVER_SESSION_DIR;
 const REGULAR_BACKUP_NAME = /^\d{8}-\d{6}$/;
 
 async function main() {
@@ -16,7 +18,7 @@ async function main() {
 
   const keep = readNumberArg("--keep") ?? 20;
   const backupDir = path.join(BACKUP_ROOT, timestamp());
-  const manifest = await createProjectBackup({ root: ROOT, backupDir, dataDir: DATA_DIR });
+  const manifest = await createProjectBackup({ root: ROOT, backupDir, dataDir: DATA_DIR, sessionDir: SESSION_DIR });
   // Creation returns only after DB integrity and manifest checks pass.
   await pruneOldBackups(keep);
 

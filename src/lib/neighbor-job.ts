@@ -30,7 +30,7 @@ import { logOperation } from "./operation-log";
 import { ensureNaverSession } from "./ensure-naver-session";
 import { db } from "./db";
 import {
-  currentNaverOperation,
+  naverConflictLabel,
   NEIGHBOR_SHARED_GROUP,
   releaseNaverOperation,
   runWithNaverOperation,
@@ -96,7 +96,7 @@ export function startNeighborJob(
   if (!lease) {
     return {
       created: false,
-      conflict: currentNaverOperation()?.label ?? "네이버 자동화",
+      conflict: naverConflictLabel("네이버 자동화"),
     };
   }
 

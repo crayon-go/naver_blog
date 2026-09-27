@@ -4,10 +4,10 @@
 // 실행: npx tsx scripts/probe-buddyadd-text.ts [keyword] [개수]
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
-import path from "node:path";
 import { db } from "../src/lib/db";
+import { sessionPath } from "../src/lib/data-path";
 
-const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
+const SESSION_PATH = sessionPath("naver.json");
 const keyword = process.argv[2] ?? "중년 건강";
 const count = Number(process.argv[3] ?? 5);
 

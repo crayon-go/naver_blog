@@ -10,6 +10,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { applyTitleOverlay } from "./thumbnail-overlay";
 import { resolveAzureImageConfig } from "./azure-image-config";
+import { dataPath } from "./data-path";
 
 const FETCH_TIMEOUT = 30_000;
 // gpt-image-1.5: 보통 30~60초/장. 안전 여유 2분.
@@ -363,7 +364,7 @@ async function saveThumbnailFile(
   buf: Buffer
 ): Promise<string> {
   const safeId = id.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const dir = path.join(process.cwd(), "data", "thumbnails", String(draftId));
+  const dir = dataPath("thumbnails", String(draftId));
   await fs.mkdir(dir, { recursive: true });
   const fileName = `${safeId}.${ext}`;
   await fs.writeFile(path.join(dir, fileName), buf);

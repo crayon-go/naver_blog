@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs/promises";
-import path from "node:path";
+import { dataPath } from "@/lib/data-path";
 
 export async function GET(
   _req: Request,
@@ -11,7 +11,7 @@ export async function GET(
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
-  const filePath = path.join(process.cwd(), "data", "thumbnails", id, file);
+  const filePath = dataPath("thumbnails", id, file);
   try {
     const data = await fs.readFile(filePath);
     const contentType = file.endsWith(".png") ? "image/png" : "image/jpeg";

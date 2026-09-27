@@ -1,0 +1,14 @@
+{
+  "accounts": [
+    { "key": "main", "default": true, "port": 3200, "label": "기본 블로그" },
+    {
+      "key": "second",
+      "port": 3201,
+      "label": "두 번째 블로그",
+      "blogId": "<blog.naver.com/ 뒤의 ID>",
+      "blogName": "<한글 필명>",
+      "greeting": "",
+      "distDir": ".next-alt-1"
+    }
+  ]
+}

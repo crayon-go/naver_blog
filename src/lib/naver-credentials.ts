@@ -14,8 +14,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { sessionPath } from "./data-path";
 
-const SESSION_DIR = path.join(process.cwd(), ".playwright-session");
+const SESSION_DIR = sessionPath();
 const ENC_PATH = path.join(SESSION_DIR, "credential.enc");
 const KEY_PATH = path.join(SESSION_DIR, "credential.key");
 

@@ -28,9 +28,10 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { ensureNaverSession } from "../src/lib/ensure-naver-session";
 import { chromiumLaunchOptions, desktopContextOptions } from "../src/lib/browser-ua";
+import { dataPath, sessionPath } from "../src/lib/data-path";
 
-const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
-const OUTPUT_PATH = path.join(process.cwd(), "data", "naver-category-map.json");
+const SESSION_PATH = sessionPath("naver.json");
+const OUTPUT_PATH = dataPath("naver-category-map.json");
 
 
 interface CategoryFormView {

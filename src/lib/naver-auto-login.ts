@@ -34,8 +34,9 @@ import { getCredentials } from "./naver-credentials";
 import { NAVER_SESSION_PATH, readSessionStateWithoutAuth } from "./naver-session";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount } from "./naver-account-identity";
+import { sessionPath } from "./data-path";
 
-const SESSION_DIR = path.join(process.cwd(), ".playwright-session");
+const SESSION_DIR = sessionPath();
 const BACKOFF_PATH = path.join(SESSION_DIR, "login-backoff.json");
 
 const LOGIN_URL = "https://nid.naver.com/nidlogin.login";

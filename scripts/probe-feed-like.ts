@@ -2,9 +2,9 @@
 // 실행: npx tsx scripts/probe-feed-like.ts
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
-import path from "node:path";
+import { sessionPath } from "../src/lib/data-path";
 
-const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
+const SESSION_PATH = sessionPath("naver.json");
 
 async function main() {
   const browser = await chromium.launch(chromiumLaunchOptions(true));

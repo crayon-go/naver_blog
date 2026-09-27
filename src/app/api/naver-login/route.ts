@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { runAutoLogin, autoLoginCooldownMs } from "@/lib/naver-auto-login";
 import { getCredentialStatus } from "@/lib/naver-credentials";
 import {
-  currentNaverOperation,
+  currentNaverBlocker,
+  naverConflictLabel,
   runWithNaverOperation,
   tryAcquireNaverOperation,
 } from "@/lib/naver-operation-lock";
@@ -20,15 +21,20 @@ export async function GET() {
   // UI가 버튼 상태를 정하는 데 쓰는 값만. 비밀번호는 saved 여부로만 노출.
   // blockedBy: 로그인이 아닌 다른 네이버 작업이 락을 쥐고 있을 때 그 정체와 경과 시간.
   // 이게 없으면 재로그인이 409로 막힐 때 화면에는 이유가 안 보인다(2026-07-26).
-  const active = currentNaverOperation();
-  const isLogin = active?.owner === "naver-login";
+  // 다른 계정 인스턴스가 쥔 기기 락도 여기 잡힌다 — 그 계정 작업이 끝나야 로그인할 수 있다.
+  const active = currentNaverBlocker();
+  const isLogin = !active?.account && active?.owner === "naver-login";
   return NextResponse.json({
     hasCredentials: getCredentialStatus().saved,
     cooldownMs: autoLoginCooldownMs(Date.now()),
     running: isLogin,
     blockedBy:
       active && !isLogin
-        ? { label: active.label, owner: active.owner, elapsedMs: Date.now() - active.startedAt }
+        ? {
+            label: active.account ? `다른 계정 ${active.account}의 ${active.label}` : active.label,
+            owner: active.owner,
+            elapsedMs: Date.now() - active.startedAt,
+          }
         : null,
   });
 }
@@ -37,7 +43,7 @@ export async function POST() {
   const lease = tryAcquireNaverOperation("naver-login", "네이버 로그인");
   if (!lease) {
     return NextResponse.json(
-      { ok: false, code: "running", message: `다른 네이버 작업(${currentNaverOperation()?.label ?? "자동화"})이 진행 중입니다.` },
+      { ok: false, code: "running", message: `다른 네이버 작업(${naverConflictLabel()})이 진행 중입니다.` },
       { status: 409 }
     );
   }

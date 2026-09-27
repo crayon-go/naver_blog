@@ -6,7 +6,7 @@ import { resolveNaverCategoryNo } from "@/lib/naver-categories";
 import { ensureNaverSession } from "@/lib/ensure-naver-session";
 import { reviewCompletionIssues } from "@/lib/topic-state";
 import {
-  currentNaverOperation,
+  naverConflictLabel,
   runWithNaverOperation,
   tryAcquireNaverOperation,
 } from "@/lib/naver-operation-lock";
@@ -33,7 +33,7 @@ export async function GET() {
   const lease = tryAcquireNaverOperation("publish-preflight", "발행 사전 점검");
   if (!lease) {
     return NextResponse.json(
-      { error: `다른 네이버 작업(${currentNaverOperation()?.label ?? "자동화"})이 실행 중입니다.` },
+      { error: `다른 네이버 작업(${naverConflictLabel()})이 실행 중입니다.` },
       { status: 409 }
     );
   }

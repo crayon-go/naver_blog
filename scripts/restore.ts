@@ -3,8 +3,10 @@ import path from "node:path";
 import { restoreProjectBackup } from "./backup-utils";
 
 const ROOT = process.cwd();
-const BACKUP_ROOT = path.join(ROOT, "backups");
+// 계정별 인스턴스는 백업 폴더도 나눈다(scripts/with-account.ts가 NAVER_BACKUP_DIR 지정).
+const BACKUP_ROOT = process.env.NAVER_BACKUP_DIR ? path.resolve(process.env.NAVER_BACKUP_DIR) : path.join(ROOT, "backups");
 const DATA_DIR = process.env.NAVER_BLOG_DATA_DIR;
+const SESSION_DIR = process.env.NAVER_SESSION_DIR;
 
 async function main() {
   const args = process.argv.slice(2);
@@ -30,6 +32,7 @@ async function main() {
     backupDir,
     safetyBackupDir,
     dataDir: DATA_DIR,
+    sessionDir: SESSION_DIR,
   });
 
   console.log(`복구 완료: ${path.relative(ROOT, backupDir)}`);

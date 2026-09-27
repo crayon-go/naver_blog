@@ -8,7 +8,6 @@
 // 실행: npx tsx --env-file=.env.local scripts/probe-comment-rotation.ts
 import { chromium } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
-import path from "node:path";
 import { db } from "../src/lib/db";
 import { collectMyBuddyIds, findLatestPost } from "../src/lib/naver-neighbor-comment";
 import {
@@ -19,8 +18,9 @@ import {
   orderByRotation,
   saveBuddyRoster,
 } from "../src/lib/neighbor-comment-rotation";
+import { sessionPath } from "../src/lib/data-path";
 
-const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
+const SESSION_PATH = sessionPath("naver.json");
 const MOBILE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 

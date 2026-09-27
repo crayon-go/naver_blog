@@ -26,9 +26,11 @@ import { ensureKeepLoginChecked } from "../src/lib/naver-auto-login";
 import { readSessionStateWithoutAuth } from "../src/lib/naver-session";
 import { blogIdOrNull } from "../src/lib/blog-identity";
 import { maskBlogId, matchNaverAccount } from "../src/lib/naver-account-identity";
+import { sessionPath } from "../src/lib/data-path";
 
-const SESSION_DIR = path.join(process.cwd(), ".playwright-session");
-const SESSION_PATH = path.join(SESSION_DIR, "naver.json");
+// 계정별 인스턴스(scripts/with-account.ts)는 NAVER_SESSION_DIR로 세션 폴더를 나눈다.
+const SESSION_DIR = sessionPath();
+const SESSION_PATH = sessionPath("naver.json");
 
 const LOGIN_URL = "https://nid.naver.com/nidlogin.login";
 // MyBlog.naver는 로그인한 계정의 블로그로 리다이렉트한다 — 도착 주소로 계정을 확인한다.

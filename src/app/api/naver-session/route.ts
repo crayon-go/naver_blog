@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import fs from "node:fs";
 import { NAVER_SESSION_PATH, verifyNaverLogin } from "@/lib/naver-session";
 import { autoLoginLockReason } from "@/lib/naver-auto-login";
-import { currentNaverOperation, runWithNaverOperation, tryAcquireNaverOperation } from "@/lib/naver-operation-lock";
+import { naverConflictLabel, runWithNaverOperation, tryAcquireNaverOperation } from "@/lib/naver-operation-lock";
 
 // 저장된 네이버 세션(storageState) 상태.
 //   GET  — 파일 메타만(브라우저 ❌): 저장 시각, NID_AUT 만기, 자동 로그인 잠금 사유.
@@ -49,7 +49,7 @@ export async function POST() {
   const lease = tryAcquireNaverOperation("naver-session-verify", "세션 확인");
   if (!lease) {
     return NextResponse.json(
-      { ok: false, detail: `다른 네이버 작업(${currentNaverOperation()?.label ?? "자동화"})이 진행 중입니다.` },
+      { ok: false, detail: `다른 네이버 작업(${naverConflictLabel()})이 진행 중입니다.` },
       { status: 409 }
     );
   }

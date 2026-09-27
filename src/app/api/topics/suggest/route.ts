@@ -54,6 +54,7 @@ import {
   selectDiverseTopicPortfolio,
 } from "@/lib/topic-diversity";
 import { loadRecentDiversityProfile } from "@/lib/topic-diversity-store";
+import { collectPeerTopics } from "@/lib/peer-topics";
 import { activeEditorialFocus, focusSuggestionInstructions, isEditorialFocusTopic, selectEditorialFocus } from "@/lib/editorial-focus";
 
 // 데이터랩(Playwright) + 자동완성 + LLM이라 넉넉히.
@@ -220,13 +221,24 @@ export async function POST(req: Request) {
 
     // 근접 중복 하드 차단 — 사실상 같은 제목/키워드의 재발행이 유사문서 필터를 부른다.
     // 기존 전체 토픽 + 이번 배치 내 상호 중복을 모두 검사한다.
-    const dedupePool: { title: string; keyword: string | null }[] = existing.map((t) => ({ title: t.title, keyword: t.keyword }));
+    // 같은 기기의 다른 블로그 계정이 다룬 주제도 넣는다(교차 중복 차단, peer-topics.ts).
+    const peerTopics = collectPeerTopics();
+    const peerTitleAccount = new Map(peerTopics.map((t) => [t.title, t.account]));
+    const dedupePool: { title: string; keyword: string | null }[] = [
+      ...existing.map((t) => ({ title: t.title, keyword: t.keyword })),
+      ...peerTopics.map((t) => ({ title: t.title, keyword: t.keyword })),
+    ];
     const deduped: Suggestion[] = [];
     const rejected: { title: string; against: string; reason: string }[] = [];
     for (const s of suggestions) {
       const match = findNearDuplicate({ title: s.title, keyword: s.keyword || null }, dedupePool);
       if (match) {
-        rejected.push({ title: s.title, against: match.existingTitle, reason: match.reason });
+        const peer = peerTitleAccount.get(match.existingTitle);
+        rejected.push({
+          title: s.title,
+          against: peer ? `[${peer}] ${match.existingTitle}` : match.existingTitle,
+          reason: match.reason,
+        });
         continue;
       }
       deduped.push(s);

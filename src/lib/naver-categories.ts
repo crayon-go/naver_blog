@@ -8,7 +8,7 @@
 //   - 일치 없음 → defaultCategoryNo로 폴백.
 
 import fs from "node:fs";
-import path from "node:path";
+import { dataPath } from "./data-path";
 
 interface NaverCategory {
   categoryNo: number;
@@ -24,7 +24,7 @@ interface NaverCategoryMap {
   categories: NaverCategory[];
 }
 
-const MAP_PATH = path.join(process.cwd(), "data", "naver-category-map.json");
+const MAP_PATH = dataPath("naver-category-map.json");
 
 let _cached: NaverCategoryMap | null = null;
 

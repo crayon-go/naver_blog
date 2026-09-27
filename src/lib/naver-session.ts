@@ -5,9 +5,9 @@ import { recordNaverIncident } from "./naver-incident";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount, stripAuthCookies } from "./naver-account-identity";
 import fs from "node:fs";
-import path from "node:path";
+import { sessionPath } from "./data-path";
 
-export const NAVER_SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
+export const NAVER_SESSION_PATH = sessionPath("naver.json");
 
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
 

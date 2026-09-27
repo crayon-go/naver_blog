@@ -7,7 +7,7 @@ import { logOperation } from "@/lib/operation-log";
 import { getNeighborActivitySummary } from "@/lib/neighbor-activity-summary";
 import { neighborRotationStatus } from "@/lib/neighbor-comment-rotation";
 import {
-  currentNaverOperation,
+  naverConflictLabel,
   NEIGHBOR_SHARED_GROUP,
   runWithNaverOperation,
   tryAcquireNaverOperation,
@@ -55,7 +55,7 @@ export async function POST() {
   });
   if (!lease) {
     return NextResponse.json(
-      { error: `다른 네이버 작업(${currentNaverOperation()?.label ?? "자동화"})이 실행 중입니다.` },
+      { error: `다른 네이버 작업(${naverConflictLabel()})이 실행 중입니다.` },
       { status: 409 }
     );
   }

@@ -25,7 +25,7 @@ import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
 import { selectRelatedPosts } from "../src/lib/related-posts";
 import { publishToNaver, type NaverPublishInput } from "../src/lib/naver-publisher";
 import { buildBodyBlocks, resolveRepresentativePath } from "../src/lib/naver-worker";
-import path from "node:path";
+import { sessionPath } from "../src/lib/data-path";
 import fs from "node:fs";
 
 interface CliArgs {
@@ -118,12 +118,12 @@ async function main() {
   const args = parseArgs();
   const conn = db();
   const checks: CheckItem[] = [];
-  const sessionPath = path.join(process.cwd(), ".playwright-session", "naver.json");
+  const sessionFile = sessionPath("naver.json");
   checks.push({
     label: "네이버 세션",
-    status: fs.existsSync(sessionPath) ? "ok" : "down",
-    detail: fs.existsSync(sessionPath)
-      ? ".playwright-session/naver.json 확인됨"
+    status: fs.existsSync(sessionFile) ? "ok" : "down",
+    detail: fs.existsSync(sessionFile)
+      ? `${sessionFile} 확인됨`
       : "세션 없음. npm run naver:login 실행 필요",
   });
 

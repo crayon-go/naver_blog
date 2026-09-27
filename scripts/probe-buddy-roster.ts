@@ -6,9 +6,9 @@
 import { chromium, type Page } from "playwright";
 import { chromiumLaunchOptions } from "../src/lib/browser-ua";
 import { requireBlogId } from "../src/lib/blog-identity";
-import path from "node:path";
+import { sessionPath } from "../src/lib/data-path";
 
-const SESSION_PATH = path.join(process.cwd(), ".playwright-session", "naver.json");
+const SESSION_PATH = sessionPath("naver.json");
 const MOBILE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 

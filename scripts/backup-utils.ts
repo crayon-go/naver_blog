@@ -34,6 +34,8 @@ interface BackupOptions {
   backupDir: string;
   reason?: string;
   dataDir?: string;
+  // 계정별 인스턴스(scripts/with-account.ts)는 세션 폴더도 따로 쓴다 — NAVER_SESSION_DIR.
+  sessionDir?: string;
 }
 
 export async function createProjectBackup(options: BackupOptions): Promise<BackupManifest> {
@@ -42,9 +44,9 @@ export async function createProjectBackup(options: BackupOptions): Promise<Backu
 
 // Only pre-restore safety snapshots may omit a DB that is already missing.
 async function createBackupSnapshot(options: BackupOptions, requireDatabase: boolean): Promise<BackupManifest> {
-  const { root, backupDir, reason, dataDir } = options;
-  const activeDataRoot = resolveDataRoot(root, dataDir);
-  const sourceDb = activeProjectPath(root, activeDataRoot, DATABASE_PATH);
+  const { root, backupDir, reason, dataDir, sessionDir } = options;
+  const roots = resolveActiveRoots(root, dataDir, sessionDir);
+  const sourceDb = activeProjectPath(roots, DATABASE_PATH);
   const hasDatabase = await exists(sourceDb);
   if (requireDatabase && !hasDatabase) throw new Error(`백업할 DB가 없습니다: ${sourceDb}`);
   if (await exists(backupDir)) throw new Error(`백업 폴더가 이미 존재합니다: ${backupDir}`);
@@ -63,7 +65,7 @@ async function createBackupSnapshot(options: BackupOptions, requireDatabase: boo
     }
 
     for (const relative of ASSET_PATHS) {
-      const source = activeProjectPath(root, activeDataRoot, relative);
+      const source = activeProjectPath(roots, relative);
       if (!(await exists(source))) {
         skipped.push(relative);
         continue;
@@ -136,9 +138,10 @@ export async function restoreProjectBackup(options: {
   safetyBackupDir: string;
   skipServerCheck?: boolean;
   dataDir?: string;
+  sessionDir?: string;
 }): Promise<{ restored: string[]; safetyBackupDir: string; safetyBackupMissingDatabase: boolean; legacyManifest: boolean }> {
-  const { root, backupDir, safetyBackupDir, skipServerCheck = false, dataDir } = options;
-  const activeDataRoot = resolveDataRoot(root, dataDir);
+  const { root, backupDir, safetyBackupDir, skipServerCheck = false, dataDir, sessionDir } = options;
+  const roots = resolveActiveRoots(root, dataDir, sessionDir);
   if (!skipServerCheck && await isLocalServerRunning()) {
     throw new Error("서버가 실행 중입니다. 서버를 종료한 뒤 복구를 다시 실행해주세요.");
   }
@@ -172,6 +175,7 @@ export async function restoreProjectBackup(options: {
       backupDir: safetyBackupDir,
       reason: "automatic safety backup before restore",
       dataDir,
+      sessionDir,
     }, false);
 
     // 선택 자산이 백업에 없었다면 현재 파일도 제거해야 백업 시점과 정확히 일치한다.
@@ -186,7 +190,7 @@ export async function restoreProjectBackup(options: {
     const installed: string[] = [];
     try {
       for (const relative of swapTargets) {
-        const destination = activeProjectPath(root, activeDataRoot, relative);
+        const destination = activeProjectPath(roots, relative);
         const rollback = path.join(rollbackRoot, relative);
         if (await exists(destination)) {
           await fs.mkdir(path.dirname(rollback), { recursive: true });
@@ -200,16 +204,16 @@ export async function restoreProjectBackup(options: {
           installed.push(relative);
         }
       }
-      assertDatabaseIntegrity(activeProjectPath(root, activeDataRoot, DATABASE_PATH));
+      assertDatabaseIntegrity(activeProjectPath(roots, DATABASE_PATH));
       removeRollback = true;
     } catch (error) {
       try {
         for (const relative of installed.reverse()) {
-          await fs.rm(activeProjectPath(root, activeDataRoot, relative), { recursive: true, force: true });
+          await fs.rm(activeProjectPath(roots, relative), { recursive: true, force: true });
         }
         for (const relative of movedOld.reverse()) {
           const rollback = path.join(rollbackRoot, relative);
-          const destination = activeProjectPath(root, activeDataRoot, relative);
+          const destination = activeProjectPath(roots, relative);
           if (!(await exists(rollback))) throw new Error(`원상복구할 원본 파일이 없습니다: ${rollback}`);
           await fs.mkdir(path.dirname(destination), { recursive: true });
           await fs.rename(rollback, destination);
@@ -320,16 +324,24 @@ function safeBackupPath(backupDir: string, relative: string): string {
   return resolved;
 }
 
-function resolveDataRoot(root: string, dataDir?: string): string {
-  return dataDir ? path.resolve(dataDir) : path.resolve(root, "data");
+interface ActiveRoots {
+  data: string;
+  session: string;
 }
 
-function activeProjectPath(root: string, dataRoot: string, canonicalPath: string): string {
+function resolveActiveRoots(root: string, dataDir?: string, sessionDir?: string): ActiveRoots {
+  return {
+    data: dataDir ? path.resolve(dataDir) : path.resolve(root, "data"),
+    session: sessionDir ? path.resolve(sessionDir) : path.resolve(root, ".playwright-session"),
+  };
+}
+
+function activeProjectPath(roots: ActiveRoots, canonicalPath: string): string {
   if (canonicalPath.startsWith("data/")) {
-    return safeChildPath(dataRoot, canonicalPath.slice("data/".length));
+    return safeChildPath(roots.data, canonicalPath.slice("data/".length));
   }
-  if (canonicalPath === ".playwright-session/naver.json") {
-    return safeChildPath(path.resolve(root), canonicalPath);
+  if (canonicalPath.startsWith(".playwright-session/")) {
+    return safeChildPath(roots.session, canonicalPath.slice(".playwright-session/".length));
   }
   throw new Error(`지원하지 않는 프로젝트 경로입니다: ${canonicalPath}`);
 }

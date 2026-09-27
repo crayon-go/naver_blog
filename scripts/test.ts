@@ -57,6 +57,7 @@ import { listTopics, syncPublishedStatus } from "../src/lib/topics-query";
 import {
   currentNaverOperation,
   NEIGHBOR_SHARED_GROUP,
+  naverConflictLabel,
   releaseNaverOperation,
   runWithNaverOperation,
   tryAcquireNaverOperation,
@@ -182,6 +183,9 @@ import {
 import type { KeywordVolume } from "../src/lib/naver-searchad";
 import { mixKeywords as mixNeighborKeywords } from "../src/lib/neighbor-keywords";
 import { loggedInBlogIdFromUrl, maskBlogId, matchNaverAccount, stripAuthCookies } from "../src/lib/naver-account-identity";
+import { accountDirectory, accountEnv, resolveAccount, validateAccounts, type AccountEntry } from "../src/lib/account-registry";
+import { acquireMachineLock, foreignMachineLock, releaseMachineLock } from "../src/lib/naver-machine-lock";
+import { collectPeerTopics } from "../src/lib/peer-topics";
 import { describeSchedule, effectiveIntervalSeconds, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
@@ -326,6 +330,9 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
   { name: "naver-account: identifies the logged-in blog and blocks other accounts", fn: testNaverAccountIdentity },
+  { name: "accounts: validates the registry and isolates per-account env", fn: testAccountRegistry },
+  { name: "accounts: machine lock keeps two account instances off naver at once", fn: testNaverMachineLock },
+  { name: "accounts: reads peer blog topics for cross-blog dedupe", fn: testPeerTopics },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
   { name: "automation-schedule: describeSchedule exposes today's planned start and effective interval/target", fn: testDescribeSchedule },
@@ -5609,6 +5616,156 @@ async function testNeighborKeywordMixContract() {
   }
   // 다양성 규칙으로 개수가 모자라면 규칙을 풀어서라도 total을 채운다.
   assert.equal(mixNeighborKeywords(squid, [], [], new Set(), 12).length, 12);
+}
+
+async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
+  const saved = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(vars)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+async function testAccountRegistry() {
+  const main: AccountEntry = { key: "main", default: true, port: 3200, label: "기본" };
+  const second: AccountEntry = { key: "second", port: 3201, blogId: "Second_Blog", distDir: ".next-alt-1" };
+  assert.doesNotThrow(() => validateAccounts([main, second]));
+  assert.throws(() => validateAccounts([main, { ...second, port: 3200 }]), /port 3200/);
+  assert.throws(() => validateAccounts([{ ...main, default: false, blogId: "x", distDir: ".next-alt-2" }, second]), /정확히 1개/);
+  assert.throws(() => validateAccounts([main, { ...second, distDir: "../out" }]), /distDir/, "프로젝트 밖 빌드 폴더 금지");
+  assert.throws(() => validateAccounts([main, { ...second, blogId: " " }]), /blogId/);
+
+  const root = "/tmp/project";
+  assert.deepEqual(accountEnv(resolveAccount(main, root)), { NAVER_ACCOUNT_KEY: "main", PORT: "3200" },
+    "기본 계정은 예전 위치·.env.local을 그대로 쓴다");
+  const env = accountEnv(resolveAccount(second, root));
+  assert.equal(env.NAVER_BLOG_ID, "Second_Blog");
+  assert.equal(env.NAVER_SESSION_DIR, path.join(root, "accounts", "second", "session"));
+  assert.equal(env.NAVER_BLOG_DATA_DIR, path.join(root, "accounts", "second", "data"));
+  assert.equal(env.NEXT_DIST_DIR, ".next-alt-1");
+  // 빈 값이라도 넘겨야 .env.local의 기본 계정 필명·인사말이 새어 들어가지 않는다.
+  assert.equal(env.NAVER_BLOG_NAME, "");
+  assert.equal(env.NAVER_BLOG_GREETING, "");
+
+  const tsconfig = await fs.readFile("tsconfig.json", "utf8");
+  assert.match(tsconfig, /\.next-alt-1\/dev\/types/, "tsconfig include에 미리 넣어야 Next가 tsconfig를 고치지 않는다");
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naver-accounts-"));
+  try {
+    const registry = path.join(dir, "registry.json");
+    await fs.writeFile(registry, JSON.stringify({ accounts: [main, second] }));
+    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: "second" }, () => {
+      assert.deepEqual(accountDirectory(dir), [
+        { key: "main", label: "기본", port: 3200, current: false },
+        { key: "second", label: "second", port: 3201, current: true },
+      ]);
+    });
+    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: undefined }, () => {
+      assert.equal(accountDirectory(dir).find((account) => account.current)?.key, "main", "런처 없이 띄우면 기본 계정");
+    });
+    await fs.writeFile(registry, JSON.stringify({ accounts: [main] }));
+    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry }, () => {
+      assert.deepEqual(accountDirectory(dir), [], "계정이 하나면 전환 탭을 숨긴다");
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function testNaverMachineLock() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naver-machine-lock-"));
+  const file = path.join(dir, "machine-lock.json");
+  const foreign = (overrides: Record<string, unknown>) =>
+    fs.writeFile(file, JSON.stringify({
+      token: "foreign-token", pid: process.ppid, account: "second", owner: "neighbor-feed-like",
+      label: "이웃새글 하트", startedAt: Date.now(), ...overrides,
+    }));
+  try {
+    await withEnv({ NAVER_MACHINE_LOCK_PATH: file, NAVER_ACCOUNT_KEY: "main" }, async () => {
+      // 내 인스턴스가 잡고 놓는다.
+      const mine = acquireMachineLock("publish", "예약 발행");
+      assert.ok(mine.ok && mine.token);
+      assert.equal(foreignMachineLock(), null, "내 락은 남의 락이 아니다");
+      releaseMachineLock(mine.ok ? mine.token : null);
+      await assert.rejects(fs.stat(file), "놓으면 파일이 사라진다");
+
+      // 다른 계정 인스턴스(살아 있는 pid)가 쥐고 있으면 프로세스 안 락도 못 잡는다.
+      await foreign({});
+      assert.equal(acquireMachineLock("publish", "예약 발행").ok, false);
+      assert.equal(tryAcquireNaverOperation("publish", "예약 발행"), null);
+      assert.equal(currentNaverOperation(), undefined, "실패한 획득이 프로세스 락을 남기지 않는다");
+      assert.equal(naverConflictLabel(), "다른 계정 second의 이웃새글 하트");
+      assert.equal(startPublishJob().conflict, "다른 계정 second의 이웃새글 하트");
+
+      // 죽은 pid·2시간 넘긴 락은 회수한다.
+      await foreign({ pid: 2 ** 22 + 12345 });
+      const reclaimedDead = tryAcquireNaverOperation("publish", "예약 발행");
+      assert.ok(reclaimedDead, "죽은 프로세스의 락은 회수");
+      await runWithNaverOperation(reclaimedDead, async () => {
+        assert.equal(JSON.parse(await fs.readFile(file, "utf8")).account, "main");
+      });
+      await assert.rejects(fs.stat(file), "작업이 끝나면 기기 락도 놓는다");
+      await foreign({ startedAt: Date.now() - 3 * 60 * 60 * 1000 });
+      const reclaimedOld = acquireMachineLock("publish", "예약 발행");
+      assert.ok(reclaimedOld.ok, "2시간 넘긴 락은 회수");
+      releaseMachineLock(reclaimedOld.ok ? reclaimedOld.token : null);
+
+      // 공유 그룹은 프로세스 안에서만 겹친다 — 기기 락은 첫 holder가 잡고 마지막이 놓는다.
+      const a = tryAcquireNaverOperation("neighbor-feed-like", "이웃새글 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
+      const b = tryAcquireNaverOperation("neighbor-search-like", "검색 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
+      assert.ok(a && b);
+      releaseNaverOperation(a);
+      assert.ok(await fs.stat(file), "holder가 남아 있으면 기기 락 유지");
+      releaseNaverOperation(b);
+      await assert.rejects(fs.stat(file));
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function testPeerTopics() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "naver-peer-topics-"));
+  try {
+    const registry = path.join(dir, "accounts", "registry.json");
+    await fs.mkdir(path.dirname(registry), { recursive: true });
+    await fs.writeFile(registry, JSON.stringify({
+      accounts: [
+        { key: "main", default: true, port: 3200 },
+        { key: "second", port: 3201, blogId: "second", distDir: ".next-alt-1" },
+      ],
+    }));
+    await fs.mkdir(path.join(dir, "data"), { recursive: true });
+    const peerDb = new Database(path.join(dir, "data", "studio.db"));
+    peerDb.exec("CREATE TABLE topics (id INTEGER PRIMARY KEY, title TEXT, keyword TEXT, status TEXT)");
+    peerDb.prepare("INSERT INTO topics (title, keyword, status) VALUES (?, ?, ?)").run("무릎 관절에 좋은 음식", "관절 음식", "published");
+    peerDb.prepare("INSERT INTO topics (title, keyword, status) VALUES (?, ?, ?)").run("버린 주제", "버림", "rejected");
+    peerDb.close();
+
+    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: "second" }, () => {
+      assert.deepEqual(collectPeerTopics(dir), [{ title: "무릎 관절에 좋은 음식", keyword: "관절 음식", account: "main" }]);
+    });
+    // 기본 계정 입장에서 상대(second)는 DB가 아직 없다 — 조용히 건너뛴다.
+    await withEnv({ NAVER_ACCOUNT_REGISTRY: registry, NAVER_ACCOUNT_KEY: "main" }, () => {
+      assert.deepEqual(collectPeerTopics(dir), []);
+    });
+    // 레지스트리를 명시하지 않은 테스트는 실제 운영 DB를 읽지 않는다.
+    await withEnv({ NAVER_ACCOUNT_REGISTRY: undefined }, () => {
+      assert.deepEqual(collectPeerTopics(dir), []);
+    });
+    const route = await fs.readFile("src/app/api/topics/suggest/route.ts", "utf8");
+    assert.match(route, /\.\.\.peerTopics\.map/, "교차 중복은 기존 근접 중복 검사 풀에 합친다");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function testNaverAccountIdentity() {

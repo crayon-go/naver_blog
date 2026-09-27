@@ -31,6 +31,7 @@ import { reviewCompletionIssues } from "./topic-state";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
 import { currentDraftImageOperation, type DraftImageLease } from "./draft-image-lock";
+import { currentNaverBlocker, naverConflictLabel } from "./naver-operation-lock";
 import { missedWhileServerDown } from "./ticker-boot";
 
 // ---------------------------------------------------------------------
@@ -963,7 +964,30 @@ function isPublishJobSummary(value: unknown): value is PublishJobSummary {
   );
 }
 
-function runPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {
+// 다른 계정 인스턴스가 네이버 작업(기기 락) 중이면 이 만큼까지 기다렸다가 예약 등록한다.
+// 글 생성까지 끝낸 하루치 자동 운전을 남의 계정 하트 몇 분 때문에 통째로 실패시키지 않으려는 것.
+// 같은 프로세스 안의 충돌(수동 발행 등)은 기다리지 않는다 — 예전과 같이 실패로 기록한다.
+const FOREIGN_LOCK_WAIT_MS = 45 * 60 * 1000;
+const FOREIGN_LOCK_POLL_MS = 60 * 1000;
+
+async function runPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {
+  const deadline = Date.now() + FOREIGN_LOCK_WAIT_MS;
+  let announced = false;
+  while (!stopRequested() && Date.now() < deadline && !runningPublishJob() && currentNaverBlocker()?.account) {
+    if (!announced) {
+      announced = true;
+      logOperation({
+        kind: "publish",
+        status: "progress",
+        message: `자동 운전: 예약발행 대기 — ${naverConflictLabel()} 끝나길 기다립니다(최대 ${FOREIGN_LOCK_WAIT_MS / 60_000}분).`,
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, FOREIGN_LOCK_POLL_MS));
+  }
+  return startPublishViaJob(scope);
+}
+
+function startPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {
   return new Promise((resolve, reject) => {
     const result = startPublishJob(undefined, scope);
     if (!result.job) {
