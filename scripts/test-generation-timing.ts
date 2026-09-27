@@ -26,6 +26,13 @@ before(async () => {
     "@anthropic-ai/bedrock-sdk": "export class AnthropicBedrock { constructor() { return fixture.client; } }",
     "./db": "export const db = () => fixture.conn;",
     "./operation-log": "export const logOperation = (entry) => fixture.logs.push(entry);",
+    // 계정 레지스트리(async_hooks·fs)는 격리 번들 밖이다 — 설정 없는 기본 계정 하나로 고정한다.
+    "./account-context": `
+      const account = { key: "main", label: "main", isDefault: true, blogId: null, blogName: null, greeting: null,
+        dataDir: "/offline/data", sessionDir: "/offline/.playwright-session", backupDir: "/offline/backups" };
+      export const currentAccount = () => account;
+      export const currentAccountKey = () => account.key;
+      export const listAccounts = () => [account];`,
     "./topic-universe-store": `
       export const loadRecentDraftExperienceArchetypes = () => {
         if (fixture.preparationError) throw fixture.preparationError;
