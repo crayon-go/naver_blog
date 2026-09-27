@@ -11,7 +11,17 @@
 // 설정: 기본 계정은 .env.local의 NAVER_BLOG_ID (blog.naver.com/<이 값>), NAVER_BLOG_NAME (한글 필명).
 // 추가 계정은 data/accounts.json. 어느 쪽이든 지금 컨텍스트 계정(account-context) 값을 돌려준다.
 
-import { currentAccount } from "./account-context";
+import { currentAccount, listAccounts } from "./account-context";
+
+/**
+ * 이 서버가 운영하는 모든 블로그의 blogId(소문자). 이웃 활동(하트·댓글·서로이웃 신청) 대상에서 뺀다 —
+ * 같은 기기·IP의 우리 계정끼리 서로 반응하면 네이버가 가장 흔히 잡는 자기 품앗이 모양이 된다(2026-09-27).
+ */
+export function ourBlogIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const account of listAccounts()) if (account.blogId) ids.add(account.blogId.toLowerCase());
+  return ids;
+}
 
 /** 환경변수에 설정된 blogId. 미설정이면 null. */
 export function blogIdOrNull(): string | null {

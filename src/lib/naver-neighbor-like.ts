@@ -4,6 +4,7 @@ import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { hasRecentLikeHistory, normalizePostIdentity, recordLikeHistory } from "./neighbor-like-history";
+import { ourBlogIds } from "./blog-identity";
 import { DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
 import fs from "node:fs";
 
@@ -35,6 +36,7 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
   if (!fs.existsSync(naverSessionPath())) throw new Error(`세션 없음: ${naverSessionPath()}. npm run naver:login 실행 필요`);
 
   const summary: NeighborLikeSummary = { visited: 0, liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 };
+  const ours = ourBlogIds();
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
   const context: BrowserContext = await browser.newContext({
@@ -97,6 +99,12 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
         summary.visited++;
         const button = page.locator("div.item a.u_likeit_button").nth(index);
         const postIdentity = normalizePostIdentity(await extractFeedPostUrl(button).catch(() => ""));
+        // 우리 다른 블로그 글은 하트를 누르지 않는다 — blog-identity.ourBlogIds 참고.
+        if (postIdentity && ours.has(postIdentity.blogId.toLowerCase())) {
+          summary.skipped++;
+          input.onEvent?.({ type: "result", pageNo, index: index + 1, status: "skipped", message: "우리 블로그 글이라 건너뜀" });
+          continue;
+        }
         if (postIdentity && hasRecentLikeHistory(postIdentity.blogId, postIdentity.logNo)) {
           summary.skipped++;
           input.onEvent?.({ type: "result", pageNo, index: index + 1, status: "skipped", message: "최근 하트 이력이 있어 건너뜀" });

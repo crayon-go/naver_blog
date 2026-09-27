@@ -1,3 +1,4 @@
+import { ourBlogIds } from "./blog-identity";
 import type { Page } from "playwright";
 import { recordNaverFetch } from "./naver-activity-log";
 import { DESKTOP_UA_FALLBACK } from "./browser-ua";
@@ -40,6 +41,8 @@ const MAX_SCROLLS = 200;
 const STABLE_SCROLL_LIMIT = 8;
 
 export function createSearchFeeder(page: Page, options: SearchFeederOptions) {
+  // 우리 블로그(이 계정 포함 전부)는 검색 결과에 나와도 대상이 아니다 — blog-identity.ourBlogIds 참고.
+  const ours = ourBlogIds();
   const seenLogNos = new Set<string>();
   const seenBlogIds = new Set<string>();
   const queue: SearchPost[] = [];
@@ -53,7 +56,7 @@ export function createSearchFeeder(page: Page, options: SearchFeederOptions) {
 
   function isExcluded(blogId: string): boolean {
     const lower = blogId.toLowerCase();
-    return OFFICIAL_BLOG_IDS.has(lower) || (options.excludeBlogIds?.has(lower) ?? false);
+    return OFFICIAL_BLOG_IDS.has(lower) || ours.has(lower) || (options.excludeBlogIds?.has(lower) ?? false);
   }
 
   async function harvest(): Promise<number> {

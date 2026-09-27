@@ -196,7 +196,7 @@ import {
 } from "../src/lib/account-context";
 import { withAccount } from "../src/lib/account-route";
 import { collectPeerTopics } from "../src/lib/peer-topics";
-import { blogName, greeting } from "../src/lib/blog-identity";
+import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
 import { describeSchedule, effectiveIntervalSeconds, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
@@ -5672,6 +5672,16 @@ async function testAccountContext() {
       assert.throws(() => addAccount({ blogId: "main_blog" }), /중복/, "기본 계정 key와도 겹치면 안 된다");
       assert.throws(() => addAccount({ blogId: "neighbors" }), /쓸 수 없는/, "화면 경로와 겹치는 key 금지");
       assert.throws(() => addAccount({ blogId: "a b" }), /영문 소문자/);
+
+      // 우리 블로그 전부는 어느 계정 컨텍스트에서든 이웃 활동 대상에서 빠진다.
+      assert.deepEqual([...ourBlogIds()].sort(), ["main_blog", "second_blog"]);
+      for (const file of [
+        "src/lib/naver-search-feeder.ts",
+        "src/lib/naver-neighbor-comment.ts",
+        "src/lib/naver-neighbor-like.ts",
+      ]) {
+        assert.match(await fs.readFile(file, "utf8"), /ourBlogIds\(\)/, `${file}: 우리 블로그끼리 활동 차단`);
+      }
 
       // 계정이 둘이면 컨텍스트 없이 계정 자원을 건드리지 못한다(fail closed).
       assert.throws(() => currentAccount(), AccountContextError);

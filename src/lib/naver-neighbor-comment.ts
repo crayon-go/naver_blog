@@ -1,7 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
-import { requireBlogId } from "./blog-identity";
+import { ourBlogIds, requireBlogId } from "./blog-identity";
 import { db } from "./db";
 import { naverSessionPath } from "./naver-session";
 import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
@@ -260,7 +260,8 @@ async function collectCandidates(
     // 스크롤이 중간에 끊긴 경우. 이번 수집만 믿으면 뒷부분 이웃이 통째로 순회에서
     // 빠지므로 지난 명부와 합친다. 캐시는 갱신하지 않는다(불완전 수집을 굳히지 않기 위해).
     const seen = new Set(rosterIds);
-    rosterIds = [...rosterIds, ...cache.blogIds.filter((id) => !seen.has(id))];
+    const ours = ourBlogIds(); // 지난 명부는 이 차단 전에 저장됐을 수 있다.
+    rosterIds = [...rosterIds, ...cache.blogIds.filter((id) => !seen.has(id) && !ours.has(id.toLowerCase()))];
     input.onEvent?.({
       type: "step",
       message: `명부 수집이 불완전합니다(${collected.length}/${expected}명) — 지난 명부와 합쳐 ${rosterIds.length}명으로 순회합니다.`,
@@ -326,6 +327,8 @@ async function collectBuddyBlogIds(
   await page.waitForTimeout(1500);
 
   const seen = new Map<string, string>();
+  // 우리 다른 블로그가 이웃이어도 대상에서 뺀다 — blog-identity.ourBlogIds 참고.
+  const ours = ourBlogIds();
   let stable = 0;
   // 스크롤 1회당 20명이 붙는다(2026-08-25 실측, scripts/probe-buddy-roster.ts).
   // 상한을 80회로 고정해 두면 이웃 2,346명 중 1,600명에서 잘려 뒷부분이 통째로
@@ -366,7 +369,9 @@ async function collectBuddyBlogIds(
       return out;
     }, requireBlogId());
     const before = seen.size;
-    for (const item of ids) if (!seen.has(item.blogId)) seen.set(item.blogId, item.url);
+    for (const item of ids) {
+      if (!ours.has(item.blogId.toLowerCase()) && !seen.has(item.blogId)) seen.set(item.blogId, item.url);
+    }
     const added = seen.size - before;
     if (added === 0) stable++;
     else stable = 0;
