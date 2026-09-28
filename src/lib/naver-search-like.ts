@@ -5,7 +5,15 @@ import { naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
-import { DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
+import {
+  DEFAULT_LIKE_INTERVAL_SECONDS,
+  INTERVAL_JITTER_MS,
+  intervalRangeLabel,
+  pickIntervalMs,
+  waitEvent,
+  waitInterval,
+  type WaitEvent,
+} from "./automation-interval";
 import fs from "node:fs";
 
 // 검색 하트 자동화.
@@ -32,7 +40,8 @@ export interface SearchLikeInput {
 export type SearchLikeEvent =
   | { type: "step"; message: string }
   | { type: "result"; status: "liked" | "already-liked" | "skipped" | "failed"; message: string; index: number; url?: string }
-  | { type: "summary"; summary: SearchLikeSummary };
+  | { type: "summary"; summary: SearchLikeSummary }
+  | WaitEvent;
 
 export interface SearchLikeSummary {
   visited: number;
@@ -137,12 +146,9 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
         consecutiveFailures = 0;
       }
       // 사람은 글 하나 보는 데 수 초 걸린다 — 간격은 UI 설정값 + 랜덤 지터.
-      await waitInterval({
-        seconds: intervalSeconds,
-        jitterMs: INTERVAL_JITTER_MS,
-        signal: input.signal,
-        abortMessage: ABORT_MESSAGE,
-      });
+      const waitMs = pickIntervalMs(intervalSeconds, INTERVAL_JITTER_MS);
+      input.onEvent?.(waitEvent(waitMs, intervalSeconds, INTERVAL_JITTER_MS, "다음 글"));
+      await waitInterval({ ms: waitMs, signal: input.signal, abortMessage: ABORT_MESSAGE });
     }
 
     input.onEvent?.({ type: "summary", summary });

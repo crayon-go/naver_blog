@@ -11,7 +11,7 @@ import {
   todayRequestCount,
 } from "./neighbor-job";
 import { isSafeCommentText } from "./neighbor-template-quality";
-import { INTERVAL_JITTER_MS, pickIntervalMs, waitInterval } from "./automation-interval";
+import { INTERVAL_JITTER_MS, pickIntervalMs, waitEvent, waitInterval, type WaitEvent } from "./automation-interval";
 import { sessionPath } from "./data-path";
 
 
@@ -31,7 +31,8 @@ export type NeighborEvent =
   | { type: "step"; message: string }
   | { type: "candidate"; index: number; title: string; url?: string }
   | { type: "result"; status: NeighborResultStatus; message: string; url?: string }
-  | { type: "summary"; summary: NeighborSummary };
+  | { type: "summary"; summary: NeighborSummary }
+  | WaitEvent;
 
 export type NeighborResultStatus = "requested" | "already-neighbor" | "already-pending" | "skipped" | "failed";
 
@@ -265,10 +266,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       if (summary.requested >= target) break;
       // 대기 = 설정값 + 0~10초 랜덤. 실제 뽑힌 값을 로그에 적어 "설정과 다르다"는 오해를 막는다.
       const waitMs = pickIntervalMs(input.intervalSeconds, INTERVAL_JITTER_MS);
-      input.onEvent?.({
-        type: "step",
-        message: `다음 후보까지 ${Math.round(waitMs / 1000)}초 대기 (설정 ${input.intervalSeconds}초 + 랜덤, 성공 ${summary.requested}/${target})`,
-      });
+      input.onEvent?.(waitEvent(waitMs, input.intervalSeconds, INTERVAL_JITTER_MS, "다음 후보"));
       await waitInterval({ ms: waitMs, signal: input.signal, abortMessage: "서로이웃 신청 작업이 취소되었습니다." });
     }
 

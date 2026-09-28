@@ -172,6 +172,7 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
       durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
       target: null,
+      targetBase: null,
       done: null,
       processed: null,
       note: row.status === "warn" ? ["일부 단계 실패", note].filter(Boolean).join(" · ") : note,
@@ -188,6 +189,7 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
       endedAt: null,
       durationMs: startedAt ? Date.now() - startedAt : null,
       target: null,
+      targetBase: null,
       done: null,
       processed: null,
       // 현재 단계 = 발행 파이프라인(추천→초안→이미지→예약)의 최신 로그 한 줄.

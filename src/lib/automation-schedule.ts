@@ -24,7 +24,7 @@
 
 import { db, setSetting } from "./db";
 import { emitProgress, getJob, waitForJobFinal, type NeighborJobKind } from "./job-registry";
-import { kindLabel, neighborJobKey, startNeighborJob } from "./neighbor-job";
+import { emitTargetPlan, kindLabel, neighborJobKey, startNeighborJob } from "./neighbor-job";
 import { logOperation } from "./operation-log";
 import { collectNeighborKeywords } from "./neighbor-keywords";
 import { runNeighborRequests } from "./naver-neighbor";
@@ -378,12 +378,13 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
 
   // 목표 수(신청 수·하트 수·방문 수)는 매일 같은 숫자로 돌지 않도록 ±5 랜덤화 — 5종 공통.
   const counter = SCHEDULE_COUNT_PARAM[kind];
-  params[counter.key] = randomizedTargetCount(baseTargetCount(kind, params), SCHEDULE_COUNT_SPREAD);
+  const targetBase = baseTargetCount(kind, params);
+  params[counter.key] = randomizedTargetCount(targetBase, SCHEDULE_COUNT_SPREAD);
   // 간격은 여기서 한 번 정규화 — 러너와 시작 로그(detail)가 같은 값을 본다.
   params.intervalSeconds = effectiveIntervalSeconds(kind, params.intervalSeconds);
 
   try {
-    await runScheduleJob(kind, params, today);
+    await runScheduleJob(kind, params, today, targetBase);
   } catch (err) {
     logOperation({
       kind: "neighbor",
@@ -425,14 +426,21 @@ async function pickAutoKeyword(schedule: AutomationSchedule): Promise<string | n
 
 // 자동화 하나를 startNeighborJob으로 실행하고 끝날 때까지 대기.
 // last_run_date는 job이 실제로 만들어진 뒤에 기록 — 가드 충돌이면 기록 없이 다음 tick 재시도.
-function runScheduleJob(kind: NeighborJobKind, params: Record<string, unknown>, today: string): Promise<void> {
+function runScheduleJob(
+  kind: NeighborJobKind,
+  params: Record<string, unknown>,
+  today: string,
+  targetBase: number
+): Promise<void> {
   return new Promise((resolve, reject) => {
+    const target = Number(params[SCHEDULE_COUNT_PARAM[kind].key]);
     const startOptions = {
-      // 종료 로그에 이번 실행의 실제 목표(±5 랜덤 결과)를 남긴다 — 패널 '최근 실행'이 표시.
-      detail: { trigger: "schedule", target: Number(params[SCHEDULE_COUNT_PARAM[kind].key]) },
+      // 종료 로그에 이번 실행의 실제 목표(±5 랜덤 결과)와 설정값을 남긴다 — 패널 '최근 실행'이 표시.
+      detail: { trigger: "schedule", target, targetBase },
     };
     const result = startNeighborJob(kind, async (job, signal) => {
       const onEvent = (event: { type: string }) => emitProgress(job, event.type, event);
+      emitTargetPlan(job, target, targetBase, kind === "neighbor-request" ? "명" : "개");
       switch (kind) {
         case "neighbor-request":
           return runNeighborRequests({

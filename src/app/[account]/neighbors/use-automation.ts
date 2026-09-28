@@ -37,6 +37,40 @@ export function usePersistedState<T>(baseKey: string, defaultValue: T) {
 
 export type AutomationEventHandler = (type: string, data: Record<string, unknown>) => void;
 
+// 서버가 이번 실행에 실제로 뽑은 값 — 목표 수(설정값 ±5)와 직전 대기(설정 간격 + 0~10초).
+// 설정값과 다르게 도는 게 의도라서(보호조치 대비) 진행상황에 실제 값을 그대로 보여준다.
+export interface AutomationPlan {
+  target: number;
+  base: number;
+  spread: number;
+  unit: string;
+}
+
+export interface AutomationWait {
+  waitSeconds: number;
+  intervalSeconds: number;
+  jitterSeconds: number;
+  at: number;
+}
+
+function toPlan(data: Record<string, unknown>): AutomationPlan | null {
+  const target = Number(data.target);
+  const base = Number(data.base);
+  if (!Number.isFinite(target) || target <= 0 || !Number.isFinite(base)) return null;
+  return { target, base, spread: Number(data.spread) || 0, unit: typeof data.unit === "string" ? data.unit : "" };
+}
+
+function toWait(data: Record<string, unknown>): AutomationWait | null {
+  const waitSeconds = Number(data.waitSeconds);
+  if (!Number.isFinite(waitSeconds)) return null;
+  return {
+    waitSeconds,
+    intervalSeconds: Number(data.intervalSeconds) || 0,
+    jitterSeconds: Number(data.jitterSeconds) || 0,
+    at: Date.now(),
+  };
+}
+
 // 이웃 자동화 SSE 클라이언트 훅 — 5개 패널이 공유.
 //
 // 서버 작업은 job-registry 기반이라 클라이언트와 독립적으로 돈다:
@@ -54,6 +88,8 @@ export function useAutomation(options: {
   const [running, setRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [plan, setPlan] = useState<AutomationPlan | null>(null);
+  const [wait, setWait] = useState<AutomationWait | null>(null);
   // "live": 서버와 실시간 연결됨 / "reconnecting": 끊겨서 재접속 시도 중 / "offline": 연결 없음(idle 포함).
   const [connection, setConnection] = useState<"offline" | "live" | "reconnecting">("offline");
   // onEvent/formatLog는 렌더마다 새 함수일 수 있으므로 ref로 고정 참조.
@@ -97,9 +133,17 @@ export function useAutomation(options: {
             setConnection("live");
             // 재접속 시 히스토리가 처음부터 재생되므로 로그·진행률을 초기화하고 다시 누적한다.
             setLogs([]);
+            setPlan(null);
+            setWait(null);
             handlersRef.current.onReset();
           }
           const payload = data && typeof data === "object" ? data as Record<string, unknown> : {};
+          if (type === "plan" || type === "wait") {
+            if (type === "plan") setPlan(toPlan(payload));
+            else setWait(toWait(payload));
+            if (typeof payload.message === "string" && payload.message) appendLog(payload.message);
+            return;
+          }
           handlersRef.current.onEvent(type, payload);
           const line = handlersRef.current.formatLog(type, payload);
           if (line) appendLog(line);
@@ -203,5 +247,5 @@ export function useAutomation(options: {
     await apiFetch(handlersRef.current.endpoint, { method: "DELETE" }).catch(() => {});
   }, [appendLog]);
 
-  return { running, logs, notice, connection, start, cancel };
+  return { running, logs, notice, connection, plan, wait, start, cancel };
 }

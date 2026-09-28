@@ -36,6 +36,7 @@ import {
   runWithNaverOperation,
   tryAcquireNaverOperation,
 } from "./naver-operation-lock";
+import { TARGET_COUNT_SPREAD } from "./automation-interval";
 
 const NEIGHBOR_KINDS: NeighborJobKind[] = [
   "neighbor-request",
@@ -108,6 +109,8 @@ export function startNeighborJob(
     // 이번 실행의 목표 수 — 진행 중 "성공 n/목표" 카운터용 (detail에 목표가 없으면 생략).
     const target = detailNumber(options?.detail ?? {}, ["target", "limit", "targetCount", "visitCount"]);
     if (target != null) job.meta.target = target;
+    const targetBase = detailNumber(options?.detail ?? {}, TARGET_BASE_KEYS);
+    if (targetBase != null) job.meta.targetBase = targetBase;
     logOperation({
       kind: "neighbor",
       status: "started",
@@ -169,6 +172,33 @@ export function startNeighborJob(
   return { job, created: true };
 }
 
+// 목표 수는 설정값 ±5에서 새로 뽑는다(수동·자동실행 공통, 2026-09-25) — 뽑힌 목표를 진행 로그 첫 줄과
+// 화면 진행 바에 그대로 보여 "60으로 뒀는데 62명에서 끝났다"를 버그로 오해하지 않게 한다(2026-09-28).
+// plan 이벤트는 400개 히스토리에서 밀려날 수 있어 meta에도 두고, SSE 재접속 때 다시 보낸다.
+export interface TargetPlan {
+  target: number;
+  base: number;
+  spread: number;
+  unit: string;
+  message: string;
+}
+
+const TARGET_BASE_KEYS = ["targetBase", "limitBase", "visitBase"];
+
+export function emitTargetPlan(job: Job, target: number, base: number, unit: string) {
+  const plan: TargetPlan = {
+    target,
+    base,
+    spread: TARGET_COUNT_SPREAD,
+    unit,
+    message: `이번 목표 ${target}${unit} (설정 ${base}${unit} ±${TARGET_COUNT_SPREAD} 랜덤)`,
+  };
+  job.meta.targetPlan = plan;
+  job.meta.target = target;
+  job.meta.targetBase = base;
+  emitProgress(job, "plan", plan);
+}
+
 // 진행 중 job 취소. 취소 신호는 runner의 signal로 전달된다.
 export function cancelNeighborJob(kind: NeighborJobKind): boolean {
   const job = getJob(neighborJobKey(kind));
@@ -213,6 +243,8 @@ export function formatNeighborEvent(ev: JobEvent): string | null {
       break;
     }
     case "step":
+    case "plan":
+    case "wait":
       text = message || null;
       break;
     case "candidate":
@@ -284,8 +316,9 @@ export interface NeighborRunEntry {
   startedAt: string | null;
   endedAt: string | null;
   durationMs: number | null;
-  // 이번 실행의 실제 목표 수 (자동실행은 ±5 랜덤 결과, 수동은 설정값 그대로).
+  // 이번 실행의 실제 목표 수(설정값 ±5 랜덤 결과)와 그 설정값. 옛 로그는 targetBase가 없다.
   target: number | null;
+  targetBase: number | null;
   // 진행 중 전용 실시간 카운터 — 성공(신청·하트·댓글) 수와 처리한 항목 수. 종료 항목은 null.
   done: number | null;
   processed: number | null;
@@ -378,6 +411,7 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
       durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
       target: detailNumber(detail, ["target", "limit", "targetCount", "visitCount"]),
+      targetBase: detailNumber(detail, TARGET_BASE_KEYS),
       done: null,
       processed: null,
       // 실패·취소는 message에 사유가 이미 있으므로 개수 요약이 없으면 그대로 둔다.
@@ -398,6 +432,7 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       endedAt: null,
       durationMs: Date.now() - running.startedAt,
       target: detailNumber(running.meta, ["target"]),
+      targetBase: detailNumber(running.meta, ["targetBase"]),
       done: counts[RUN_SUCCESS_STATUS[kind]] ?? 0,
       processed,
       note: lastProgressMessage(running),
@@ -437,6 +472,10 @@ export function neighborSseResponse(req: Request, job: Job): Response {
           // already closed
         }
       };
+
+      // 목표 계획이 히스토리에서 밀려났으면(긴 실행) 먼저 보낸다 — 진행 바가 설정값으로 되돌아가지 않게.
+      const plan = job.meta.targetPlan as TargetPlan | undefined;
+      if (plan && !job.history?.some((ev) => ev.type === "plan")) send("plan", plan);
 
       const detach = subscribe(job, (ev: JobEvent) => {
         const ok = send(ev.type, ev.data);

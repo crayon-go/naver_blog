@@ -17,6 +17,9 @@ import {
 import { isSafeCommentText, safeCommentTemplates } from "./neighbor-template-quality";
 import {
   INTERVAL_JITTER_MS,
+  pickIntervalMs,
+  waitEvent,
+  type WaitEvent,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   intervalRangeLabel,
   waitInterval,
@@ -61,7 +64,8 @@ export type NeighborCommentEvent =
   | { type: "step"; message: string }
   | { type: "candidate"; index: number; blogId: string; url: string }
   | { type: "result"; status: NeighborCommentStatus; message: string; blogId?: string; postUrl?: string }
-  | { type: "summary"; summary: NeighborCommentSummary };
+  | { type: "summary"; summary: NeighborCommentSummary }
+  | WaitEvent;
 
 export interface NeighborCommentSummary {
   visited: number;
@@ -198,12 +202,11 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
       // 댓글을 실제로 남기지 않고 지나간 이웃(새 글 없음 등)은 글 읽기만 한 것이므로
       // 짧게 쉰다. 그러지 않으면 순회 모드에서 헛도는 대기가 실행 시간을 몇 배로 늘린다.
       if (summary.commented < commentTarget && summary.visited < maxVisits && i < buddies.length - 1) {
-        await waitInterval({
-          seconds: posted ? intervalSeconds : Math.min(intervalSeconds, 6),
-          jitterMs: posted ? INTERVAL_JITTER_MS : 6_000,
-          signal: input.signal,
-          abortMessage: "댓글 자동화 작업이 취소되었습니다.",
-        });
+        const seconds = posted ? intervalSeconds : Math.min(intervalSeconds, 6);
+        const jitterMs = posted ? INTERVAL_JITTER_MS : 6_000;
+        const waitMs = pickIntervalMs(seconds, jitterMs);
+        input.onEvent?.(waitEvent(waitMs, seconds, jitterMs, posted ? "다음 이웃" : "다음 이웃(댓글 없이 지나감)"));
+        await waitInterval({ ms: waitMs, signal: input.signal, abortMessage: "댓글 자동화 작업이 취소되었습니다." });
       }
     }
 

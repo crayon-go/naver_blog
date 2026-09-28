@@ -35,6 +35,31 @@ export function pickIntervalMs(seconds: number, jitterMs: number, extraMs = 0): 
   return Math.max(0, seconds) * 1000 + Math.floor(Math.random() * Math.max(0, jitterMs)) + Math.max(0, extraMs);
 }
 
+/** 러너가 대기 직전에 보내는 이벤트 — 이번에 실제로 뽑힌 대기 초를 진행상황에 보여준다(2026-09-28). */
+export interface WaitEvent {
+  type: "wait";
+  message: string;
+  /** 이번 대기(초, 반올림). */
+  waitSeconds: number;
+  /** 사용자가 설정한 간격(초). */
+  intervalSeconds: number;
+  /** 그 위에 얹는 랜덤 상한(초). */
+  jitterSeconds: number;
+}
+
+/** pickIntervalMs로 뽑은 대기를 사람이 읽는 이벤트로. next는 "다음 글"·"다음 후보" 같은 대상. */
+export function waitEvent(ms: number, seconds: number, jitterMs: number, next: string): WaitEvent {
+  const waitSeconds = Math.round(ms / 1000);
+  const jitterSeconds = Math.round(Math.max(0, jitterMs) / 1000);
+  return {
+    type: "wait",
+    message: `${next}까지 ${waitSeconds}초 대기 (설정 ${seconds}초 + 0~${jitterSeconds}초 랜덤)`,
+    waitSeconds,
+    intervalSeconds: seconds,
+    jitterSeconds,
+  };
+}
+
 export async function waitInterval(options: WaitIntervalOptions): Promise<void> {
   const { seconds = 0, jitterMs = 0, extraMs = 0, signal, abortMessage = "작업이 취소되었습니다." } = options;
   if (signal?.aborted) throw new Error(abortMessage);

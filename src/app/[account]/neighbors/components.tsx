@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { analyzeTemplateRisk, summarizeTemplateRisks } from "@/lib/neighbor-template-quality";
+import type { AutomationPlan, AutomationWait } from "./use-automation";
 
 // 이웃 자동화 페이지 공용 UI 조각들.
 
@@ -201,19 +202,25 @@ export function ProgressStat({
 }
 
 // 성공 수 기준 진행 바 + 통계 그리드 (모든 자동화 공용).
+// plan이 있으면 서버가 이번 실행에 뽑은 목표(설정값 ±5)로 진행 바를 그린다 — 설정값(target)은 그 전까지의 자리표시.
 export function ProgressBoard({
   doneLabel,
   done,
-  target,
+  target: settingTarget,
+  plan,
+  wait,
   barClass,
   stats,
 }: {
   doneLabel: string;
   done: number;
   target: number;
+  plan?: AutomationPlan | null;
+  wait?: AutomationWait | null;
   barClass: string;
   stats: { label: string; value: number; tone?: "zinc" | "emerald" | "red" | "amber" }[];
 }) {
+  const target = plan?.target ?? settingTarget;
   const ratio = target === 0 ? 0 : Math.min(1, done / target);
   return (
     <div className="mb-3 rounded-md border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
@@ -221,6 +228,22 @@ export function ProgressBoard({
         <span>진행상황 ({doneLabel} 기준)</span>
         <span className="tabular-nums">{Math.min(done, target)}/{target}</span>
       </div>
+      {(plan || wait) && (
+        <div className="mb-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-500 tabular-nums">
+          {plan && (
+            <span>
+              이번 목표 <b className="text-zinc-700 dark:text-zinc-300">{plan.target}{plan.unit}</b> (설정 {plan.base}
+              {plan.unit} ±{plan.spread} 랜덤)
+            </span>
+          )}
+          {wait && (
+            <span>
+              최근 대기 <b className="text-zinc-700 dark:text-zinc-300">{wait.waitSeconds}초</b> (설정 {wait.intervalSeconds}초 + 0~
+              {wait.jitterSeconds}초 랜덤)
+            </span>
+          )}
+        </div>
+      )}
       <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
         <div className={`h-full transition-all ${barClass}`} style={{ width: `${ratio * 100}%` }} />
       </div>

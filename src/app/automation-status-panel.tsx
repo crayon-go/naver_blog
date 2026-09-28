@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { TARGET_COUNT_SPREAD } from "@/lib/automation-interval";
 import { cn } from "@/lib/utils";
 import { useUiPoll } from "./use-ui-poll";
 
@@ -39,6 +40,8 @@ interface RunEntry {
   endedAt: string | null;
   durationMs: number | null;
   target: number | null;
+  // 목표를 뽑은 설정값(±5 랜덤의 기준). 옛 실행 로그엔 없다.
+  targetBase: number | null;
   done: number | null;
   processed: number | null;
   note: string | null;
@@ -390,6 +393,12 @@ function RunLog({ kind, run, runs }: { kind: string; run: RunEntry; runs: RunEnt
   );
 }
 
+// 실제 목표가 설정값에서 랜덤으로 뽑힌 값임을 옆에 적는다 — "60으로 뒀는데 62?"를 오해하지 않게.
+function TargetBaseNote({ run }: { run: RunEntry }) {
+  if (run.targetBase == null) return null;
+  return <span className="text-zinc-500"> (설정 {run.targetBase} ±{TARGET_COUNT_SPREAD} 랜덤)</span>;
+}
+
 function RunningText({ run }: { run: RunEntry }) {
   return (
     <>
@@ -401,6 +410,7 @@ function RunningText({ run }: { run: RunEntry }) {
           {run.target != null ? `/${run.target}` : ""}
         </span>
       )}
+      {run.target != null && <TargetBaseNote run={run} />}
       {run.processed != null && run.processed > 0 && ` · 처리 ${run.processed}`}
       {run.startedAt && ` · ${hm(run.startedAt)} 시작`}
       {run.durationMs != null && ` · ${durationLabel(run.durationMs)} 경과`}
@@ -442,7 +452,12 @@ function LastRunText({
           {run.startedAt && ` ${md(run.startedAt)} ${hm(run.startedAt)}`}
           {run.endedAt && ` → ${hm(run.endedAt)}`}
           {run.durationMs != null && ` (${durationLabel(run.durationMs)})`}
-          {run.target != null && ` · 목표 ${run.target}`}
+          {run.target != null && (
+            <>
+              {` · 목표 ${run.target}`}
+              <TargetBaseNote run={run} />
+            </>
+          )}
           {run.note ? (
             <span className="text-zinc-500"> · {run.note}</span>
           ) : run.status === "failed" ? (

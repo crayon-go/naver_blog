@@ -23,6 +23,9 @@ import {
 import { isSafeCommentText } from "./neighbor-template-quality";
 import {
   INTERVAL_JITTER_MS,
+  pickIntervalMs,
+  waitEvent,
+  type WaitEvent,
   DEFAULT_COMMENT_INTERVAL_SECONDS,
   intervalRangeLabel,
   waitInterval,
@@ -58,7 +61,8 @@ export type SearchCommentEvent =
   | { type: "step"; message: string }
   | { type: "candidate"; index: number; blogId: string; url: string }
   | { type: "result"; status: SearchCommentStatus; message: string; blogId?: string; postUrl?: string }
-  | { type: "summary"; summary: SearchCommentSummary };
+  | { type: "summary"; summary: SearchCommentSummary }
+  | WaitEvent;
 
 export interface SearchCommentSummary {
   visited: number;
@@ -210,12 +214,9 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         consecutiveFailures = 0;
       }
       // 댓글은 스팸 판정 위험이 커서 글 사이 간격을 UI 설정값 + 랜덤 지터로 둔다.
-      await waitInterval({
-        seconds: intervalSeconds,
-        jitterMs: INTERVAL_JITTER_MS,
-        signal: input.signal,
-        abortMessage: ABORT_MESSAGE,
-      });
+      const waitMs = pickIntervalMs(intervalSeconds, INTERVAL_JITTER_MS);
+      input.onEvent?.(waitEvent(waitMs, intervalSeconds, INTERVAL_JITTER_MS, "다음 글"));
+      await waitInterval({ ms: waitMs, signal: input.signal, abortMessage: ABORT_MESSAGE });
     }
 
     input.onEvent?.({ type: "summary", summary });

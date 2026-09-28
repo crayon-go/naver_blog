@@ -5,7 +5,15 @@ import { naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { hasRecentLikeHistory, normalizePostIdentity, recordLikeHistory } from "./neighbor-like-history";
 import { ourBlogIds } from "./blog-identity";
-import { DEFAULT_LIKE_INTERVAL_SECONDS, INTERVAL_JITTER_MS, intervalRangeLabel, waitInterval } from "./automation-interval";
+import {
+  DEFAULT_LIKE_INTERVAL_SECONDS,
+  INTERVAL_JITTER_MS,
+  intervalRangeLabel,
+  pickIntervalMs,
+  waitEvent,
+  waitInterval,
+  type WaitEvent,
+} from "./automation-interval";
 import fs from "node:fs";
 
 export interface NeighborLikeInput {
@@ -20,7 +28,8 @@ export interface NeighborLikeInput {
 export type NeighborLikeEvent =
   | { type: "step"; message: string }
   | { type: "result"; status: "liked" | "already-liked" | "skipped" | "failed"; message: string; pageNo: number; index: number }
-  | { type: "summary"; summary: NeighborLikeSummary };
+  | { type: "summary"; summary: NeighborLikeSummary }
+  | WaitEvent;
 
 export interface NeighborLikeSummary {
   visited: number;
@@ -157,13 +166,9 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
         }
         // 사람은 글 하나 보는 데 수 초 걸린다 — 간격은 UI 설정값 + 랜덤 지터.
         // 실패 직후엔 살짝 더 쉬어(백오프) 일시적 부하/지연을 흘려보낸다.
-        await waitInterval({
-          seconds: intervalSeconds,
-          jitterMs: INTERVAL_JITTER_MS,
-          extraMs: result.status === "failed" ? 1500 : 0,
-          signal: input.signal,
-          abortMessage: ABORT_MESSAGE,
-        });
+        const waitMs = pickIntervalMs(intervalSeconds, INTERVAL_JITTER_MS, result.status === "failed" ? 1500 : 0);
+        input.onEvent?.(waitEvent(waitMs, intervalSeconds, INTERVAL_JITTER_MS, "다음 글"));
+        await waitInterval({ ms: waitMs, signal: input.signal, abortMessage: ABORT_MESSAGE });
       }
     }
     input.onEvent?.({ type: "summary", summary });

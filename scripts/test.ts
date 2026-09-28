@@ -44,6 +44,7 @@ import {
   intervalRangeLabel,
   parseIntervalSeconds,
   targetRangeLabel,
+  waitEvent,
   waitInterval,
 } from "../src/lib/automation-interval";
 import { getAutopilotPreview, listAutopilotRuns, runAutopilotOnce } from "../src/lib/autopilot";
@@ -71,7 +72,15 @@ import {
 } from "../src/lib/draft-image-lock";
 import { classifyImageJobResult } from "../src/lib/image-job-result";
 import { startPublishJob } from "../src/lib/publish-job";
-import { getNeighborRunLog, listNeighborRuns, neighborJobKey, neighborJobLogLines, startNeighborJob } from "../src/lib/neighbor-job";
+import {
+  emitTargetPlan,
+  getNeighborRunLog,
+  listNeighborRuns,
+  neighborJobKey,
+  neighborJobLogLines,
+  neighborSseResponse,
+  startNeighborJob,
+} from "../src/lib/neighbor-job";
 import { POST as regenerateDraftImage } from "../src/app/api/drafts/[id]/body-images/regenerate/route";
 import { DELETE as deleteDraftImages } from "../src/app/api/drafts/[id]/thumbnails/route";
 import Database from "better-sqlite3";
@@ -357,6 +366,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
+  { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
   { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
   { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
@@ -6170,6 +6180,55 @@ function testRunningJobCounter() {
     emitFinal(job, "cancelled", "cancelled", { message: "테스트 정리" });
     removeJob(key);
   }
+}
+
+// 설정 60 → 실제 목표 62처럼 랜덤으로 뽑힌 값이 진행 바·현황판에 그대로 보여야 한다(2026-09-28 사용자 지적:
+// 로그는 62명인데 진행 바는 60/60). 대기도 실제 초(설정 + 0~10초)를 이벤트로 내보낸다.
+async function testTargetPlanExposure() {
+  const wait = waitEvent(23_400, 20, INTERVAL_JITTER_MS, "다음 글");
+  assert.deepEqual(
+    { type: wait.type, waitSeconds: wait.waitSeconds, intervalSeconds: wait.intervalSeconds, jitterSeconds: wait.jitterSeconds },
+    { type: "wait", waitSeconds: 23, intervalSeconds: 20, jitterSeconds: 10 }
+  );
+  assert.equal(wait.message, "다음 글까지 23초 대기 (설정 20초 + 0~10초 랜덤)");
+
+  const kind = "neighbor-request" as const;
+  const key = neighborJobKey(kind);
+  const { job } = getOrCreateJob(key, kind, { withHistory: true });
+  try {
+    emitTargetPlan(job, 62, 60, "명");
+    emitProgress(job, "wait", wait);
+    const running = listNeighborRuns(kind, 5)[0];
+    assert.equal(running.target, 62, "진행 바 목표는 랜덤 결과");
+    assert.equal(running.targetBase, 60, "설정값도 함께 노출");
+    const lines = neighborJobLogLines(job).join("\n");
+    assert.match(lines, /이번 목표 62명 \(설정 60명 ±5 랜덤\)/);
+    assert.match(lines, /다음 글까지 23초 대기/);
+
+    // 긴 실행에서 plan 이벤트가 400개 히스토리 밖으로 밀려나도 재접속 스트림은 plan을 먼저 준다.
+    for (let i = 0; i < 450; i++) emitProgress(job, "step", { message: `진행 ${i}` });
+    assert.ok(!job.history?.some((ev) => ev.type === "plan"), "전제: plan이 히스토리에서 밀려남");
+    const controller = new AbortController();
+    const res = neighborSseResponse(new Request("http://localhost/api/neighbors/request", { signal: controller.signal }), job);
+    const reader = res.body!.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    assert.match(first, /^event: plan\n/);
+    assert.match(first, /"target":62/);
+    assert.match(first, /"base":60/);
+  } finally {
+    emitFinal(job, "cancelled", "cancelled", { message: "테스트 정리" });
+    removeJob(key);
+  }
+
+  // 러너 5종이 대기마다 실제 초를 내보내고, 자동실행 경로도 목표 계획을 남긴다(수동 라우트와 동일).
+  for (const runner of ["naver-neighbor", "naver-neighbor-like", "naver-search-like", "naver-neighbor-comment", "naver-search-comment"]) {
+    const source = await fs.readFile(path.join(process.cwd(), `src/lib/${runner}.ts`), "utf8");
+    assert.match(source, /onEvent\?\.\(waitEvent\(waitMs,/, `${runner}: 실제 대기 초 이벤트 누락`);
+  }
+  const schedule = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
+  assert.match(schedule, /emitTargetPlan\(job, target, targetBase,/, "자동실행도 목표 계획을 내보내야 한다");
 }
 
 // 자동 운전 실행 이력 — 종료 로그(jobKind=autopilot)만 읽고, 단계별 개수를 note로 요약.

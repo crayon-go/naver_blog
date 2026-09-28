@@ -924,6 +924,8 @@ export default function NeighborsPage() {
                       doneLabel="성공"
                       done={requestProgress.requested}
                       target={requestCount}
+                      plan={request.plan}
+                      wait={request.wait}
                       barClass="bg-emerald-500"
                       stats={[
                         { label: "방문", value: requestHandled },
@@ -1011,6 +1013,8 @@ export default function NeighborsPage() {
                       doneLabel="하트"
                       done={likeProgress.liked}
                       target={likeTargetCount}
+                      plan={feedLike.plan}
+                      wait={feedLike.wait}
                       barClass="bg-pink-500"
                       stats={[
                         { label: "확인", value: likeHandled },
@@ -1080,6 +1084,8 @@ export default function NeighborsPage() {
                       doneLabel="하트"
                       done={searchLikeProgress.liked}
                       target={searchLikeTargetCount}
+                      plan={searchLike.plan}
+                      wait={searchLike.wait}
                       barClass="bg-pink-500"
                       stats={[
                         { label: "확인", value: searchLikeHandled },
@@ -1277,6 +1283,8 @@ export default function NeighborsPage() {
                       doneLabel="댓글"
                       done={commentProgress.commented}
                       target={commentStrategy !== "rotation" && commentVisitAll ? Math.max(commentHandled, 1) : commentVisitCount}
+                      plan={comment.plan}
+                      wait={comment.wait}
                       barClass="bg-blue-500"
                       stats={[
                         { label: "방문", value: commentHandled },
@@ -1365,6 +1373,8 @@ export default function NeighborsPage() {
                       doneLabel="댓글"
                       done={searchCommentProgress.commented}
                       target={searchCommentVisitCount}
+                      plan={searchComment.plan}
+                      wait={searchComment.wait}
                       barClass="bg-blue-500"
                       stats={[
                         { label: "방문", value: searchCommentHandled },
