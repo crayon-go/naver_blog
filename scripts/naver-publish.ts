@@ -26,6 +26,7 @@ import { mdToHtml, extractBodyHeadings } from "../src/lib/markdown";
 import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
 import { selectRelatedPosts } from "../src/lib/related-posts";
 import { publishToNaver, type NaverPublishInput } from "../src/lib/naver-publisher";
+import { ensureNaverSession } from "../src/lib/ensure-naver-session";
 import { buildBodyBlocks, resolveRepresentativePath } from "../src/lib/naver-worker";
 import { sessionPath } from "../src/lib/data-path";
 import fs from "node:fs";
@@ -263,6 +264,14 @@ async function main() {
     headed: args.headed,
     stopBeforeFinalSubmit: args.stop,
   };
+
+  // 대시보드 발행과 같은 세션 보증 — 세션 파일이 다른 네이버 계정이면 인증 쿠키만 지우고 이 블로그
+  // 계정으로 다시 로그인한다. 확인 없이 발행하면 다른 계정 이름으로 글이 올라갈 수 있다.
+  const session = await ensureNaverSession({ onStep: (m) => console.log(`[publish] ${m}`) });
+  if (!session.ok) {
+    console.error(`[publish] ${session.message}`);
+    process.exit(1);
+  }
 
   const result = await publishToNaver(input);
   console.log("[publish] result:", JSON.stringify(result, null, 2));

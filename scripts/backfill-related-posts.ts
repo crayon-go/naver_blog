@@ -23,6 +23,7 @@ import { db } from "../src/lib/db";
 import { requireBlogId } from "../src/lib/blog-identity";
 import { recordRelatedLinkUsage, selectRelatedPosts } from "../src/lib/related-posts";
 import { appendToExistingPost } from "../src/lib/naver-publisher";
+import { ensureNaverSession } from "../src/lib/ensure-naver-session";
 
 
 interface PublishedRow {
@@ -92,6 +93,15 @@ async function main() {
 
   const rows = fetchPublished(limit, onlyDraft, force);
   console.log(`대상 게시글 ${rows.length}개 ${dryRun ? "(DRY-RUN — 발행 직전 멈춤)" : "(실제 수정)"}`);
+
+  // 다른 네이버 계정 세션으로 남의 블로그 글을 고치러 들어가지 않게 — 대시보드 작업과 같은 보증.
+  if (rows.length > 0) {
+    const session = await ensureNaverSession({ onStep: (m) => console.log(`[backfill] ${m}`) });
+    if (!session.ok) {
+      console.error(`[backfill] ${session.message}`);
+      process.exit(1);
+    }
+  }
 
   let applied = 0;
   let skipped = 0;

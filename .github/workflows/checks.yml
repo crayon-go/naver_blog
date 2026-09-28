@@ -68,6 +68,9 @@ jobs:
       - name: Test text generation timing and request settings
         run: npm run test:generation-timing
 
+      - name: Test switching away from another Naver account's session
+        run: npm run test:session
+
       - name: Install test browser
         run: ./node_modules/.bin/playwright install --with-deps chromium
 

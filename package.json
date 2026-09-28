@@ -16,6 +16,7 @@
     "test:images": "NODE_ENV=test tsx --test scripts/test-azure-image.ts",
     "test:profiles": "NODE_ENV=test tsx --test scripts/test-bedrock-profile.ts",
     "test:autopilot": "NODE_ENV=test tsx --test scripts/test-autopilot-limits.ts scripts/test-suggestion-total.ts",
+    "test:session": "NODE_ENV=test tsx --test scripts/test-session-identity.ts",
     "test:autopilot-ui": "NODE_ENV=test tsx --test scripts/test-autopilot-ui.ts",
     "test:generation-timing": "NODE_ENV=test tsx --test scripts/test-generation-timing.ts",
     "check": "npm run lint && npm run typecheck && npm run test",
