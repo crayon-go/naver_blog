@@ -27,6 +27,7 @@ import {
   statusLabel,
 } from "./components";
 import { useAutomation, usePersistedState } from "./use-automation";
+import { NEIGHBOR_REQUEST_MESSAGES, upgradeLegacyRequestMessages } from "@/lib/neighbor-request-messages";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../../settings-request";
 import { SCHEDULE_KINDS, scheduleValues, validSchedule, type ScheduleInfo, type ScheduleKind } from "./schedule-settings";
 import {
@@ -50,48 +51,6 @@ const DEFAULT_KEYWORDS = [
 const KEYWORD_HISTORY_LIMIT = 36;
 
 const DEFAULT_GROUPS = ["그룹1"];
-
-const DEFAULT_NEIGHBOR_MESSAGES = [
-  `블로그에 좋은 정보가 많아
-읽다 보니 시간 가는 줄 몰랐어요!
-저는 소소한 일상을 기록 중이예요.
-서로이웃으로 자주 소통하고 싶습니다. :)`,
-  `우연히 들렀다가 글이 좋아서
-한참 읽고 갑니다.
-저도 생활 정보를 기록하는 블로거예요.
-서로이웃하며 소통하고 싶어요!`,
-  `유익한 글 잘 보고 있습니다.
-비슷한 관심사를 가진 것 같아 반가워요.
-서로이웃 맺고 자주 왕래하면 좋겠습니다 :)`,
-  `글 하나 보려고 들어왔다가
-여러 편을 내리 읽고 갑니다.
-따뜻한 글이 많아 마음이 편해지네요.
-서로이웃으로 오래 소통하고 싶습니다.`,
-  `검색하다 우연히 닿았는데
-정성 들여 쓰신 글이라 반가웠어요.
-저도 일상을 조금씩 남기는 사람입니다.
-서로이웃 맺고 지내면 좋겠어요.`,
-  `읽다 보니 관심사가 겹치는 것 같아
-인사드리고 싶었습니다.
-꾸준히 글 남기시는 모습이 보기 좋네요.
-서로이웃하며 자주 뵙고 싶어요.`,
-  `오늘 우연히 들렀는데
-글마다 정성이 느껴집니다.
-저도 소소한 기록을 이어가는 중이라
-서로이웃으로 인연 맺고 싶습니다.`,
-  `차분하게 정리된 글이 마음에 들어
-한참 머물다 갑니다.
-비슷한 이야기를 담는 블로거예요.
-서로이웃하며 소통하면 좋겠습니다.`,
-  `글 분위기가 편안해서
-자주 들여다볼 것 같아요.
-저도 일상 기록을 이어가는 중입니다.
-서로이웃으로 반갑게 지내고 싶어요.`,
-  `글을 읽다 보니 시간 가는 줄 몰랐네요.
-관심 있던 주제라 더 반가웠습니다.
-저도 생활 속 이야기를 기록하고 있어요.
-서로이웃 맺고 자주 왕래하고 싶습니다.`,
-];
 
 interface NeighborStatus {
   todayRequested: number;
@@ -161,7 +120,8 @@ export default function NeighborsPage() {
   const [cancelCount, setCancelCount] = usePersistedState("neighbors.cancelCount", 20);
   const [requestMessages, setRequestMessages] = usePersistedState<string[]>(
     "neighbors.requestMessages",
-    DEFAULT_NEIGHBOR_MESSAGES
+    NEIGHBOR_REQUEST_MESSAGES,
+    upgradeLegacyRequestMessages
   );
   const [requestHeaded, setRequestHeaded] = usePersistedState("neighbors.requestHeaded", false);
   const [commentVisitCount, setCommentVisitCount] = usePersistedState("neighbors.commentVisitCount", 20);

@@ -28,6 +28,7 @@ import { emitTargetPlan, kindLabel, neighborJobKey, startNeighborJob } from "./n
 import { logOperation } from "./operation-log";
 import { collectNeighborKeywords } from "./neighbor-keywords";
 import { runNeighborRequests } from "./naver-neighbor";
+import { upgradeLegacyRequestMessages } from "./neighbor-request-messages";
 import { runNeighborFeedLikes } from "./naver-neighbor-like";
 import { runSearchLikes } from "./naver-search-like";
 import { runNeighborComments } from "./naver-neighbor-comment";
@@ -114,12 +115,13 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
   if (!row) return defaults;
   try {
     const parsed = JSON.parse(row.value) as Partial<AutomationSchedule>;
+    const params = parsed.params && typeof parsed.params === "object" ? parsed.params : {};
     return {
       ...defaults,
       enabled: parsed.enabled === true,
       hour: clampInt(parsed.hour, 0, 23, defaults.hour),
       minute: clampInt(parsed.minute, 0, 59, 0),
-      params: parsed.params && typeof parsed.params === "object" ? parsed.params : {},
+      params: kind === "neighbor-request" ? withCurrentRequestMessages(params) : params,
       lastRunDate: parsed.lastRunDate ?? null,
       lastKeyword: parsed.lastKeyword ?? null,
       lastKeywordAt: parsed.lastKeywordAt ?? null,
@@ -130,6 +132,12 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
   } catch {
     return defaults;
   }
+}
+
+// 서버 스케줄에 예전 기본 신청 메시지 10종만 저장돼 있으면 새 기본 50종으로 읽는다(2026-09-29).
+function withCurrentRequestMessages(params: Record<string, unknown>): Record<string, unknown> {
+  const messages = upgradeLegacyRequestMessages(params.messages);
+  return messages === params.messages ? params : { ...params, messages };
 }
 
 export function listSchedules(): AutomationSchedule[] {

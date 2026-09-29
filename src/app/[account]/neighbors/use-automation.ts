@@ -7,7 +7,8 @@ import { consumeSseResponse } from "@/lib/sse-client";
 // localStorage에 저장되는 useState. 설정값(숫자·체크박스·그룹 등)이 새로고침해도 유지되도록 한다.
 // 읽기는 setTimeout 매크로태스크로 미뤄 SSR 마크업과의 hydration 불일치를 피하고,
 // 읽기 완료 전에는 쓰기를 막아 기본값이 저장값을 덮는 race를 방지한다.
-export function usePersistedState<T>(baseKey: string, defaultValue: T) {
+// migrate: 저장된 값을 읽을 때 한 번 거친다(예: 예전 기본 목록을 새 기본 목록으로 교체). 모듈 수준 함수를 넘길 것.
+export function usePersistedState<T>(baseKey: string, defaultValue: T, migrate?: (stored: T) => T) {
   // 계정마다 그룹·목표 수가 다르다 — 추가 계정은 키를 나눈다(기본 계정은 예전 키 그대로).
   const key = accountStorageKey(useAccount(), baseKey);
   const [value, setValue] = useState<T>(defaultValue);
@@ -17,7 +18,10 @@ export function usePersistedState<T>(baseKey: string, defaultValue: T) {
     const timer = window.setTimeout(() => {
       try {
         const stored = localStorage.getItem(key);
-        if (stored !== null) setValue(JSON.parse(stored) as T);
+        if (stored !== null) {
+          const parsed = JSON.parse(stored) as T;
+          setValue(migrate ? migrate(parsed) : parsed);
+        }
       } catch {
         // ignore corrupted localStorage
       } finally {
@@ -25,7 +29,7 @@ export function usePersistedState<T>(baseKey: string, defaultValue: T) {
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [key]);
+  }, [key, migrate]);
 
   useEffect(() => {
     if (!hydratedRef.current) return;

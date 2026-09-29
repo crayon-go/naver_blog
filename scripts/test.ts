@@ -35,6 +35,7 @@ import { analyzeTemplateRisk, summarizeTemplateRisks } from "../src/lib/neighbor
 import { isAccountLevelCommentBlock, writeComment } from "../src/lib/naver-neighbor-comment";
 import { composeAiComment } from "../src/lib/naver-comment-ai";
 import { COMMENT_SIMILARITY_THRESHOLD, commentSimilarity, findSimilarComment } from "../src/lib/comment-dedupe";
+import { NEIGHBOR_REQUEST_MESSAGES, upgradeLegacyRequestMessages } from "../src/lib/neighbor-request-messages";
 import { normalizePostIdentity, recordLikeHistory, hasRecentLikeHistory } from "../src/lib/neighbor-like-history";
 import { CommentSkippedError, hasCommentedOnPost, hasRecentSearchCommentForBlog, recordCommentAttempt, type CommentPostInput } from "../src/lib/neighbor-comment-attempt-history";
 import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
@@ -208,7 +209,7 @@ import {
 import { withAccount } from "../src/lib/account-route";
 import { collectPeerTopics } from "../src/lib/peer-topics";
 import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
-import { describeSchedule, effectiveIntervalSeconds, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import { describeSchedule, effectiveIntervalSeconds, getSchedule, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
 type TestFn = () => void | Promise<void>;
@@ -305,6 +306,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-template-quality: flags spammy templates", fn: testNeighborTemplateQuality },
   { name: "comment: AI-only, no template fallback", fn: testAiOnlyComments },
   { name: "comment: blocks near-duplicate text across accounts", fn: testCommentDedupe },
+  { name: "neighbor-request: 50 varied default messages, legacy 10 upgraded", fn: testRequestMessages },
   { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
   { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
@@ -5886,6 +5888,49 @@ async function testAccountContext() {
 }
 
 // 09-29 보호조치: 같은 IP의 세 계정이 같은 문장을 달았다. 등록 전 모든 계정의 최근 댓글과 비교한다.
+async function testRequestMessages() {
+  const messages = NEIGHBOR_REQUEST_MESSAGES;
+  assert.equal(messages.length, 50);
+  assert.equal(new Set(messages).size, 50);
+  for (const message of messages) {
+    assert.equal(analyzeTemplateRisk(message).level, "safe", message);
+    assert.ok(message.length <= 80, message);
+  }
+  // 한 틀로 찍은 문장이 없게 — 어떤 두 후보도 거의 같은 문장이 아니다(템플릿 30종 간 최대치가 0.52).
+  for (let i = 0; i < messages.length; i++) {
+    for (let j = i + 1; j < messages.length; j++) {
+      assert.ok(commentSimilarity(messages[i], messages[j]) < 0.6, `${messages[i]} / ${messages[j]}`);
+    }
+  }
+
+  const legacy = [
+    "블로그에 좋은 정보가 많아\n읽다 보니 시간 가는 줄 몰랐어요!\n저는 소소한 일상을 기록 중이예요.\n서로이웃으로 자주 소통하고 싶습니다. :)",
+    "유익한 글 잘 보고 있습니다.\n비슷한 관심사를 가진 것 같아 반가워요.\n서로이웃 맺고 자주 왕래하면 좋겠습니다 :)",
+  ];
+  assert.deepEqual(upgradeLegacyRequestMessages(legacy), messages);
+  // 직접 추가한 문구가 섞인 목록·빈 목록·배열이 아닌 값은 건드리지 않는다.
+  const custom = [...legacy, "직접 쓴 신청 메시지입니다. 반가워요!"];
+  assert.equal(upgradeLegacyRequestMessages(custom), custom);
+  const empty: string[] = [];
+  assert.equal(upgradeLegacyRequestMessages(empty), empty);
+  assert.equal(upgradeLegacyRequestMessages(undefined), undefined);
+
+  // 서버 스케줄에 예전 10종이 저장돼 있어도 자동실행은 새 목록으로 읽는다.
+  const conn = db();
+  const key = "automation_schedule_neighbor-request";
+  const before = conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  try {
+    conn.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, JSON.stringify({ enabled: false, hour: 8, minute: 0, params: { limit: 30, messages: legacy } }));
+    const schedule = getSchedule("neighbor-request");
+    assert.deepEqual(schedule.params.messages, messages);
+    assert.equal(schedule.params.limit, 30);
+  } finally {
+    if (before) conn.prepare("UPDATE settings SET value = ? WHERE key = ?").run(before.value, key);
+    else conn.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+}
+
 async function testCommentDedupe() {
   // 문장부호·띄어쓰기만 다른 문장은 같은 문장이다.
   assert.equal(commentSimilarity("정말 잘 읽었어요!", "정말 잘 읽었어요."), 1);
