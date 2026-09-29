@@ -1,6 +1,6 @@
 // 네이버 1회 수동 로그인 → storageState(.playwright-session/naver.json) 저장.
 //
-// 사용법: `npm run naver:login` (추가 계정은 `npm run naver:login -- --account <key>`)
+// 사용법: `npm run naver:login -- --account <key>` (계정이 여러 개면 기본 계정도 --account 필수 — fail closed)
 //   - 헤드 브라우저(설치된 Google Chrome — browser-ua.ts 참고)가 뜨면 직접 ID/PW를 입력하고 로그인.
 //   - 자동 입력 ❌ — 네이버 자동화 탐지에 걸려 캡차/잠금이 뜨기 때문.
 //   - '로그인 상태 유지'는 스크립트가 먼저 체크해 둔다(2026-09-09). 켜져 있어야 NID 쿠키가
