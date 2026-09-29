@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { anthropic, COMMENT_MODEL_ID } from "./anthropic";
+import { findSimilarComment } from "./comment-dedupe";
 import { isSafeCommentText } from "./neighbor-template-quality";
 
 // AI 맞춤 댓글 생성 — 글 제목·본문 첫 부분을 읽고 그 글에 맞는 짧은 댓글을 만든다.
@@ -41,7 +42,8 @@ export async function extractPostSnippet(page: Page): Promise<PostSnippet | null
       const text = (container.textContent ?? "")
         .replace(/\s+/g, " ")
         .trim()
-        .slice(0, 900);
+        // 댓글은 글 한 가지만 짚으면 되므로 앞부분 600자면 충분하다(2026-09-29, 900자에서 줄여 입력 토큰 절감).
+        .slice(0, 600);
       return { title, excerpt: text };
     });
     if (!snippet.title && snippet.excerpt.length < 50) return null;
@@ -57,7 +59,8 @@ export async function extractPostSnippet(page: Page): Promise<PostSnippet | null
 //   null       — 생성 실패(LLM 오류 등). 이 글은 건너뛸 것.
 export const AI_COMMENT_SKIP = "SKIP" as const;
 
-export async function generateAiComment(snippet: PostSnippet): Promise<string | typeof AI_COMMENT_SKIP | null> {
+/** avoid: 이미 쓰인 비슷한 댓글 — 다시 만들 때 겹치지 않게 알려준다. */
+export async function generateAiComment(snippet: PostSnippet, avoid: string[] = []): Promise<string | typeof AI_COMMENT_SKIP | null> {
   try {
     const res = await anthropic().messages.create({
       model: COMMENT_MODEL_ID,
@@ -70,7 +73,11 @@ export async function generateAiComment(snippet: PostSnippet): Promise<string | 
       messages: [
         {
           role: "user",
-          content: `글 제목: ${snippet.title}\n\n글 내용(앞부분):\n${snippet.excerpt}\n\n이 글에 남길 댓글 한 개를 작성해주세요.`,
+          content:
+            `글 제목: ${snippet.title}\n\n글 내용(앞부분):\n${snippet.excerpt}\n\n이 글에 남길 댓글 한 개를 작성해주세요.` +
+            (avoid.length
+              ? `\n\n아래 댓글은 이미 다른 곳에 달았습니다. 소재와 표현을 바꿔 겹치지 않게 써주세요.\n${avoid.map((text) => `- ${text}`).join("\n")}`
+              : ""),
         },
       ],
     });
@@ -104,9 +111,23 @@ export type AiCommentOutcome =
 export async function composeAiComment(page: Page): Promise<AiCommentOutcome> {
   const snippet = await extractPostSnippet(page);
   if (!snippet) return { kind: "failed", message: "글 본문을 읽지 못해 AI 댓글 없이 건너뜀" };
-  const generated = await generateAiComment(snippet);
-  if (generated === AI_COMMENT_SKIP) return { kind: "skip", message: "댓글 부적합 글(부고·투병·광고 등)" };
-  if (!generated) return { kind: "failed", message: "AI 댓글 생성 실패 — 템플릿 없이 건너뜀" };
-  if (!isSafeCommentText(generated)) return { kind: "skip", message: "AI 댓글에 위험 표현이 있어 건너뜀" };
-  return { kind: "comment", comment: generated };
+  let generated = await generateAiComment(snippet);
+  // 이 서버 모든 계정의 최근 댓글과 같거나 거의 같으면 한 번만 다시 만들고, 그래도 겹치면 이 글은 건너뛴다.
+  for (let attempt = 0; ; attempt++) {
+    if (generated === AI_COMMENT_SKIP) return { kind: "skip", message: "댓글 부적합 글(부고·투병·광고 등)" };
+    if (!generated) return { kind: "failed", message: "AI 댓글 생성 실패 — 템플릿 없이 건너뜀" };
+    if (!isSafeCommentText(generated)) return { kind: "skip", message: "AI 댓글에 위험 표현이 있어 건너뜀" };
+    let similar;
+    try {
+      similar = findSimilarComment(generated);
+    } catch (error) {
+      // 중복 확인을 못 하면 쓰지 않는다 — 같은 문장이 새는 것보다 한 글 건너뛰는 편이 싸다.
+      return { kind: "failed", message: `댓글 중복 확인 실패로 건너뜀: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    if (!similar) return { kind: "comment", comment: generated };
+    if (attempt >= 1) {
+      return { kind: "skip", message: `이전 댓글(${similar.source})과 문구가 겹쳐 건너뜀 — 유사도 ${similar.similarity.toFixed(2)}` };
+    }
+    generated = await generateAiComment(snippet, [similar.text]);
+  }
 }

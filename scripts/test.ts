@@ -34,6 +34,7 @@ import { buildBodyImagePrompt, buildRepresentativePrompt } from "../src/lib/thum
 import { analyzeTemplateRisk, summarizeTemplateRisks } from "../src/lib/neighbor-template-quality";
 import { isAccountLevelCommentBlock, writeComment } from "../src/lib/naver-neighbor-comment";
 import { composeAiComment } from "../src/lib/naver-comment-ai";
+import { COMMENT_SIMILARITY_THRESHOLD, commentSimilarity, findSimilarComment } from "../src/lib/comment-dedupe";
 import { normalizePostIdentity, recordLikeHistory, hasRecentLikeHistory } from "../src/lib/neighbor-like-history";
 import { CommentSkippedError, hasCommentedOnPost, hasRecentSearchCommentForBlog, recordCommentAttempt, type CommentPostInput } from "../src/lib/neighbor-comment-attempt-history";
 import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
@@ -303,6 +304,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "thumbnail: prompt uses body and section context", fn: testImagePrompts },
   { name: "neighbor-template-quality: flags spammy templates", fn: testNeighborTemplateQuality },
   { name: "comment: AI-only, no template fallback", fn: testAiOnlyComments },
+  { name: "comment: blocks near-duplicate text across accounts", fn: testCommentDedupe },
   { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
   { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
@@ -5850,6 +5852,61 @@ async function testAccountContext() {
     });
     const suggestRoute = await fs.readFile("src/app/api/topics/suggest/route.ts", "utf8");
     assert.match(suggestRoute, /\.\.\.peerTopics\.map/, "교차 중복은 기존 근접 중복 검사 풀에 합친다");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+// 09-29 보호조치: 같은 IP의 세 계정이 같은 문장을 달았다. 등록 전 모든 계정의 최근 댓글과 비교한다.
+async function testCommentDedupe() {
+  // 문장부호·띄어쓰기만 다른 문장은 같은 문장이다.
+  assert.equal(commentSimilarity("정말 잘 읽었어요!", "정말 잘 읽었어요."), 1);
+  // 07월 실측: 같은 글에 달린 거의 같은 AI 댓글(0.87)은 걸리고, 서로 다른 템플릿(최대 0.52)은 통과한다.
+  assert.ok(commentSimilarity(
+    "눈 밑 떨림이 마그네슘 부족 때문일 수도 있다는 거 처음 알았네요. 저도 요즘 자주 떨려서 한번 챙겨봐야겠어요.",
+    "눈꺼풀 떨림이 마그네슘 부족 때문일 수도 있다는 거 처음 알았네요, 요즘 자주 떨려서 저도 한번 챙겨봐야겠어요.",
+  ) >= COMMENT_SIMILARITY_THRESHOLD);
+  assert.ok(commentSimilarity(
+    "생각보다 알차서 나도 모르게 감탄했어요. 좋은 이야기 들려주셔서 고맙습니다.",
+    "읽는 내내 고개를 끄덕끄덕했어요. 이렇게 좋은 이야기 들려주셔서 고맙습니다.",
+  ) < COMMENT_SIMILARITY_THRESHOLD);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "comment-dedupe-"));
+  const extraDb = path.join(dir, "other_project", "data", "studio.db");
+  try {
+    await fs.mkdir(path.dirname(extraDb), { recursive: true });
+    const other = new Database(extraDb);
+    other.exec("CREATE TABLE neighbor_comment_attempt_history (status TEXT, comment_text TEXT, attempted_at TEXT)");
+    other.prepare("INSERT INTO neighbor_comment_attempt_history VALUES ('commented', ?, datetime('now', 'localtime'))")
+      .run("캠핑 의자 고르는 기준을 이렇게 정리해주시니 다음 캠핑 준비가 한결 쉬워지겠어요.");
+    other.close();
+    await withEnv({
+      NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
+      NAVER_SESSION_DIR: path.join(dir, "session"),
+      NAVER_BACKUP_DIR: path.join(dir, "backups"),
+      NAVER_BLOG_ID: "main_blog",
+      NAVER_ACCOUNT_KEY: undefined,
+      COMMENT_DEDUPE_EXTRA_DBS: extraDb,
+    }, () => {
+      addAccount({ blogId: "second_blog" });
+      const insert = (status: string, text: string, when = "datetime('now', 'localtime')") =>
+        db().prepare(`INSERT INTO neighbor_comment_attempt_history (source, blog_id, status, comment_text, attempted_at) VALUES ('neighbor', 'x', ?, ?, ${when})`).run(status, text);
+      runWithAccount("second_blog", () => {
+        insert("commented", "베란다 텃밭에서 방울토마토 키우는 과정이 재미있네요. 저도 올봄에 한번 도전해봐야겠어요.");
+        insert("failed", "등록되지 않은 댓글은 비교하지 않습니다. 실패한 시도의 문구예요.");
+        insert("commented", "오래된 댓글은 기간 밖이라 비교하지 않습니다. 두 달도 더 지난 문구예요.", "datetime('now', 'localtime', '-90 days')");
+      });
+      runWithAccount("main_blog", () => {
+        const hit = findSimilarComment("베란다 텃밭에서 방울토마토 키우는 과정이 재밌네요! 저도 올봄에 도전해봐야겠어요.");
+        assert.equal(hit?.source, "second_blog", "다른 계정이 단 문구도 걸린다");
+        assert.equal(findSimilarComment("캠핑 의자 고르는 기준을 이렇게 정리해 주시니 다음 캠핑 준비가 한결 쉬워지겠네요.")?.source, "other_project",
+          "COMMENT_DEDUPE_EXTRA_DBS로 지정한 다른 프로젝트 DB도 비교한다");
+        assert.equal(findSimilarComment("등록되지 않은 댓글은 비교하지 않습니다. 실패한 시도의 문구예요."), null);
+        assert.equal(findSimilarComment("오래된 댓글은 기간 밖이라 비교하지 않습니다. 두 달도 더 지난 문구예요."), null);
+        assert.equal(findSimilarComment("겨울철 가습기 청소 방법을 순서대로 알려주셔서 바로 따라 해봤어요."), null);
+      });
+      for (const key of ["main_blog", "second_blog"]) runWithAccount(key, () => closeDb());
+    });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
