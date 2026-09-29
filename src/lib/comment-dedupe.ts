@@ -2,12 +2,9 @@
 //
 // 09-29 '블로그어뷰징(댓글)' 보호조치의 재료는 "같은 문장을 같은 IP의 여러 계정이 수백 번"이었다.
 // AI 댓글은 글마다 다르게 쓰지만, 말투가 고정돼 있어 짧은 칭찬이 거의 같은 문장으로 나올 수 있다.
-// 그래서 등록 직전 문구를 이 서버의 모든 계정(과 COMMENT_DEDUPE_EXTRA_DBS로 지정한 다른 프로젝트 DB)이
-// 최근에 단 댓글과 비교해, 겹치면 겹친 문장을 알려주고 다시 만든다(naver-comment-ai.ts composeAiComment).
+// 그래서 등록 직전 문구를 이 서버의 모든 계정이 최근에 단 댓글과 비교해, 겹치면 겹친 문장을 알려주고
+// 다시 만든다(naver-comment-ai.ts composeAiComment).
 
-import Database from "better-sqlite3";
-import fs from "node:fs";
-import path from "node:path";
 import { listAccounts, runWithAccount } from "./account-context";
 import { db } from "./db";
 
@@ -53,18 +50,10 @@ export function commentSimilarity(a: string, b: string): number {
 }
 
 export interface SimilarComment {
-  /** 그 댓글을 단 곳 — 계정 key 또는 외부 DB 파일 이름. */
+  /** 그 댓글을 단 계정 key. */
   source: string;
   text: string;
   similarity: number;
-}
-
-function extraDbPaths(): string[] {
-  return (process.env.COMMENT_DEDUPE_EXTRA_DBS ?? "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map((item) => path.resolve(item));
 }
 
 function recentTexts(): { source: string; texts: string[] }[] {
@@ -73,20 +62,6 @@ function recentTexts(): { source: string; texts: string[] }[] {
   for (const account of listAccounts()) {
     const rows = runWithAccount(account, () => db().prepare(RECENT_SQL).all(since)) as { comment_text: string }[];
     out.push({ source: account.key, texts: rows.map((row) => row.comment_text) });
-  }
-  // 같은 기기에서 도는 다른 프로젝트(별도 DB). 읽기만 하고, 못 열면 그 DB만 빼고 비교한다.
-  for (const file of extraDbPaths()) {
-    if (!fs.existsSync(file)) continue;
-    let conn: Database.Database | null = null;
-    try {
-      conn = new Database(file, { readonly: true, fileMustExist: true });
-      const rows = conn.prepare(RECENT_SQL).all(since) as { comment_text: string }[];
-      out.push({ source: path.basename(path.dirname(path.dirname(file))) || file, texts: rows.map((row) => row.comment_text) });
-    } catch (error) {
-      console.warn(`[comment-dedupe] ${file} 읽기 실패:`, error instanceof Error ? error.message : error);
-    } finally {
-      conn?.close();
-    }
   }
   return out;
 }

@@ -5945,21 +5945,13 @@ async function testCommentDedupe() {
   ) < COMMENT_SIMILARITY_THRESHOLD);
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "comment-dedupe-"));
-  const extraDb = path.join(dir, "other_project", "data", "studio.db");
   try {
-    await fs.mkdir(path.dirname(extraDb), { recursive: true });
-    const other = new Database(extraDb);
-    other.exec("CREATE TABLE neighbor_comment_attempt_history (status TEXT, comment_text TEXT, attempted_at TEXT)");
-    other.prepare("INSERT INTO neighbor_comment_attempt_history VALUES ('commented', ?, datetime('now', 'localtime'))")
-      .run("캠핑 의자 고르는 기준을 이렇게 정리해주시니 다음 캠핑 준비가 한결 쉬워지겠어요.");
-    other.close();
     await withEnv({
       NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
       NAVER_SESSION_DIR: path.join(dir, "session"),
       NAVER_BACKUP_DIR: path.join(dir, "backups"),
       NAVER_BLOG_ID: "main_blog",
       NAVER_ACCOUNT_KEY: undefined,
-      COMMENT_DEDUPE_EXTRA_DBS: extraDb,
     }, () => {
       addAccount({ blogId: "second_blog" });
       const insert = (status: string, text: string, when = "datetime('now', 'localtime')") =>
@@ -5972,8 +5964,6 @@ async function testCommentDedupe() {
       runWithAccount("main_blog", () => {
         const hit = findSimilarComment("베란다 텃밭에서 방울토마토 키우는 과정이 재밌네요! 저도 올봄에 도전해봐야겠어요.");
         assert.equal(hit?.source, "second_blog", "다른 계정이 단 문구도 걸린다");
-        assert.equal(findSimilarComment("캠핑 의자 고르는 기준을 이렇게 정리해 주시니 다음 캠핑 준비가 한결 쉬워지겠네요.")?.source, "other_project",
-          "COMMENT_DEDUPE_EXTRA_DBS로 지정한 다른 프로젝트 DB도 비교한다");
         assert.equal(findSimilarComment("등록되지 않은 댓글은 비교하지 않습니다. 실패한 시도의 문구예요."), null);
         assert.equal(findSimilarComment("오래된 댓글은 기간 밖이라 비교하지 않습니다. 두 달도 더 지난 문구예요."), null);
         assert.equal(findSimilarComment("겨울철 가습기 청소 방법을 순서대로 알려주셔서 바로 따라 해봤어요."), null);
