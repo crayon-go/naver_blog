@@ -1,8 +1,10 @@
 import type { Page } from "playwright";
 import { anthropic, COMMENT_MODEL_ID } from "./anthropic";
+import { isSafeCommentText } from "./neighbor-template-quality";
 
 // AI 맞춤 댓글 생성 — 글 제목·본문 첫 부분을 읽고 그 글에 맞는 짧은 댓글을 만든다.
-// 실패(LLM 오류·본문 추출 실패) 시 null을 반환하고 호출부가 템플릿으로 fallback한다.
+// 댓글은 AI로만 쓴다(2026-09-29). 템플릿 30종을 9월에만 1,050번 돌려 쓰고, 같은 IP의 세 계정이
+// 같은 문장을 달아 '블로그어뷰징(댓글)' 보호조치를 받았다. 생성에 실패하면 그 글은 건너뛴다.
 //
 // 톤 규칙은 DRAFT_SYSTEM_PROMPT의 페르소나(따뜻한 40~50대 생활 블로거)와 일관되게 유지하되,
 // 댓글은 "방문자" 입장이므로 내 블로그 홍보·반사 요구는 넣지 않는다.
@@ -51,8 +53,8 @@ export async function extractPostSnippet(page: Page): Promise<PostSnippet | null
 
 // 반환값:
 //   문자열      — 생성된 댓글 (호출부가 그대로 등록)
-//   "SKIP"     — 댓글 부적합 글(부고·투병·광고 등). 템플릿 fallback 없이 이 글은 건너뛸 것.
-//   null       — 생성 실패(LLM 오류 등). 호출부가 템플릿으로 fallback 가능.
+//   "SKIP"     — 댓글 부적합 글(부고·투병·광고 등). 이 글은 건너뛸 것.
+//   null       — 생성 실패(LLM 오류 등). 이 글은 건너뛸 것.
 export const AI_COMMENT_SKIP = "SKIP" as const;
 
 export async function generateAiComment(snippet: PostSnippet): Promise<string | typeof AI_COMMENT_SKIP | null> {
@@ -78,12 +80,33 @@ export async function generateAiComment(snippet: PostSnippet): Promise<string | 
       .join("")
       .trim()
       .replace(/^["'“”]|["'“”]$/g, "");
-    // SKIP 판정 — 길이 검사보다 먼저. 템플릿 fallback으로 새면 가드가 무력화된다.
+    // SKIP 판정 — 길이 검사보다 먼저. '생성 실패'로 섞이면 연속 실패 차단기를 잘못 건드린다.
     if (/^SKIP\b/i.test(text)) return AI_COMMENT_SKIP;
-    // 비정상 출력(빈 문자열, 지나치게 김) 방어 — 댓글로 부적합하면 템플릿 fallback.
+    // 비정상 출력(빈 문자열, 지나치게 김) 방어.
     if (!text || text.length < 10 || text.length > 200) return null;
     return text;
   } catch {
     return null;
   }
+}
+
+/** AI 댓글을 연속으로 못 만들면 작업을 끊는 기준 — Bedrock 장애·인증 만료면 글을 계속 열어봐야 헛방문이다. */
+export const AI_COMMENT_MAX_CONSECUTIVE_FAILURES = 5;
+
+export type AiCommentOutcome =
+  | { kind: "comment"; comment: string }
+  /** 댓글 부적합 글이거나 위험 표현이 나온 경우 — 글 탓이라 연속 실패로 세지 않는다. */
+  | { kind: "skip"; message: string }
+  /** 본문 추출·생성 실패 — 연속되면 인프라 문제다. */
+  | { kind: "failed"; message: string };
+
+/** 열린 글에서 댓글 한 개를 만든다. 템플릿으로 대체하지 않는다. */
+export async function composeAiComment(page: Page): Promise<AiCommentOutcome> {
+  const snippet = await extractPostSnippet(page);
+  if (!snippet) return { kind: "failed", message: "글 본문을 읽지 못해 AI 댓글 없이 건너뜀" };
+  const generated = await generateAiComment(snippet);
+  if (generated === AI_COMMENT_SKIP) return { kind: "skip", message: "댓글 부적합 글(부고·투병·광고 등)" };
+  if (!generated) return { kind: "failed", message: "AI 댓글 생성 실패 — 템플릿 없이 건너뜀" };
+  if (!isSafeCommentText(generated)) return { kind: "skip", message: "AI 댓글에 위험 표현이 있어 건너뜀" };
+  return { kind: "comment", comment: generated };
 }

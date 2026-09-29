@@ -48,10 +48,10 @@ const DEFAULT_PARAMS: Record<ScheduleKind, Record<string, unknown>> = {
   "neighbor-search-like": { keyword: "", targetCount: 20, intervalSeconds: DEFAULT_LIKE_INTERVAL_SECONDS },
   "neighbor-comment": {
     targetOrder: "rotation", sortType: "updated", freshSharePercent: 30, visitCount: 10,
-    commentTemplates: [], aiComment: true, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
+    intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
   },
   "neighbor-search-comment": {
-    keyword: "", visitCount: 5, commentTemplates: [], aiComment: true, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
+    keyword: "", visitCount: 5, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
   },
   "neighbor-request": { keyword: "", limit: 30, intervalSeconds: 60, groupName: "그룹1", messages: [] },
 };

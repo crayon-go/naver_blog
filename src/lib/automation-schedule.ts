@@ -479,9 +479,7 @@ function runScheduleJob(
                 : normalizeFreshShare(Number(params.freshSharePercent) / 100),
             visitCount: Number(params.visitCount ?? 10),
             visitAll: false,
-            commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
-            // AI 댓글이 기본 — 템플릿 재사용은 유니크 문구 27개/550건 사고의 원인(2026-07 감사).
-            aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
+            // 댓글은 AI로만 쓴다 — 저장된 params의 commentTemplates·aiComment는 무시한다(2026-09-29).
             intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,
@@ -491,8 +489,6 @@ function runScheduleJob(
             keyword: String(params.keyword ?? ""),
             // 개수는 사용자가 정한다(2026-07-10 상한 제거). 기본 5는 유지(검색 댓글은 스팸 시그니처가 큼).
             visitCount: Number(params.visitCount ?? 5),
-            commentTemplates: Array.isArray(params.commentTemplates) ? (params.commentTemplates as string[]) : [],
-            aiComment: params.aiComment == null ? true : Boolean(params.aiComment),
             intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,
@@ -517,7 +513,7 @@ function runScheduleJob(
       kind: "neighbor",
       status: "started",
       message: `자동실행(${kindLabel(kind)}) 시작 — 매일 스케줄(오늘 지연 ${getSchedule(kind).dayPlanOffsetMin}분), 목표 ${params[SCHEDULE_COUNT_PARAM[kind].key]}개, 간격 ${params.intervalSeconds}~${Number(params.intervalSeconds) + INTERVAL_JITTER_MS / 1000}초 랜덤`,
-      // 문구 배열(messages·commentTemplates)은 로그에 담지 않는다 — 스칼라 설정만.
+      // 문구 배열(messages 등)은 로그에 담지 않는다 — 스칼라 설정만.
       detail: Object.fromEntries(Object.entries(params).filter(([, v]) => !Array.isArray(v))),
     });
 

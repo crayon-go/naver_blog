@@ -7,11 +7,10 @@ import {
   CommentUnavailableError,
   commentFailureRateExceeded,
   isBrowserGoneError,
-  pickCommentTemplate,
   writeComment,
 } from "./naver-neighbor-comment";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
-import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
+import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
 import { db } from "./db";
 import {
   SEARCH_COMMENT_BLOG_COOLDOWN_DAYS,
@@ -20,7 +19,6 @@ import {
   hasRecentSearchCommentForBlog,
   recordCommentAttempt,
 } from "./neighbor-comment-attempt-history";
-import { isSafeCommentText } from "./neighbor-template-quality";
 import {
   INTERVAL_JITTER_MS,
   pickIntervalMs,
@@ -37,7 +35,7 @@ import fs from "node:fs";
 // 흐름:
 //   1) SectionSearch(m.blog)에서 키워드로 검색 → 결과 글의 blogId·logNo 수집
 //   2) 각 글의 모바일 PostView로 진입
-//   3) 기존 댓글 로직(writeComment)으로 댓글 문구 1개를 골라 등록
+//   3) 글을 읽고 AI 댓글 1개를 만들어 기존 댓글 로직(writeComment)으로 등록
 //
 // 서로이웃 댓글(naver-neighbor-comment)은 내 이웃 목록을 돌지만,
 // 검색 댓글은 키워드 검색 결과 글을 돈다. 댓글 작성 메커니즘은 동일하게 재사용한다.
@@ -45,11 +43,8 @@ import fs from "node:fs";
 export interface SearchCommentInput {
   keyword: string;
   visitCount: number;
-  commentTemplates: string[];
   /** 글 사이 간격(초). 여기에 0~5초 랜덤 지터가 더 붙는다. 미지정 시 기본 4초. */
   intervalSeconds?: number;
-  // true면 글 내용을 읽고 AI가 맞춤 댓글 생성 (실패 시 템플릿 fallback).
-  aiComment?: boolean;
   headed?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: SearchCommentEvent) => void;
@@ -119,6 +114,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     const maxVisits = Math.max(input.visitCount * 5, input.visitCount + 30);
     let index = 0;
     let consecutiveFailures = 0;
+    let consecutiveAiFailures = 0;
     while (summary.commented < input.visitCount) {
       throwIfAborted(input.signal);
       if (summary.visited >= maxVisits) {
@@ -153,11 +149,11 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         continue;
       }
 
-      let result: { status: SearchCommentStatus; message: string; comment?: string };
+      let result: { status: SearchCommentStatus; message: string; comment?: string; aiFailed?: boolean };
       let accountBlocked = false;
       try {
         result = await withTimeout(
-          commentOnPost(context, postUrl, input.commentTemplates, Boolean(input.aiComment), input.onEvent, post.blogId, post.logNo, keyword),
+          commentOnPost(context, postUrl, input.onEvent, post.blogId, post.logNo, keyword),
           90_000,
           "댓글 처리 시간 초과"
         );
@@ -184,6 +180,15 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       });
       input.onEvent?.({ type: "result", status: result.status, message: result.message, blogId: post.blogId, postUrl });
 
+      if (result.aiFailed) consecutiveAiFailures++;
+      else consecutiveAiFailures = 0;
+      if (consecutiveAiFailures >= AI_COMMENT_MAX_CONSECUTIVE_FAILURES) {
+        input.onEvent?.({
+          type: "step",
+          message: `AI 댓글 생성이 연속 ${consecutiveAiFailures}회 실패해 중단합니다 — Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`,
+        });
+        break;
+      }
       if (accountBlocked) {
         input.onEvent?.({
           type: "step",
@@ -229,13 +234,11 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
 async function commentOnPost(
   context: BrowserContext,
   postUrl: string,
-  commentTemplates: string[],
-  aiComment: boolean,
   onEvent: ((event: SearchCommentEvent) => void) | undefined,
   blogId: string,
   logNo: string,
   keyword: string
-): Promise<{ status: SearchCommentStatus; message: string; comment?: string }> {
+): Promise<{ status: SearchCommentStatus; message: string; comment?: string; aiFailed?: boolean }> {
   const page = await context.newPage();
   try {
     onEvent?.({ type: "step", message: `${blogId ?? ""}: 글 진입 및 댓글 작성` });
@@ -243,29 +246,14 @@ async function commentOnPost(
     await page.waitForTimeout(2000);
     if (/nid\.naver\.com\/nidlogin/.test(page.url())) throw new Error("네이버 로그인 만료");
 
-    // AI 맞춤 댓글: 글 내용을 읽고 생성. 실패하면 템플릿으로 fallback.
-    let comment = "";
-    let source = "템플릿";
-    if (aiComment) {
-      const snippet = await extractPostSnippet(page);
-      if (snippet) {
-        const generated = await generateAiComment(snippet);
-        if (generated === AI_COMMENT_SKIP) {
-          onEvent?.({ type: "step", message: `${blogId ?? ""}: 댓글 부적합 글(부고·투병·광고 등) — 건너뜀` });
-          return { status: "skipped", message: "댓글 부적합 글" };
-        }
-        if (generated && isSafeCommentText(generated)) {
-          comment = generated;
-          source = "AI";
-        } else if (generated) {
-          onEvent?.({ type: "step", message: `${blogId ?? ""}: AI 댓글 위험 표현 감지 — 템플릿 사용` });
-        }
-      }
-      if (!comment) onEvent?.({ type: "step", message: `${blogId ?? ""}: AI 댓글 생성 실패 — 템플릿 사용` });
+    // 댓글은 AI로만 쓴다. 만들지 못하면 템플릿으로 대신하지 않고 이 글을 건너뛴다(2026-09-29 보호조치).
+    const ai = await composeAiComment(page);
+    if (ai.kind !== "comment") {
+      onEvent?.({ type: "step", message: `${blogId ?? ""}: ${ai.message}` });
+      return { status: "skipped", message: ai.message, aiFailed: ai.kind === "failed" };
     }
-    if (!comment) comment = pickCommentTemplate(commentTemplates);
-    if (!comment) return { status: "skipped", message: "사용 가능한 댓글 문구 없음" };
-    onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(${source}) - ${comment}` });
+    const comment = ai.comment;
+    onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(AI) - ${comment}` });
 
     try {
       await writeComment(page, comment, { source: "search", blogId, logNo, postUrl, keyword });

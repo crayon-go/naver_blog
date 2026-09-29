@@ -31,8 +31,9 @@ import { inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTo
 import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-blog-competition";
 import { analyzeDraftQuality, buildTitleCandidates } from "../src/lib/content-quality";
 import { buildBodyImagePrompt, buildRepresentativePrompt } from "../src/lib/thumbnails";
-import { analyzeTemplateRisk, safeCommentTemplates, summarizeTemplateRisks } from "../src/lib/neighbor-template-quality";
-import { isAccountLevelCommentBlock, pickCommentTemplate, writeComment } from "../src/lib/naver-neighbor-comment";
+import { analyzeTemplateRisk, summarizeTemplateRisks } from "../src/lib/neighbor-template-quality";
+import { isAccountLevelCommentBlock, writeComment } from "../src/lib/naver-neighbor-comment";
+import { composeAiComment } from "../src/lib/naver-comment-ai";
 import { normalizePostIdentity, recordLikeHistory, hasRecentLikeHistory } from "../src/lib/neighbor-like-history";
 import { CommentSkippedError, hasCommentedOnPost, hasRecentSearchCommentForBlog, recordCommentAttempt, type CommentPostInput } from "../src/lib/neighbor-comment-attempt-history";
 import { getNeighborActivitySummary } from "../src/lib/neighbor-activity-summary";
@@ -301,6 +302,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "content-quality: enforces blueprint and fallback composition contracts", fn: testBlueprintContentQuality },
   { name: "thumbnail: prompt uses body and section context", fn: testImagePrompts },
   { name: "neighbor-template-quality: flags spammy templates", fn: testNeighborTemplateQuality },
+  { name: "comment: AI-only, no template fallback", fn: testAiOnlyComments },
   { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
   { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
@@ -1810,10 +1812,11 @@ function testSettingsDraftMerge() {
     assert.equal(settingsEqual(restored, scheduleValues({ ...empty, params: restored.params })), true, "restored defaults are not unsaved changes");
     assert.equal(validSchedule({ ...empty, params: [] }), false);
   }
-  const partial: ScheduleInfo = { kind: "neighbor-comment", enabled: true, hour: 8, minute: 17, params: { visitCount: 41, sortType: "added" }, lastRunDate: null, lastKeyword: null, lastKeywordAt: null };
+  // 예전 스케줄에 남은 commentTemplates·aiComment(템플릿 모드)는 설정값에서 빠진다.
+  const partial: ScheduleInfo = { kind: "neighbor-comment", enabled: true, hour: 8, minute: 17, params: { visitCount: 41, sortType: "added", aiComment: false, commentTemplates: ["잘 읽었습니다"] }, lastRunDate: null, lastKeyword: null, lastKeywordAt: null };
   assert.deepEqual(scheduleValues(partial).params, {
     targetOrder: "rotation", sortType: "updated", freshSharePercent: 30, visitCount: 41,
-    commentTemplates: [], aiComment: true, intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
+    intervalSeconds: DEFAULT_COMMENT_INTERVAL_SECONDS,
   });
 }
 
@@ -3434,21 +3437,27 @@ function testNeighborTemplateQuality() {
 
   const summary = summarizeTemplateRisks(["좋은 글 잘 읽었습니다. 정리해주신 내용이 도움이 됐어요.", "공감 꾹 누르고 갑니다", "반사 부탁드려요"]);
   assert.deepEqual(summary, { risky: 1, warn: 1 });
-  const safe = safeCommentTemplates(["반사 부탁드려요", "제 블로그도 놀러오세요"]);
-  assert.ok(safe.length > 0);
-  assert.notEqual(pickCommentTemplate(["반사 부탁드려요", "제 블로그도 놀러오세요"]), "반사 부탁드려요");
+}
 
-  // 최근 사용 회피 — 균등 랜덤이면 직전 문구가 바로 다시 뽑힐 수 있다.
-  // 2026-07-31: 429건을 문구 30개로 돌려 문구당 평균 14회가 나갔다.
-  const pool = Array.from({ length: 12 }, (_, i) => `${i}번 글 정말 잘 읽었습니다. 정리해주셔서 고맙습니다.`);
-  const drawn = Array.from({ length: 120 }, () => pickCommentTemplate(pool));
-  for (let i = 1; i < drawn.length; i++) {
-    assert.notEqual(drawn[i], drawn[i - 1], "직전에 쓴 문구가 연달아 다시 뽑혔다");
+// 2026-09-29 '블로그어뷰징(댓글)' 보호조치: 템플릿 30종을 9월에만 1,050번 돌려 썼다.
+// 댓글은 AI로만 쓰고, 만들지 못하면 고정 문구로 대신하지 않고 그 글을 건너뛴다.
+async function testAiOnlyComments() {
+  // 본문을 못 읽으면 LLM을 부르지도 않고 '실패'(연속 실패 차단기 대상)로 돌아온다.
+  const blank = { evaluate: async () => ({ title: "", excerpt: "" }) } as unknown as Parameters<typeof composeAiComment>[0];
+  const outcome = await composeAiComment(blank);
+  assert.equal(outcome.kind, "failed");
+  // 러너·라우트·스케줄·UI 어디에도 템플릿 경로가 남아 있으면 안 된다.
+  for (const file of [
+    "src/lib/naver-neighbor-comment.ts",
+    "src/lib/naver-search-comment.ts",
+    "src/lib/automation-schedule.ts",
+    "src/app/api/neighbors/comment/route.ts",
+    "src/app/api/neighbors/search-comment/route.ts",
+    "src/app/[account]/neighbors/page.tsx",
+  ]) {
+    const source = await fs.readFile(path.join(process.cwd(), file), "utf8");
+    assert.doesNotMatch(source, /pickCommentTemplate|commentTemplates:|aiComment[:,]|템플릿 랜덤/, `${file}에 템플릿 댓글 경로가 남아 있다`);
   }
-  // 후보가 1개뿐이면 회피할 수 없으므로 그 문구를 계속 반환해야 한다(무한루프/빈값 금지).
-  const only = "하나뿐인 문구입니다. 잘 읽었습니다.";
-  assert.equal(pickCommentTemplate([only]), only);
-  assert.equal(pickCommentTemplate([only]), only);
 }
 
 // 네이버 다이얼로그 문구를 '계정 차단(중단)'과 '그 블로그 개별 설정(계속)'으로 가른다.

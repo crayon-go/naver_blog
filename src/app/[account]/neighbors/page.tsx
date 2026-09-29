@@ -93,42 +93,6 @@ const DEFAULT_NEIGHBOR_MESSAGES = [
 서로이웃 맺고 자주 왕래하고 싶습니다.`,
 ];
 
-// 어뷰징 문구 검열(isSafeCommentText / analyzeTemplateRisk)을 전부 통과하도록 정리한 기본 댓글.
-// 배제 기준: 상호반응 요구("반사"·"맞팔"), 자기 블로그 유도("제 블로그 놀러오세요"),
-// 공감/구독 유도, 이모지 과다, 12자 미만·너무 일반적인 한 줄. 실제 글 어디에나 자연스럽게 붙는 톤.
-const DEFAULT_COMMENT_TEMPLATES = [
-  "글 읽는 내내 마음이 따뜻해졌어요. 이렇게 정성껏 담아주셔서 고맙습니다.",
-  "오다가다 들렀는데 좋은 글 덕분에 기분이 환해졌어요. 감사합니다.",
-  "찾던 내용이라 얼마나 반가웠는지 몰라요. 자세히 알려주셔서 정말 고맙습니다.",
-  "평소 궁금했던 이야기라 눈이 반짝했어요. 쉽게 풀어주셔서 쏙쏙 들어옵니다.",
-  "찬찬히 읽다 보니 마음이 편안해지네요. 좋은 글 나눠주셔서 감사해요.",
-  "내용이 어찌나 알찬지 메모하며 읽었어요. 이런 글 만나면 참 반갑습니다.",
-  "바로 써먹을 수 있는 정보라 얼른 저장해뒀어요. 알려주셔서 고맙습니다.",
-  "사진 하나하나에 정성이 느껴져서 보는 내내 흐뭇했어요. 잘 보고 갑니다.",
-  "놓칠 뻔한 부분을 콕 짚어주셔서 얼마나 도움이 됐는지 몰라요. 고맙습니다.",
-  "필요한 얘기만 쏙쏙 담아주셔서 읽기 참 좋았어요. 다음 글도 기다릴게요.",
-  "차분하게 정리된 글이라 읽는 내내 마음이 놓였어요. 잘 읽고 갑니다.",
-  "어려울까 걱정했는데 어찌나 쉽게 설명해주셨는지, 덕분에 잘 배웠어요.",
-  "직접 겪으신 이야기라 그런지 더 마음에 와닿았어요. 소중한 글 고맙습니다.",
-  "이런 정보 만나기 쉽지 않은데 정리해주셔서 어찌나 고마운지요. 잘 봤습니다.",
-  "읽다 보니 궁금증이 사르르 풀렸어요. 앞으로도 좋은 글 기대할게요.",
-  "자세한 설명 덕분에 머릿속이 환해졌어요. 오늘 하루도 행복하게 보내세요.",
-  "필요한 내용이 한눈에 들어와서 얼마나 편했는지요. 정리해주셔서 고맙습니다.",
-  "읽으면서 참 많은 걸 얻어갑니다. 늘 건강하고 좋은 일만 가득하시길 바라요.",
-  "생각보다 알차서 나도 모르게 감탄했어요. 좋은 이야기 들려주셔서 고맙습니다.",
-  "천천히 곱씹으며 잘 배웠어요. 이렇게 따뜻한 글 자주 만나고 싶습니다.",
-  "설명이 어찌나 친절한지 초보인 저도 술술 따라갔어요. 정말 고맙습니다.",
-  "경험에서 우러난 조언이라 마음이 든든해졌어요. 잘 새겨두겠습니다.",
-  "실용적인 내용이 가득해서 바로 도움이 됐어요. 나눠주셔서 감사해요.",
-  "늘 헷갈리던 부분이 이 글로 말끔해졌어요. 정성껏 써주셔서 고맙습니다.",
-  "한 글자 한 글자 꼼꼼함이 느껴져요. 덕분에 기분 좋게 배우고 갑니다.",
-  "읽는 내내 고개를 끄덕끄덕했어요. 이렇게 좋은 이야기 들려주셔서 고맙습니다.",
-  "두고두고 다시 보려고 살포시 저장해뒀어요. 좋은 정보 정말 고맙습니다.",
-  "어찌나 재미있는지 시간 가는 줄도 몰랐네요. 즐겁게 잘 읽고 갑니다.",
-  "막막하던 참이었는데 이 글이 큰 힘이 됐어요. 진심으로 감사드립니다.",
-  "정성 가득한 글 덕분에 마음까지 포근해졌어요. 오늘도 좋은 하루 보내세요.",
-];
-
 interface NeighborStatus {
   todayRequested: number;
   dailyLimit: number;
@@ -206,10 +170,6 @@ export default function NeighborsPage() {
     "neighbors.commentInterval",
     DEFAULT_COMMENT_INTERVAL_SECONDS
   );
-  const [commentTemplates, setCommentTemplates] = usePersistedState<string[]>(
-    "neighbors.commentTemplates",
-    DEFAULT_COMMENT_TEMPLATES
-  );
   // 기본값을 '전체 순회'로 바꾸면서 키를 v2로 올렸다 — 종전 키에 남은 "updated"가
   // 계속 이기면 이웃 절반이 평생 댓글을 못 받는 문제가 그대로 남는다(2026-08-25).
   const [commentStrategy, setCommentStrategy] = usePersistedState<"rotation" | "updated" | "added">(
@@ -219,12 +179,10 @@ export default function NeighborsPage() {
   // 순회 예산 중 신규 이웃(최근 이웃이 된 미방문) 몫. 신청 자동화가 하루 70~80건,
   // 수락률 26% = 신규 21명/일이라 100%면 오래된 미방문이 영구 대기한다(2026-08-26).
   const [commentFreshShare, setCommentFreshShare] = usePersistedState("neighbors.commentFreshShare", 30);
-  // 아래 두 키는 v3로 올려 저장값을 한 번 버린다. 2026-07-10~07-31 동안 localStorage에
-  // commentVisitAll=true / commentAi=false가 박혀 있어, 기본값이 안전하게 바뀌어도
-  // 브라우저에 남은 값이 계속 이겼다(7/31 어뷰징 경고의 배경).
+  // v3로 올려 저장값을 한 번 버렸다. 2026-07-10~07-31 동안 localStorage에 commentVisitAll=true가
+  // 박혀 있어, 기본값이 안전하게 바뀌어도 브라우저에 남은 값이 계속 이겼다(7/31 어뷰징 경고의 배경).
   const [commentVisitAll, setCommentVisitAll] = usePersistedState("neighbors.commentVisitAll.v3", false);
   const [commentHeaded, setCommentHeaded] = usePersistedState("neighbors.commentHeaded", false);
-  const [commentAi, setCommentAi] = usePersistedState("neighbors.commentAi.v3", true);
   const [likeTargetCount, setLikeTargetCount] = usePersistedState("neighbors.likeTargetCount", 20);
   const [likeInterval, setLikeInterval] = usePersistedState("neighbors.likeInterval", DEFAULT_LIKE_INTERVAL_SECONDS);
   const [likeHeaded, setLikeHeaded] = usePersistedState("neighbors.likeHeaded", false);
@@ -240,7 +198,6 @@ export default function NeighborsPage() {
     DEFAULT_COMMENT_INTERVAL_SECONDS
   );
   const [searchCommentHeaded, setSearchCommentHeaded] = usePersistedState("neighbors.searchCommentHeaded", false);
-  const [searchCommentAi, setSearchCommentAi] = usePersistedState("neighbors.searchCommentAi.v3", true);
 
   // ── 서버 상태 (오늘 신청 누적·실행 중 자동화·수락률) ──
   const [status, setStatus] = useState<NeighborStatus | null>(null);
@@ -543,15 +500,11 @@ export default function NeighborsPage() {
       ...commentStrategyParams(commentStrategy),
       freshSharePercent: commentFreshShare,
       visitCount: commentVisitCount,
-      commentTemplates,
-      aiComment: commentAi,
       intervalSeconds: commentInterval,
     },
     "neighbor-search-comment": {
       keyword: selectedKeyword,
       visitCount: searchCommentVisitCount,
-      commentTemplates,
-      aiComment: searchCommentAi,
       intervalSeconds: searchCommentInterval,
     },
     "neighbor-request": {
@@ -606,9 +559,6 @@ export default function NeighborsPage() {
     const number = (key: string, set: (value: number) => void) => {
       if (typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
     };
-    const boolean = (key: string, set: (value: boolean) => void) => {
-      if (typeof p[key] === "boolean") set(p[key]);
-    };
     const texts = (key: string, set: (value: string[]) => void) => {
       if (Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
     };
@@ -636,15 +586,11 @@ export default function NeighborsPage() {
       number("visitCount", setCommentVisitCount);
       number("intervalSeconds", setCommentInterval);
       number("freshSharePercent", setCommentFreshShare);
-      texts("commentTemplates", setCommentTemplates);
-      boolean("aiComment", setCommentAi);
       if (p.targetOrder === "rotation") setCommentStrategy("rotation");
       else if (p.targetOrder === "list") setCommentStrategy(p.sortType === "added" ? "added" : "updated");
     } else {
       number("visitCount", setSearchCommentVisitCount);
       number("intervalSeconds", setSearchCommentInterval);
-      texts("commentTemplates", setCommentTemplates);
-      boolean("aiComment", setSearchCommentAi);
     }
   }
 
@@ -1105,20 +1051,11 @@ export default function NeighborsPage() {
 
           {activeTab === "comment" && (
           <div className="grid items-start gap-6">
-            {/* 서로이웃 댓글·검색 댓글이 함께 쓰는 공용 문구 리스트. 편집기는 여기 한 곳만 둔다. */}
-            <Panel
-              icon={<MessageSquareText className="h-5 w-5" />}
-              title="댓글 문구 리스트"
-              description="서로이웃 댓글과 검색 댓글이 함께 사용합니다. AI 맞춤 댓글 생성에 실패했을 때 이 문구 중 하나를 무작위로 사용합니다."
-            >
-              <TemplateListEditor
-                templates={commentTemplates}
-                onAdd={(value) => setCommentTemplates((prev) => (prev.includes(value) ? prev : [...prev, value]))}
-                onRemove={(index) => setCommentTemplates((prev) => prev.filter((_, i) => i !== index))}
-                placeholder="새 댓글 문구"
-                countLabel="댓글 문구 리스트"
-              />
-            </Panel>
+            {/* 템플릿 댓글은 2026-09-29 '블로그어뷰징(댓글)' 보호조치의 원인이라 없앴다. 되살리지 말 것. */}
+            <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm text-violet-900 dark:border-violet-900/60 dark:bg-violet-950/40 dark:text-violet-200">
+              댓글은 글 내용을 읽고 AI가 그 글에 맞춰 작성합니다. 생성에 실패하면 고정 문구로 대신하지 않고 그 글을 건너뛰며,
+              연속 5회 실패하면 작업을 멈춥니다.
+            </div>
 
           <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
             <Panel
@@ -1218,14 +1155,6 @@ export default function NeighborsPage() {
                   />
                 </div>
 
-                <CheckboxField
-                  checked={commentAi}
-                  onChange={setCommentAi}
-                  accent="accent-violet-600"
-                  title="AI 맞춤 댓글"
-                  description="글 내용을 읽고 그 글에 맞는 자연스러운 댓글을 생성합니다. 생성 실패 시 공용 문구 리스트를 사용합니다."
-                />
-
                 {autoRunBox("neighbor-comment", "accent-blue-600")}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -1239,7 +1168,7 @@ export default function NeighborsPage() {
                           ? "업데이트순"
                           : "이웃추가순"}{" "}
                       ·{" "}
-                      {commentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 이웃 사이 {intervalRangeLabel(commentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
+                      AI 맞춤 댓글 · 이웃 사이 {intervalRangeLabel(commentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                     <div className="mt-1 text-xs text-zinc-500">
                       이웃·검색 댓글 작성 이력이 있는 글은 건너뜁니다. 네이버에서 직접 작성한 댓글은 이력에 포함되지 않습니다.
@@ -1247,11 +1176,6 @@ export default function NeighborsPage() {
                     {commentStrategy !== "rotation" && commentVisitAll && (
                       <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
                         전체 방문은 목표 수를 무시합니다. 댓글이 대량 등록되어 이용 제한 위험이 커질 수 있습니다.
-                      </div>
-                    )}
-                    {!commentAi && (
-                      <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
-                        ⚠ AI 맞춤 댓글이 꺼져 있어 아래 문구 {commentTemplates.length}개만 반복됩니다.
                       </div>
                     )}
                   </div>
@@ -1263,8 +1187,6 @@ export default function NeighborsPage() {
                         freshSharePercent: commentFreshShare,
                         visitCount: commentVisitCount,
                         visitAll: commentStrategy !== "rotation" && commentVisitAll,
-                        commentTemplates,
-                        aiComment: commentAi,
                         intervalSeconds: commentInterval,
                         headed: commentHeaded,
                       });
@@ -1321,14 +1243,6 @@ export default function NeighborsPage() {
                   description="검색 댓글 진행 과정을 직접 확인합니다."
                 />
 
-                <CheckboxField
-                  checked={searchCommentAi}
-                  onChange={setSearchCommentAi}
-                  accent="accent-violet-600"
-                  title="AI 맞춤 댓글"
-                  description="글 내용을 읽고 그 글에 맞는 자연스러운 댓글을 생성합니다. 생성 실패 시 공용 문구 리스트를 사용합니다."
-                />
-
                 {autoRunBox("neighbor-search-comment", "accent-blue-600", {
                   keyword: true,
                   extraNote: "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다.",
@@ -1338,14 +1252,9 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 검색 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 댓글 {targetRangeLabel(searchCommentVisitCount)}개 중 랜덤 목표 도달까지 · {searchCommentAi ? "AI 맞춤 댓글" : "템플릿 랜덤"} · 글 사이{" "}
+                      키워드 `{selectedKeyword}` · 댓글 {targetRangeLabel(searchCommentVisitCount)}개 중 랜덤 목표 도달까지 · AI 맞춤 댓글 · 글 사이{" "}
                       {intervalRangeLabel(searchCommentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
-                    {!searchCommentAi && (
-                      <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
-                        ⚠ AI 맞춤 댓글이 꺼져 있어 공용 문구 리스트만 반복됩니다.
-                      </div>
-                    )}
                   </div>
                   <RunButton
                     running={searchComment.running}
@@ -1353,8 +1262,6 @@ export default function NeighborsPage() {
                       searchComment.start({
                         keyword: selectedKeyword,
                         visitCount: searchCommentVisitCount,
-                        commentTemplates,
-                        aiComment: searchCommentAi,
                         intervalSeconds: searchCommentInterval,
                         headed: searchCommentHeaded,
                       });

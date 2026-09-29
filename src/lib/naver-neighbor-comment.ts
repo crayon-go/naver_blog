@@ -4,7 +4,7 @@ import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { ourBlogIds, requireBlogId } from "./blog-identity";
 import { db } from "./db";
 import { naverSessionPath } from "./naver-session";
-import { AI_COMMENT_SKIP, extractPostSnippet, generateAiComment } from "./naver-comment-ai";
+import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
 import { CommentSkippedError, hasCommentedOnPost, recordCommentAttempt, writeCommentOnce, type CommentPostInput } from "./neighbor-comment-attempt-history";
 import {
   DEFAULT_FRESH_SHARE,
@@ -14,7 +14,6 @@ import {
   orderByRotation,
   saveBuddyRoster,
 } from "./neighbor-comment-rotation";
-import { isSafeCommentText, safeCommentTemplates } from "./neighbor-template-quality";
 import {
   INTERVAL_JITTER_MS,
   pickIntervalMs,
@@ -48,11 +47,8 @@ export interface NeighborCommentInput {
   /** 순회 모드에서 신규 이웃(최근 이웃이 된 미방문)에게 줄 예산 비율(0~1). 미지정 시 0.3. */
   freshShare?: number;
   visitAll: boolean;
-  commentTemplates: string[];
   /** 이웃 사이 간격(초). 여기에 0~5초 랜덤 지터가 더 붙는다. 미지정 시 기본 4초. */
   intervalSeconds?: number;
-  // true면 글 내용을 읽고 AI가 맞춤 댓글 생성 (실패 시 템플릿 fallback).
-  aiComment?: boolean;
   headed?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: NeighborCommentEvent) => void;
@@ -129,6 +125,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
       message: `이웃 사이 간격 ${intervalRangeLabel(intervalSeconds, INTERVAL_JITTER_MS)} (설정 ${intervalSeconds}초 + 랜덤 지터)`,
     });
     let consecutiveFailures = 0;
+    let consecutiveAiFailures = 0;
     let stoppedEarly = false;
     for (let i = 0; i < buddies.length; i++) {
       if (summary.commented >= commentTarget || summary.visited >= maxVisits) break;
@@ -140,7 +137,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
       let posted = false;
       try {
         const result = await withTimeout(
-          processBuddyLatestPost(context, buddy.blogId, buddy.url, input.commentTemplates, Boolean(input.aiComment), input.onEvent),
+          processBuddyLatestPost(context, buddy.blogId, buddy.url, input.onEvent),
           90_000,
           "댓글 처리 시간 초과"
         );
@@ -150,9 +147,21 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         } else if (result.status === "no-new-post") summary.noNewPost++;
         else if (result.status === "skipped") summary.skipped++;
         else summary.failed++;
-        input.onEvent?.({ type: "result", ...result, blogId: buddy.blogId });
+        const { aiFailed, ...event } = result;
+        input.onEvent?.({ type: "result", ...event, blogId: buddy.blogId });
         if (result.status === "failed") consecutiveFailures++;
         else consecutiveFailures = 0;
+        // 새 글 없음처럼 AI를 부르지 않은 이웃은 연속 기록을 끊지도 잇지도 않는다.
+        if (aiFailed) consecutiveAiFailures++;
+        else if (result.status !== "no-new-post") consecutiveAiFailures = 0;
+        if (consecutiveAiFailures >= AI_COMMENT_MAX_CONSECUTIVE_FAILURES) {
+          input.onEvent?.({
+            type: "step",
+            message: `AI 댓글 생성이 연속 ${consecutiveAiFailures}회 실패해 중단합니다 — Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`,
+          });
+          stoppedEarly = true;
+          break;
+        }
       } catch (err) {
         summary.failed++;
         // 시간 초과는 processBuddyLatestPost 내부 기록을 타지 못한다. 여기서 남기지 않으면
@@ -392,10 +401,8 @@ async function processBuddyLatestPost(
   context: BrowserContext,
   blogId: string,
   buddyUrl: string,
-  commentTemplates: string[],
-  aiComment: boolean,
   onEvent?: (event: NeighborCommentEvent) => void
-): Promise<{ status: NeighborCommentStatus; message: string; postUrl?: string }> {
+): Promise<{ status: NeighborCommentStatus; message: string; postUrl?: string; aiFailed?: boolean }> {
   // 과거 headed 모드에서 페이지를 60초 열어두는 동작은 withTimeout(60초)과 충돌해
   // '건너뜀'이 전부 '시간 초과 실패'로 보고되는 버그가 있어 제거했다.
   const page = await context.newPage();
@@ -432,33 +439,15 @@ async function processBuddyLatestPost(
       return { status: "no-new-post", message: "새 글 없음", postUrl: post.url };
     }
 
-    // AI 맞춤 댓글: 글 내용을 읽고 생성. 실패하면 템플릿으로 fallback.
-    let comment = "";
-    let source = "템플릿";
-    if (aiComment) {
-      const snippet = await extractPostSnippet(page);
-      if (snippet) {
-        const generated = await generateAiComment(snippet);
-        if (generated === AI_COMMENT_SKIP) {
-          onEvent?.({ type: "step", message: `${blogId}: 댓글 부적합 글(부고·투병·광고 등) — 건너뜀` });
-          recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "skipped", message: "AI SKIP 판정" });
-          return { status: "skipped", message: "댓글 부적합 글", postUrl: post.url };
-        }
-        if (generated && isSafeCommentText(generated)) {
-          comment = generated;
-          source = "AI";
-        } else if (generated) {
-          onEvent?.({ type: "step", message: `${blogId}: AI 댓글 위험 표현 감지 — 템플릿 사용` });
-        }
-      }
-      if (!comment) onEvent?.({ type: "step", message: `${blogId}: AI 댓글 생성 실패 — 템플릿 사용` });
+    // 댓글은 AI로만 쓴다. 만들지 못하면 템플릿으로 대신하지 않고 이 글을 건너뛴다(2026-09-29 보호조치).
+    const ai = await composeAiComment(page);
+    if (ai.kind !== "comment") {
+      onEvent?.({ type: "step", message: `${blogId}: ${ai.message}` });
+      recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "skipped", message: ai.message });
+      return { status: "skipped", message: ai.message, postUrl: post.url, aiFailed: ai.kind === "failed" };
     }
-    if (!comment) comment = pickCommentTemplate(commentTemplates);
-    if (!comment) {
-      recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "skipped", message: "사용 가능한 댓글 문구 없음" });
-      return { status: "skipped", message: "사용 가능한 댓글 문구 없음", postUrl: post.url };
-    }
-    onEvent?.({ type: "step", message: `${blogId}: 선택 댓글(${source}) - ${comment}` });
+    const comment = ai.comment;
+    onEvent?.({ type: "step", message: `${blogId}: 선택 댓글(AI) - ${comment}` });
     onEvent?.({ type: "step", message: `${blogId}: 댓글 등록` });
     try {
       await writeComment(page, comment, { source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url });
@@ -606,33 +595,6 @@ async function extractPublishedAt(scope: Page | import("playwright").Frame): Pro
       ?? new Date().toISOString().slice(0, 10);
     return date.replace(/\s+/g, " ");
   });
-}
-
-// 최근에 쓴 템플릿 기억 — 균등 랜덤만 쓰면 직전 문구가 바로 다시 뽑힐 수 있다.
-// 서로이웃끼리는 서로의 댓글창이 보이므로 같은 문구가 근처에서 반복되면 눈에 띈다.
-// 프로세스 메모리로 충분하다(작업 1회 = 프로세스 1개 안에서 연속 실행).
-const recentTemplates: string[] = [];
-
-export function pickCommentTemplate(templates: string[]): string {
-  const candidates = safeCommentTemplates(templates).map(normalizeComment).filter(Boolean);
-  if (candidates.length === 0) return "";
-  // 후보의 2/3까지 기억해 회피. 후보가 적으면 회피 창을 좁혀 항상 뽑을 게 남게 한다.
-  const windowSize = Math.max(0, Math.min(recentTemplates.length, Math.floor((candidates.length * 2) / 3)));
-  const avoid = new Set(recentTemplates.slice(recentTemplates.length - windowSize));
-  const fresh = candidates.filter((text) => !avoid.has(text));
-  const pool = fresh.length > 0 ? fresh : candidates;
-  const picked = pool[Math.floor(Math.random() * pool.length)];
-  recentTemplates.push(picked);
-  if (recentTemplates.length > 200) recentTemplates.splice(0, recentTemplates.length - 200);
-  return picked;
-}
-
-function normalizeComment(value: string): string {
-  return value
-    .replace(/^댓글[:：]?\s*/i, "")
-    .replace(/["“”]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 // 댓글을 달 수 없는 글(댓글 비허용 등) — 호출부에서 실패가 아닌 '건너뜀'으로 분류한다.
