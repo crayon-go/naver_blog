@@ -14,11 +14,11 @@ import { db } from "./db";
 /** 비교 대상 기간. 네이버가 보는 반복은 몇 주 단위라 넉넉히 잡는다. */
 export const COMMENT_DEDUPE_DAYS = 60;
 /**
- * 글자 바이그램 Dice 유사도가 이 이상이면 겹치는 문구로 보고 다시 만든다. 07월 AI 댓글 270건 실측: 0.5 이상 9건
- * (같은 소재 글에 비슷한 틀로 단 문장, 0.51~0.87), 0.6 이상 3건. 서로 다른 템플릿 30종끼리는 최대 0.52.
- * 겹쳐도 글을 건너뛰지 않고 다시 만들 뿐이라 엄하게 잡는다(2026-09-29 사용자 결정으로 0.6→0.5).
+ * 글자 바이그램 Dice 유사도가 이 이상이면 겹치는 문구로 보고 다시 만든다. 사실상 같은 문장(어미·부호만 다름)만
+ * 잡도록 매우 느슨하게 둔다(2026-09-29 사용자 결정). 07월 AI 댓글 270건 실측: 0.85 이상은 1쌍(0.87, 같은 글에
+ * 단 "눈 밑 떨림이 마그네슘 부족…" 거의 같은 문장)뿐, 같은 소재로 틀만 비슷한 문장(0.5~0.6)은 통과한다.
  */
-export const COMMENT_SIMILARITY_THRESHOLD = 0.5;
+export const COMMENT_SIMILARITY_THRESHOLD = 0.85;
 
 const RECENT_SQL = `SELECT comment_text FROM neighbor_comment_attempt_history
   WHERE status = 'commented' AND comment_text IS NOT NULL
