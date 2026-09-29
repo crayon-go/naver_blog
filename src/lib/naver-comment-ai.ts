@@ -100,34 +100,56 @@ export async function generateAiComment(snippet: PostSnippet, avoid: string[] = 
 /** AI 댓글을 연속으로 못 만들면 작업을 끊는 기준 — Bedrock 장애·인증 만료면 글을 계속 열어봐야 헛방문이다. */
 export const AI_COMMENT_MAX_CONSECUTIVE_FAILURES = 5;
 
+/** 겹치는 문구가 나왔을 때 다시 만드는 최대 횟수(첫 생성 포함). 겹쳐도 글을 건너뛰지 않는다(2026-09-29 사용자 결정). */
+export const AI_COMMENT_MAX_ATTEMPTS = 5;
+
 export type AiCommentOutcome =
-  | { kind: "comment"; comment: string }
-  /** 댓글 부적합 글이거나 위험 표현이 나온 경우 — 글 탓이라 연속 실패로 세지 않는다. */
+  /** note: 다시 만들어도 기준 아래로 못 내려가 가장 덜 겹치는 후보를 쓴 경우의 설명. */
+  | { kind: "comment"; comment: string; attempts: number; note?: string }
+  /** 댓글 부적합 글이거나 위험 표현만 나온 경우 — 글 탓이라 연속 실패로 세지 않는다. */
   | { kind: "skip"; message: string }
   /** 본문 추출·생성 실패 — 연속되면 인프라 문제다. */
   | { kind: "failed"; message: string };
 
-/** 열린 글에서 댓글 한 개를 만든다. 템플릿으로 대체하지 않는다. */
-export async function composeAiComment(page: Page): Promise<AiCommentOutcome> {
+/** 열린 글에서 댓글 한 개를 만든다. 템플릿으로 대체하지 않는다. deps는 테스트용 주입. */
+export async function composeAiComment(
+  page: Page,
+  { generate = generateAiComment, findSimilar = findSimilarComment } = {}
+): Promise<AiCommentOutcome> {
   const snippet = await extractPostSnippet(page);
   if (!snippet) return { kind: "failed", message: "글 본문을 읽지 못해 AI 댓글 없이 건너뜀" };
-  let generated = await generateAiComment(snippet);
-  // 이 서버 모든 계정의 최근 댓글과 같거나 거의 같으면 한 번만 다시 만들고, 그래도 겹치면 이 글은 건너뛴다.
-  for (let attempt = 0; ; attempt++) {
+  // 이 서버 모든 계정의 최근 댓글과 겹치면 겹친 문장을 알려주고 다시 만든다. 글은 건너뛰지 않는다.
+  const avoid: string[] = [];
+  const overlapping: { text: string; similarity: number; source: string }[] = [];
+  for (let attempt = 1; attempt <= AI_COMMENT_MAX_ATTEMPTS; attempt++) {
+    const generated = await generate(snippet, [...avoid]);
     if (generated === AI_COMMENT_SKIP) return { kind: "skip", message: "댓글 부적합 글(부고·투병·광고 등)" };
-    if (!generated) return { kind: "failed", message: "AI 댓글 생성 실패 — 템플릿 없이 건너뜀" };
-    if (!isSafeCommentText(generated)) return { kind: "skip", message: "AI 댓글에 위험 표현이 있어 건너뜀" };
+    if (!generated) {
+      if (overlapping.length === 0) return { kind: "failed", message: "AI 댓글 생성 실패 — 템플릿 없이 건너뜀" };
+      break; // 다시 만들다 실패하면 이미 만든 후보 중에서 고른다.
+    }
+    if (!isSafeCommentText(generated)) continue;
     let similar;
     try {
-      similar = findSimilarComment(generated);
+      similar = findSimilar(generated);
     } catch (error) {
-      // 중복 확인을 못 하면 쓰지 않는다 — 같은 문장이 새는 것보다 한 글 건너뛰는 편이 싸다.
+      // 중복 확인을 못 하면 쓰지 않는다 — 같은 문장이 새는 걸 막는 장치가 꺼진 상태라서다.
       return { kind: "failed", message: `댓글 중복 확인 실패로 건너뜀: ${error instanceof Error ? error.message : String(error)}` };
     }
-    if (!similar) return { kind: "comment", comment: generated };
-    if (attempt >= 1) {
-      return { kind: "skip", message: `이전 댓글(${similar.source})과 문구가 겹쳐 건너뜀 — 유사도 ${similar.similarity.toFixed(2)}` };
-    }
-    generated = await generateAiComment(snippet, [similar.text]);
+    if (!similar) return { kind: "comment", comment: generated, attempts: attempt };
+    overlapping.push({ text: generated, similarity: similar.similarity, source: similar.source });
+    avoid.push(similar.text, generated);
   }
+  if (overlapping.length === 0) return { kind: "skip", message: "AI 댓글에 위험 표현만 나와 건너뜀" };
+  const best = overlapping.reduce((a, b) => (b.similarity < a.similarity ? b : a));
+  // 문장부호·띄어쓰기까지 같은 문장(유사도 1)만은 쓰지 않는다 — 보호조치의 직접 원인이었다.
+  if (best.similarity >= 1) {
+    return { kind: "skip", message: `${overlapping.length}번 다시 만들어도 이전 댓글(${best.source})과 똑같은 문장만 나와 건너뜀` };
+  }
+  return {
+    kind: "comment",
+    comment: best.text,
+    attempts: overlapping.length,
+    note: `${overlapping.length}번 다시 만들어도 기준 아래로 못 내려가 가장 덜 겹치는 문구 사용(유사도 ${best.similarity.toFixed(2)}, ${best.source})`,
+  };
 }

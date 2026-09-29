@@ -3,7 +3,7 @@
 // 09-29 '블로그어뷰징(댓글)' 보호조치의 재료는 "같은 문장을 같은 IP의 여러 계정이 수백 번"이었다.
 // AI 댓글은 글마다 다르게 쓰지만, 말투가 고정돼 있어 짧은 칭찬이 거의 같은 문장으로 나올 수 있다.
 // 그래서 등록 직전 문구를 이 서버의 모든 계정(과 COMMENT_DEDUPE_EXTRA_DBS로 지정한 다른 프로젝트 DB)이
-// 최근에 단 댓글과 비교해, 같거나 거의 같으면 쓰지 않는다.
+// 최근에 단 댓글과 비교해, 겹치면 겹친 문장을 알려주고 다시 만든다(naver-comment-ai.ts composeAiComment).
 
 import Database from "better-sqlite3";
 import fs from "node:fs";
@@ -14,10 +14,11 @@ import { db } from "./db";
 /** 비교 대상 기간. 네이버가 보는 반복은 몇 주 단위라 넉넉히 잡는다. */
 export const COMMENT_DEDUPE_DAYS = 60;
 /**
- * 글자 바이그램 Dice 유사도가 이 이상이면 같은 문구로 본다. 07월 AI 댓글 270건 실측: 0.6 이상은 3건(같은 마그네슘
- * 글에 단 거의 같은 문장, 0.60~0.87)뿐이고, 서로 다른 템플릿 30종끼리는 최대 0.52였다.
+ * 글자 바이그램 Dice 유사도가 이 이상이면 겹치는 문구로 보고 다시 만든다. 07월 AI 댓글 270건 실측: 0.5 이상 9건
+ * (같은 소재 글에 비슷한 틀로 단 문장, 0.51~0.87), 0.6 이상 3건. 서로 다른 템플릿 30종끼리는 최대 0.52.
+ * 겹쳐도 글을 건너뛰지 않고 다시 만들 뿐이라 엄하게 잡는다(2026-09-29 사용자 결정으로 0.6→0.5).
  */
-export const COMMENT_SIMILARITY_THRESHOLD = 0.6;
+export const COMMENT_SIMILARITY_THRESHOLD = 0.5;
 
 const RECENT_SQL = `SELECT comment_text FROM neighbor_comment_attempt_history
   WHERE status = 'commented' AND comment_text IS NOT NULL

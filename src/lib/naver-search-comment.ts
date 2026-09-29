@@ -253,7 +253,8 @@ async function commentOnPost(
       return { status: "skipped", message: ai.message, aiFailed: ai.kind === "failed" };
     }
     const comment = ai.comment;
-    onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(AI) - ${comment}` });
+    if (ai.note) onEvent?.({ type: "step", message: `${blogId ?? ""}: ${ai.note}` });
+    onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(AI${ai.attempts > 1 ? `, 문구 겹쳐 ${ai.attempts}번째 생성` : ""}) - ${comment}` });
 
     try {
       await writeComment(page, comment, { source: "search", blogId, logNo, postUrl, keyword });

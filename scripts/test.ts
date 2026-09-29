@@ -3448,6 +3448,34 @@ async function testAiOnlyComments() {
   const blank = { evaluate: async () => ({ title: "", excerpt: "" }) } as unknown as Parameters<typeof composeAiComment>[0];
   const outcome = await composeAiComment(blank);
   assert.equal(outcome.kind, "failed");
+
+  // 이전 댓글과 겹치면 겹친 문장을 알려주고 다시 만든다 — 글을 건너뛰지 않는다(2026-09-29 사용자 결정).
+  const post = { evaluate: async () => ({ title: "베란다 텃밭", excerpt: "방울토마토 키우기 ".repeat(10) }) } as unknown as Parameters<typeof composeAiComment>[0];
+  const seen: string[][] = [];
+  const scripted = (texts: string[]) => async (_: unknown, avoid: string[] = []) => {
+    seen.push(avoid);
+    return texts[seen.length - 1] ?? texts[texts.length - 1];
+  };
+  const similarity: Record<string, number> = { 겹침1: 0.8, 겹침2: 0.7, 겹침3: 0.9, 똑같음: 1 };
+  const findSimilar = (text: string) => (text in similarity ? { source: "second_blog", text: `이전-${text}`, similarity: similarity[text] } : null);
+  const texts = (...words: string[]) => words.map((w) => `${w} 댓글입니다. 방울토마토 키우는 과정이 재미있네요.`);
+  const key = (text: string) => text.split(" ")[0];
+  const findByWord = (text: string) => findSimilar(key(text));
+
+  const retried = await composeAiComment(post, { generate: scripted(texts("겹침1", "새문장")), findSimilar: findByWord });
+  assert.equal(retried.kind, "comment");
+  assert.ok(retried.kind === "comment" && retried.comment.startsWith("새문장") && retried.attempts === 2 && !retried.note);
+  assert.deepEqual(seen[1], ["이전-겹침1", texts("겹침1")[0]], "겹친 이전 문장과 방금 만든 문장을 둘 다 피하라고 알린다");
+
+  seen.length = 0;
+  const stuck = await composeAiComment(post, { generate: scripted(texts("겹침1", "겹침2", "겹침3")), findSimilar: findByWord });
+  assert.equal(stuck.kind, "comment", "끝까지 겹쳐도 건너뛰지 않는다");
+  assert.ok(stuck.kind === "comment" && stuck.comment.startsWith("겹침2") && /0\.70/.test(stuck.note ?? ""), "가장 덜 겹치는 후보를 쓴다");
+  assert.equal(seen.length, 5, "최대 5번까지 만든다");
+
+  seen.length = 0;
+  const identical = await composeAiComment(post, { generate: scripted(texts("똑같음")), findSimilar: findByWord });
+  assert.equal(identical.kind, "skip", "문장부호까지 똑같은 문장만 나오면 그것만은 쓰지 않는다");
   // 러너·라우트·스케줄·UI 어디에도 템플릿 경로가 남아 있으면 안 된다.
   for (const file of [
     "src/lib/naver-neighbor-comment.ts",
@@ -5861,14 +5889,14 @@ async function testAccountContext() {
 async function testCommentDedupe() {
   // 문장부호·띄어쓰기만 다른 문장은 같은 문장이다.
   assert.equal(commentSimilarity("정말 잘 읽었어요!", "정말 잘 읽었어요."), 1);
-  // 07월 실측: 같은 글에 달린 거의 같은 AI 댓글(0.87)은 걸리고, 서로 다른 템플릿(최대 0.52)은 통과한다.
+  // 07월 실측: 같은 글에 달린 거의 같은 AI 댓글(0.87)은 걸리고, 소재가 다른 문장은 통과한다.
   assert.ok(commentSimilarity(
     "눈 밑 떨림이 마그네슘 부족 때문일 수도 있다는 거 처음 알았네요. 저도 요즘 자주 떨려서 한번 챙겨봐야겠어요.",
     "눈꺼풀 떨림이 마그네슘 부족 때문일 수도 있다는 거 처음 알았네요, 요즘 자주 떨려서 저도 한번 챙겨봐야겠어요.",
   ) >= COMMENT_SIMILARITY_THRESHOLD);
   assert.ok(commentSimilarity(
-    "생각보다 알차서 나도 모르게 감탄했어요. 좋은 이야기 들려주셔서 고맙습니다.",
-    "읽는 내내 고개를 끄덕끄덕했어요. 이렇게 좋은 이야기 들려주셔서 고맙습니다.",
+    "베란다 텃밭에서 방울토마토 키우는 과정이 재미있네요. 저도 올봄에 한번 도전해봐야겠어요.",
+    "겨울철 가습기 청소 방법을 순서대로 알려주셔서 바로 따라 해봤어요.",
   ) < COMMENT_SIMILARITY_THRESHOLD);
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "comment-dedupe-"));
