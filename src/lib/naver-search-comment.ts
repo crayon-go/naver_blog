@@ -4,8 +4,10 @@ import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { naverSessionPath } from "./naver-session";
 import {
   CommentBlockedError,
+  COMMENT_DISABLED_MESSAGE,
   CommentUnavailableError,
   commentFailureRateExceeded,
+  isCommentDisabledPost,
   isBrowserGoneError,
   writeComment,
 } from "./naver-neighbor-comment";
@@ -245,6 +247,12 @@ async function commentOnPost(
     await page.goto(postUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
     await page.waitForTimeout(2000);
     if (/nid\.naver\.com\/nidlogin/.test(page.url())) throw new Error("네이버 로그인 만료");
+
+    // 댓글 비허용 글은 AI 호출 전에 건너뛴다 — 실패로 세면 거부율 차단기가 오진한다.
+    if (await isCommentDisabledPost(page)) {
+      onEvent?.({ type: "step", message: `${blogId ?? ""}: ${COMMENT_DISABLED_MESSAGE} — 건너뜀` });
+      return { status: "skipped", message: COMMENT_DISABLED_MESSAGE };
+    }
 
     // 댓글은 AI로만 쓴다. 만들지 못하면 템플릿으로 대신하지 않고 이 글을 건너뛴다(2026-09-29 보호조치).
     const ai = await composeAiComment(page);

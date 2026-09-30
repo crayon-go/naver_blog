@@ -439,6 +439,12 @@ async function processBuddyLatestPost(
       return { status: "no-new-post", message: "새 글 없음", postUrl: post.url };
     }
 
+    if (await isCommentDisabledPost(page)) {
+      onEvent?.({ type: "step", message: `${blogId}: ${COMMENT_DISABLED_MESSAGE} — 건너뜀` });
+      recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "skipped", message: COMMENT_DISABLED_MESSAGE });
+      return { status: "skipped", message: COMMENT_DISABLED_MESSAGE, postUrl: post.url };
+    }
+
     // 댓글은 AI로만 쓴다. 만들지 못하면 템플릿으로 대신하지 않고 이 글을 건너뛴다(2026-09-29 보호조치).
     const ai = await composeAiComment(page);
     if (ai.kind !== "comment") {
@@ -601,6 +607,20 @@ async function extractPublishedAt(scope: Page | import("playwright").Frame): Pro
 // 댓글을 달 수 없는 글(댓글 비허용 등) — 호출부에서 실패가 아닌 '건너뜀'으로 분류한다.
 export class CommentUnavailableError extends Error {}
 
+export const COMMENT_DISABLED_MESSAGE = "댓글을 허용하지 않는 글";
+
+// 블로그 주인이 댓글을 꺼 둔 글은 모바일 PostView에 댓글 버튼 자체가 없다.
+// 2026-09-29 검색 댓글에서 이런 글 5건이 "댓글 버튼을 찾지 못했습니다" 실패로 잡혀 거부율 차단기가
+// "스팸 필터" 오진을 냈다(최근 버튼 실패 39건 중 34건이 이 경우). 페이지 속성으로 먼저 걸러낸다.
+export async function isCommentDisabledPost(page: Page): Promise<boolean> {
+  const value = await page
+    .locator("#_post_property")
+    .first()
+    .getAttribute("commentEnable", { timeout: 1000 })
+    .catch(() => null);
+  return value === "false";
+}
+
 // 실패율 회로 차단기 — 5건 이상 실패했고 (성공+실패) 중 40% 이상이 실패면 중단.
 // 검색 댓글·이웃 댓글이 공유한다.
 export function commentFailureRateExceeded(commented: number, failed: number): boolean {
@@ -668,8 +688,8 @@ async function writeCommentUi(page: Page, comment: string) {
         .catch(() => false);
       if (!clicked) {
         const bodyText = await page.evaluate(() => document.body.innerText).catch(() => "");
-        if (/댓글.*(허용하지 않|금지|제한)/.test(bodyText)) {
-          throw new CommentUnavailableError("댓글을 허용하지 않는 글");
+        if (/댓글.*(허용하지 않|금지|제한)/.test(bodyText) || (await isCommentDisabledPost(page))) {
+          throw new CommentUnavailableError(COMMENT_DISABLED_MESSAGE);
         }
         throw new Error("댓글 버튼을 찾지 못했습니다.");
       }
