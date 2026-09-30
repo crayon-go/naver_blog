@@ -643,7 +643,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
 
     // ① 부족분만 자동 추천 -------------------------------------------------------
     // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
-    // → 내일 5건만 예약). 목표를 채울 때까지 최대 3회 재시도한다 — 매회 부족분만 다시 요청한다.
+    // → 내일 5건만 예약). 목표를 채울 때까지 최대 4회 재시도한다 — 매회 부족분만 다시 요청한다.
     // 자동 운전은 대상 날짜 몫의 부족분(total), 글 준비는 카테고리별 부족분(counts)을 요청한다.
     stageStarted = Date.now();
     try {
@@ -652,7 +652,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         : prepareDeficits(selected);
       const shortCount = (need: number | Record<string, number>) =>
         typeof need === "number" ? need : Object.values(need).reduce((sum, n) => sum + n, 0);
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= 4; attempt++) {
         const need = shortfall();
         if (shortCount(need) === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
         const before = new Set(loadPendingTopics().map((topic) => topic.id));

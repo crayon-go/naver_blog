@@ -59,6 +59,8 @@ import { loadRecentDiversityProfile } from "@/lib/topic-diversity-store";
 import { collectPeerTopics } from "@/lib/peer-topics";
 import { activeEditorialFocus, focusSuggestionInstructions, isEditorialFocusTopic, selectEditorialFocus } from "@/lib/editorial-focus";
 
+const MIN_GENERATION_PER_CATEGORY = 6;
+
 // 데이터랩(Playwright) + 자동완성 + LLM이라 넉넉히.
 export const maxDuration = 180;
 
@@ -159,8 +161,10 @@ async function handlePOST(req: Request) {
   }
   // 후보 생성량은 최종 배분 중 가장 큰 카테고리 기준(한 번의 LLM 호출로 전 카테고리를 함께 만든다).
   // 경쟁도·검색량 게이트 도입 후 탈락률이 높아져 3배수로 생성한다 (게이트 전엔 1.8배수).
+  // 부족분 1~2건 보충도 후보를 최소 6개 만든다 — 3개(1건 × 3배수)는 중복·게이트로 전량 탈락하기 쉬워
+  // 09-28~10-01 예약이 4일 연속 하루 6건 중 5건에 그쳤다(마지막 1건 보충이 매번 3건 전량 탈락).
   const maxAllocation = Math.max(...targetCategories.map((cat) => allocation[cat] ?? 0));
-  const generationPerCategory = calculateGenerationTarget(maxAllocation);
+  const generationPerCategory = Math.max(MIN_GENERATION_PER_CATEGORY, calculateGenerationTarget(maxAllocation));
 
   // 예약 발행 글의 URL을 채운다(관련글 후보 확보). 발행/이웃 자동화 중이면 세션 충돌을 피해 건너뛴다.
   // 대상이 0개면 backfill 내부에서 브라우저를 안 띄우므로 비용이 없다.
