@@ -306,7 +306,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-template-quality: flags spammy templates", fn: testNeighborTemplateQuality },
   { name: "comment: AI-only, no template fallback", fn: testAiOnlyComments },
   { name: "comment: blocks near-duplicate text across accounts", fn: testCommentDedupe },
-  { name: "neighbor-request: 50 varied default messages, legacy 10 upgraded", fn: testRequestMessages },
+  { name: "neighbor-request: 100 varied default messages, legacy 10/50 upgraded", fn: testRequestMessages },
   { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
   { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
@@ -5899,11 +5899,12 @@ async function testAccountContext() {
 // 09-29 보호조치: 같은 IP의 세 계정이 같은 문장을 달았다. 등록 전 모든 계정의 최근 댓글과 비교한다.
 async function testRequestMessages() {
   const messages = NEIGHBOR_REQUEST_MESSAGES;
-  assert.equal(messages.length, 50);
-  assert.equal(new Set(messages).size, 50);
+  assert.equal(messages.length, 100);
+  assert.equal(new Set(messages).size, 100);
   for (const message of messages) {
     assert.equal(analyzeTemplateRisk(message).level, "safe", message);
-    assert.ok(message.length <= 80, message);
+    // 예전 기본 10종(최대 87자)이 719건 문제없이 나갔던 길이까지만 쓴다.
+    assert.ok(message.length <= 87, message);
   }
   // 한 틀로 찍은 문장이 없게 — 어떤 두 후보도 거의 같은 문장이 아니다(템플릿 30종 간 최대치가 0.52).
   for (let i = 0; i < messages.length; i++) {
@@ -5917,6 +5918,9 @@ async function testRequestMessages() {
     "유익한 글 잘 보고 있습니다.\n비슷한 관심사를 가진 것 같아 반가워요.\n서로이웃 맺고 자주 왕래하면 좋겠습니다 :)",
   ];
   assert.deepEqual(upgradeLegacyRequestMessages(legacy), messages);
+  // 09-30까지의 기본 50종(지금 목록 앞 50개)만 쓰던 설정도 100종으로 바뀐다. 새 100종은 그대로.
+  assert.deepEqual(upgradeLegacyRequestMessages(messages.slice(0, 50)), messages);
+  assert.equal(upgradeLegacyRequestMessages(messages), messages);
   // 직접 추가한 문구가 섞인 목록·빈 목록·배열이 아닌 값은 건드리지 않는다.
   const custom = [...legacy, "직접 쓴 신청 메시지입니다. 반가워요!"];
   assert.equal(upgradeLegacyRequestMessages(custom), custom);

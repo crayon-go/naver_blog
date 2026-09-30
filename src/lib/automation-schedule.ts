@@ -134,7 +134,7 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
   }
 }
 
-// 서버 스케줄에 예전 기본 신청 메시지 10종만 저장돼 있으면 새 기본 50종으로 읽는다(2026-09-29).
+// 서버 스케줄에 예전 기본 신청 메시지(10종·50종)만 저장돼 있으면 새 기본 100종으로 읽는다(2026-09-30).
 function withCurrentRequestMessages(params: Record<string, unknown>): Record<string, unknown> {
   const messages = upgradeLegacyRequestMessages(params.messages);
   return messages === params.messages ? params : { ...params, messages };
