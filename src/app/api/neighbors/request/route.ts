@@ -1,5 +1,6 @@
 import { runNeighborRequests, type NeighborRequestInput } from "@/lib/naver-neighbor";
 import { randomizedTargetCount } from "@/lib/automation-interval";
+import { getSharedRequestMessages } from "@/lib/shared-request-messages";
 import { emitProgress, emitTargetPlan, neighborRouteHandlers } from "../_lib/route-factory";
 
 export const runtime = "nodejs";
@@ -12,9 +13,11 @@ const handlers = neighborRouteHandlers<Omit<NeighborRequestInput, "signal" | "on
   (body) => {
     const keyword = String(body.keyword ?? "").trim();
     const groupName = String(body.groupName ?? "").trim();
-    const messages = (Array.isArray(body.messages) ? body.messages : [])
+    const sent = (Array.isArray(body.messages) ? body.messages : [])
       .map((m) => String(m).trim())
       .filter(Boolean);
+    // 화면 목록이 비어 오면 전 계정 공용 목록으로 보낸다.
+    const messages = sent.length > 0 ? sent : getSharedRequestMessages();
     if (!keyword || !groupName || messages.length === 0) {
       return { error: "keyword, groupName, messages 필수" };
     }

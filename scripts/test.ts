@@ -209,7 +209,8 @@ import {
 import { withAccount } from "../src/lib/account-route";
 import { collectPeerTopics } from "../src/lib/peer-topics";
 import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
-import { describeSchedule, effectiveIntervalSeconds, getSchedule, randomizedTargetCount, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import { describeSchedule, effectiveIntervalSeconds, getSchedule, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import { getSharedRequestMessages, setSharedRequestMessages } from "../src/lib/shared-request-messages";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
 type TestFn = () => void | Promise<void>;
@@ -306,7 +307,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-template-quality: flags spammy templates", fn: testNeighborTemplateQuality },
   { name: "comment: AI-only, no template fallback", fn: testAiOnlyComments },
   { name: "comment: blocks near-duplicate text across accounts", fn: testCommentDedupe },
-  { name: "neighbor-request: 100 varied default messages, legacy 10/50 upgraded", fn: testRequestMessages },
+  { name: "neighbor-request: 100 varied default messages shared by every account", fn: testRequestMessages },
   { name: "neighbor-comment: separates account-level blocks from per-blog spam settings", fn: testAccountLevelCommentBlock },
   { name: "neighbor-like-history: normalizes and records like history", fn: testNeighborLikeHistory },
   { name: "neighbor-comment-attempt-history: records search comment cooldown", fn: testNeighborCommentAttemptHistory },
@@ -5928,19 +5929,52 @@ async function testRequestMessages() {
   assert.equal(upgradeLegacyRequestMessages(empty), empty);
   assert.equal(upgradeLegacyRequestMessages(undefined), undefined);
 
-  // 서버 스케줄에 예전 10종이 저장돼 있어도 자동실행은 새 목록으로 읽는다.
-  const conn = db();
-  const key = "automation_schedule_neighbor-request";
-  const before = conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  // 신청 메시지는 전 계정 공용 목록이다(2026-09-30) — 계정 스케줄에 남은 목록(빈 목록 포함)은 무시한다.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "request-messages-"));
   try {
-    conn.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(key, JSON.stringify({ enabled: false, hour: 8, minute: 0, params: { limit: 30, messages: legacy } }));
-    const schedule = getSchedule("neighbor-request");
-    assert.deepEqual(schedule.params.messages, messages);
-    assert.equal(schedule.params.limit, 30);
+    await withEnv({
+      NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
+      NAVER_SESSION_DIR: path.join(dir, "session"),
+      NAVER_BACKUP_DIR: path.join(dir, "backups"),
+      NAVER_BLOG_ID: "main_blog",
+      NAVER_ACCOUNT_KEY: undefined,
+    }, () => {
+      addAccount({ blogId: "second_blog" });
+      const key = "automation_schedule_neighbor-request";
+      const store = (value: unknown) => db().prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(key, JSON.stringify(value));
+      // 공용 파일이 없으면 기본 100종. 예전 기본 목록이 공용 파일에 있어도 100종으로 읽는다.
+      assert.deepEqual(getSharedRequestMessages(), messages);
+      assert.equal(setSharedRequestMessages(legacy), true);
+      assert.deepEqual(getSharedRequestMessages(), messages);
+      runWithAccount("main_blog", () => store({ enabled: false, hour: 8, minute: 0, params: { limit: 30, messages: legacy } }));
+      runWithAccount("second_blog", () => store({ enabled: false, hour: 19, minute: 0, params: { limit: 31, messages: [] } }));
+      for (const account of ["main_blog", "second_blog"]) {
+        runWithAccount(account, () => assert.deepEqual(getSchedule("neighbor-request").params.messages, messages, account));
+      }
+      // 한 계정에서 저장한 목록이 다른 계정 자동실행에도 쓰이고, 계정 스케줄에는 남지 않는다.
+      const custom = ["직접 쓴 신청 메시지입니다. 반가워요!", "두 번째 메시지예요."];
+      runWithAccount("second_blog", () => {
+        const saved = saveSchedule("neighbor-request", { enabled: false, hour: 19, minute: 0, params: { limit: 31, messages: custom } });
+        assert.deepEqual(saved.params.messages, custom);
+        const raw = JSON.parse((db().prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value);
+        assert.equal(raw.params.messages, undefined);
+        assert.equal(raw.params.limit, 31);
+      });
+      runWithAccount("main_blog", () => {
+        assert.deepEqual(getSchedule("neighbor-request").params.messages, custom);
+        assert.equal(getSchedule("neighbor-request").params.limit, 30, "메시지 말고 다른 설정은 계정별");
+        // 빈 목록 저장은 공용 목록을 지우지 않는다.
+        saveSchedule("neighbor-request", { params: { limit: 30, messages: [] } });
+        assert.deepEqual(getSchedule("neighbor-request").params.messages, custom);
+        // 실행 기록만 바꾸는 저장(params 없음)도 공용 목록을 건드리지 않는다.
+        saveSchedule("neighbor-request", { lastRunDate: "2026-09-30" });
+        assert.deepEqual(getSharedRequestMessages(), custom);
+      });
+      for (const account of ["main_blog", "second_blog"]) runWithAccount(account, () => closeDb());
+    });
   } finally {
-    if (before) conn.prepare("UPDATE settings SET value = ? WHERE key = ?").run(before.value, key);
-    else conn.prepare("DELETE FROM settings WHERE key = ?").run(key);
+    await fs.rm(dir, { recursive: true, force: true });
   }
 }
 

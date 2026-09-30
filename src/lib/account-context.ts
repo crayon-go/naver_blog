@@ -75,6 +75,11 @@ export function accountRegistryPath(): string {
   return path.join(defaultRoots().dataDir, "accounts.json");
 }
 
+/** 모든 계정이 같이 쓰는 설정 파일(예: 서로이웃 신청 메시지). 기본 계정 data 폴더에 둔다. */
+export function sharedDataPath(name: string): string {
+  return path.join(defaultRoots().dataDir, name);
+}
+
 /** 계정과 무관한 기기 공용 상태 파일(예: 프로세스 간 네이버 작업 표지). 기본 세션 폴더에 둔다. */
 export function machineStatePath(name: string): string {
   return path.join(defaultRoots().sessionDir, name);

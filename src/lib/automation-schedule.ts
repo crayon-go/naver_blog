@@ -28,7 +28,7 @@ import { emitTargetPlan, kindLabel, neighborJobKey, startNeighborJob } from "./n
 import { logOperation } from "./operation-log";
 import { collectNeighborKeywords } from "./neighbor-keywords";
 import { runNeighborRequests } from "./naver-neighbor";
-import { upgradeLegacyRequestMessages } from "./neighbor-request-messages";
+import { getSharedRequestMessages, setSharedRequestMessages } from "./shared-request-messages";
 import { runNeighborFeedLikes } from "./naver-neighbor-like";
 import { runSearchLikes } from "./naver-search-like";
 import { runNeighborComments } from "./naver-neighbor-comment";
@@ -121,7 +121,7 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
       enabled: parsed.enabled === true,
       hour: clampInt(parsed.hour, 0, 23, defaults.hour),
       minute: clampInt(parsed.minute, 0, 59, 0),
-      params: kind === "neighbor-request" ? withCurrentRequestMessages(params) : params,
+      params: kind === "neighbor-request" ? withSharedRequestMessages(params) : params,
       lastRunDate: parsed.lastRunDate ?? null,
       lastKeyword: parsed.lastKeyword ?? null,
       lastKeywordAt: parsed.lastKeywordAt ?? null,
@@ -134,10 +134,9 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
   }
 }
 
-// 서버 스케줄에 예전 기본 신청 메시지(10종·50종)만 저장돼 있으면 새 기본 100종으로 읽는다(2026-09-30).
-function withCurrentRequestMessages(params: Record<string, unknown>): Record<string, unknown> {
-  const messages = upgradeLegacyRequestMessages(params.messages);
-  return messages === params.messages ? params : { ...params, messages };
+// 신청 메시지는 계정별 스케줄이 아니라 전 계정 공용 목록에서 읽는다(2026-09-30).
+function withSharedRequestMessages(params: Record<string, unknown>): Record<string, unknown> {
+  return { ...params, messages: getSharedRequestMessages() };
 }
 
 export function listSchedules(): AutomationSchedule[] {
@@ -161,6 +160,13 @@ export function saveSchedule(
       status: "progress",
       message: `자동실행(${kindLabel(kind)}) 켜짐 — 오늘은 건너뛰고 내일 ${String(next.hour).padStart(2, "0")}:${String(next.minute).padStart(2, "0")}부터 돕니다.`,
     });
+  }
+  if (kind === "neighbor-request") {
+    // 메시지는 공용 목록에만 둔다 — 계정 스케줄에 남기면 어느 쪽이 진짜인지 다시 헷갈린다.
+    const { messages, ...rest } = next.params;
+    if (patch.params) setSharedRequestMessages(messages);
+    setSetting(scheduleKey(kind), JSON.stringify({ ...next, params: rest }));
+    return { ...next, params: withSharedRequestMessages(rest) };
   }
   setSetting(scheduleKey(kind), JSON.stringify(next));
   return next;

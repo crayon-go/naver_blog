@@ -27,7 +27,7 @@ import {
   statusLabel,
 } from "./components";
 import { useAutomation, usePersistedState } from "./use-automation";
-import { NEIGHBOR_REQUEST_MESSAGES, upgradeLegacyRequestMessages } from "@/lib/neighbor-request-messages";
+import { NEIGHBOR_REQUEST_MESSAGES } from "@/lib/neighbor-request-messages";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../../settings-request";
 import { SCHEDULE_KINDS, scheduleValues, validSchedule, type ScheduleInfo, type ScheduleKind } from "./schedule-settings";
 import {
@@ -118,11 +118,8 @@ export default function NeighborsPage() {
   const [requestCount, setRequestCount] = usePersistedState("neighbors.requestCount.v2", 30);
   const [requestInterval, setRequestInterval] = usePersistedState("neighbors.requestInterval.v2", 60);
   const [cancelCount, setCancelCount] = usePersistedState("neighbors.cancelCount", 20);
-  const [requestMessages, setRequestMessages] = usePersistedState<string[]>(
-    "neighbors.requestMessages",
-    NEIGHBOR_REQUEST_MESSAGES,
-    upgradeLegacyRequestMessages
-  );
+  // 신청 메시지는 전 계정 공용 목록(서버)이 원본이다 — 브라우저에 계정별로 따로 두지 않는다(2026-09-30).
+  const [requestMessages, setRequestMessages] = useState<string[]>(NEIGHBOR_REQUEST_MESSAGES);
   const [requestHeaded, setRequestHeaded] = usePersistedState("neighbors.requestHeaded", false);
   const [commentVisitCount, setCommentVisitCount] = usePersistedState("neighbors.commentVisitCount", 20);
   // 하트·댓글 간격(초). 저장값에 랜덤 지터가 더 붙는다(하트 +0~3초, 댓글 +0~5초).
@@ -408,6 +405,12 @@ export default function NeighborsPage() {
       const previous = confirmedSchedulesRef.current;
       const confirmed = Object.fromEntries(data.schedules.map((s) => [s.kind, s]));
       confirmedSchedulesRef.current = confirmed;
+      // 다른 계정 화면에서 공용 신청 메시지를 바꿨으면, 여기서 손대지 않은 목록은 새 목록을 따른다.
+      const previousMessages = previous["neighbor-request"]?.params.messages;
+      const nextMessages = confirmed["neighbor-request"]?.params.messages;
+      if (previousMessages !== undefined && Array.isArray(nextMessages) && !settingsEqual(previousMessages, nextMessages)) {
+        setRequestMessages((current) => settingsEqual(current, previousMessages) ? nextMessages as string[] : current);
+      }
       setConfirmedSchedules(confirmed);
       setSchedules((prev) => {
         const next: Record<string, ScheduleInfo> = {};
@@ -517,8 +520,9 @@ export default function NeighborsPage() {
     const number = (key: string, storageKey: string, set: (value: number) => void) => {
       if (adopt(storageKey) && typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
     };
-    const texts = (key: string, storageKey: string, set: (value: string[]) => void) => {
-      if (adopt(storageKey) && Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
+    // storageKey가 null이면 서버 값만 원본인 칸 — 항상 가져온다.
+    const texts = (key: string, storageKey: string | null, set: (value: string[]) => void) => {
+      if ((storageKey === null || adopt(storageKey)) && Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
     };
     if (typeof p.keyword === "string" && adopt("neighbors.selectedKeyword")) {
       const keyword = p.keyword;
@@ -528,7 +532,7 @@ export default function NeighborsPage() {
     if (kind === "neighbor-request") {
       number("limit", "neighbors.requestCount.v2", setRequestCount);
       number("intervalSeconds", "neighbors.requestInterval.v2", setRequestInterval);
-      texts("messages", "neighbors.requestMessages", setRequestMessages);
+      texts("messages", null, setRequestMessages);
       if (typeof p.groupName === "string" && adopt("neighbors.selectedGroup")) {
         const group = p.groupName;
         setSelectedGroup(group);
