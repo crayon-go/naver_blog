@@ -407,7 +407,8 @@ export interface AutomationRunEntry {
 }
 
 // 자동화 패널 공용 "매일 자동실행" 설정 박스 — 플래그 + 시각(시/분).
-// 편집값과 서버 확인값을 구분하고, 저장할 때 패널 실행 조건도 함께 반영한다.
+// 켜기·시각·패널 입력값은 바뀌면 곧바로 자동 저장된다 — 화면 값 = 자동실행 값(2026-09-30).
+// 저장 버튼은 없고, 저장 실패 때만 다시 저장 버튼을 보인다.
 export function AutoRunSettings({
   enabled,
   hour,
@@ -424,8 +425,7 @@ export function AutoRunSettings({
   confirmed,
   dirty,
   error,
-  onSave,
-  onRestore,
+  onRetry,
   onReload,
 }: {
   enabled: boolean;
@@ -451,8 +451,7 @@ export function AutoRunSettings({
   confirmed: { enabled: boolean; hour: number; minute: number };
   dirty: boolean;
   error?: string;
-  onSave: () => void;
-  onRestore: () => void;
+  onRetry: () => void;
   onReload: () => void;
 }) {
   const saving = saveState === "saving";
@@ -469,7 +468,6 @@ export function AutoRunSettings({
           <input
             type="checkbox"
             checked={enabled}
-            disabled={saving}
             onChange={(e) => onChange({ enabled: e.target.checked })}
             className={`h-4 w-4 ${accent}`}
           />
@@ -480,7 +478,6 @@ export function AutoRunSettings({
           <select
             aria-label="자동실행 시"
             value={hour}
-            disabled={saving}
             onChange={(e) => onChange({ hour: Number(e.target.value) })}
             className="rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950"
           >
@@ -491,7 +488,6 @@ export function AutoRunSettings({
           <select
             aria-label="자동실행 분"
             value={minute}
-            disabled={saving}
             onChange={(e) => onChange({ minute: Number(e.target.value) })}
             className="rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-950"
           >
@@ -503,10 +499,10 @@ export function AutoRunSettings({
       </div>
       <div className="mt-2 space-y-1 text-[11px] leading-snug text-zinc-500">
         <div>
-          {`마지막 서버 확인값: ${confirmed.enabled ? "ON" : "OFF"} · 기준 시각 ${confirmed.hour}시 ${confirmed.minute}분`}
+          {`서버 저장값: ${confirmed.enabled ? "ON" : "OFF"} · 기준 시각 ${confirmed.hour}시 ${confirmed.minute}분`}
           {lastRunDate && ` · 마지막 처리일 ${lastRunDate}`}
         </div>
-        <div>켠 당일은 건너뜁니다. 기준 시각 이후 지연되거나 쉬는 날이 있을 수 있습니다. OFF 저장은 이미 시작된 작업을 취소하지 않습니다.</div>
+        <div>켠 당일은 건너뜁니다. 기준 시각 이후 지연되거나 쉬는 날이 있을 수 있습니다. OFF로 바꿔도 이미 시작된 작업은 취소되지 않습니다.</div>
         {extraNote && <div>{extraNote}</div>}
         {autoKeyword && (
           <div>
@@ -533,23 +529,26 @@ export function AutoRunSettings({
         )}
         {effective ? (
           <div>
-            자동실행 실제 적용값(서버 저장 설정 기준): 목표 {effective.countMin}~{effective.countMax} 중 랜덤(설정 {effective.countBase}, ±5)
+            자동실행 실제 적용값: 목표 {effective.countMin}~{effective.countMax} 중 랜덤(설정 {effective.countBase}, ±5)
             {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초 중 매번 랜덤(설정 {effective.intervalConfigured}초 + 0~{effective.intervalJitterSeconds}초).
           </div>
         ) : (
           <div>목표는 실행마다 설정값 ±5 범위에서 정해집니다(최소 1, 수동 실행도 동일). 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다.</div>
         )}
-        <div role="status" aria-live="polite" className={dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
-          {saving ? "설정 저장 중..." : dirty ? "변경사항 미저장. 자동실행에는 서버에 저장된 설정이 적용됩니다." : saveState === "saved" ? "설정 저장 완료" : "입력값이 서버 확인값과 같습니다."}
+        <div role="status" aria-live="polite" className={error ? "font-medium text-red-600 dark:text-red-400" : dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
+          {saving ? "자동 저장 중..." : error ? "자동 저장 실패 — 자동실행에는 서버 저장값이 적용됩니다." : dirty ? "변경사항 자동 저장 대기 중..." : saveState === "saved" ? "자동 저장됨. 자동실행은 화면에 보이는 값으로 돕니다." : "자동실행은 화면에 보이는 값으로 돕니다(바꾸면 자동 저장)."}
         </div>
-        {error && <div role="alert" className="font-medium text-red-600 dark:text-red-400">{error} 현재 서버 설정을 다시 확인해주세요.</div>}
-        <div className="flex flex-wrap gap-2 pt-1">
-          <button onClick={onSave} disabled={saving || (!dirty && !error)} className="rounded-md bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900">
-            {saving ? "저장 중..." : error ? "다시 저장" : "설정 저장"}
-          </button>
-          {dirty && <button onClick={onRestore} disabled={saving} className="rounded-md border border-zinc-300 px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-zinc-700">서버 값으로 되돌리기</button>}
-          {error && <button onClick={onReload} disabled={saving} className="text-xs underline disabled:opacity-50">서버 설정 다시 확인</button>}
-        </div>
+        {error && (
+          <>
+            <div role="alert" className="font-medium text-red-600 dark:text-red-400">{error} 현재 서버 설정을 다시 확인해주세요.</div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button onClick={onRetry} disabled={saving} className="rounded-md bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900">
+                {saving ? "저장 중..." : "다시 저장"}
+              </button>
+              <button onClick={onReload} disabled={saving} className="text-xs underline disabled:opacity-50">서버 설정 다시 확인</button>
+            </div>
+          </>
+        )}
       </div>
       {runs && runs.length > 0 && (
         <div className="mt-2.5 border-t border-zinc-200 pt-2 dark:border-zinc-800">

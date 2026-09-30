@@ -1828,30 +1828,32 @@ function testSettingsFeedback() {
   const base = {
     enabled: false, hour: 8, minute: 17, accent: "accent-violet-600",
     confirmed: { enabled: true, hour: 9, minute: 17 },
-    dirty: true, onChange() {}, onSave() {}, onRestore() {}, onReload() {},
+    dirty: true, onChange() {}, onRetry() {}, onReload() {},
   };
+  // 저장 버튼 없이 자동 저장된다 — 대기·저장 중·완료·실패만 알린다(2026-09-30).
   const unsaved = renderToStaticMarkup(createElement(AutoRunSettings, base));
-  assert.match(unsaved, /변경사항 미저장/);
-  assert.match(unsaved, /마지막 서버 확인값: ON/);
+  assert.match(unsaved, /변경사항 자동 저장 대기 중/);
+  assert.match(unsaved, /서버 저장값: ON/);
   assert.match(unsaved, /기준 시각 9시 17분/);
   assert.match(unsaved, /<option value="17" selected="">17분<\/option>/);
-  assert.doesNotMatch(unsaved, /설정 저장 완료/);
+  assert.doesNotMatch(unsaved, /자동 저장됨/);
+  assert.doesNotMatch(unsaved, /설정 저장<\/button>|서버 값으로 되돌리기/);
   const saving = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, saveState: "saving" }));
-  assert.match(saving, /설정 저장 중/);
-  assert.match(saving, /<input[^>]*disabled=""/);
-  assert.match(saving, /<button[^>]*disabled=""[^>]*>저장 중/);
+  assert.match(saving, /자동 저장 중/);
+  assert.doesNotMatch(saving, /<input[^>]*disabled=""/, "입력은 저장 중에도 막지 않는다(이후 변경은 다시 자동 저장)");
   const saved = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, dirty: false, saveState: "saved" }));
-  assert.match(saved, /설정 저장 완료/);
+  assert.match(saved, /자동 저장됨/);
   assert.match(saved, /role="status"/);
   const newerEdit = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, saveState: "saved" }));
-  assert.match(newerEdit, /변경사항 미저장/);
-  assert.doesNotMatch(newerEdit, /설정 저장 완료/);
+  assert.match(newerEdit, /변경사항 자동 저장 대기 중/);
+  assert.doesNotMatch(newerEdit, /자동 저장됨/);
   const failed = renderToStaticMarkup(createElement(AutoRunSettings, { ...base, saveState: "error", error: "저장 결과 확인 불가" }));
   assert.match(failed, /role="alert"/);
+  assert.match(failed, /자동 저장 실패/);
   assert.match(failed, /다시 저장/);
   assert.match(failed, /서버 설정 다시 확인/);
-  assert.doesNotMatch(failed, /설정 저장 완료/);
-  assert.match(failed, /OFF 저장은 이미 시작된 작업을 취소하지 않습니다/);
+  assert.doesNotMatch(failed, /자동 저장됨/);
+  assert.match(failed, /OFF로 바꿔도 이미 시작된 작업은 취소되지 않습니다/);
 }
 
 async function testScheduleSettingsRoundTrip() {
@@ -2939,6 +2941,13 @@ async function testUiAccessibilityContracts() {
   assert.match(neighborsPage, /role="tablist"/);
   assert.match(neighborsPage, /role="tabpanel"/);
   assert.match(neighborsPage, /aria-selected=\{selected\}/);
+  // 자동 저장은 localStorage를 읽은 뒤·첫 동기화(입력한 적 없는 칸은 서버 값 채택) 뒤에만 켜진다.
+  assert.match(neighborsPage, /localStorage\.getItem\(accountStorageKey\(account, storageKey\)\) === null/);
+  assert.match(neighborsPage, /if \(!scheduleSynced \|\| pendingSchedules\.length === 0\) return;/);
+  assert.ok(
+    neighborsPage.indexOf("const [storageReady, setStorageReady]") > neighborsPage.lastIndexOf("usePersistedState("),
+    "storageReady timer must be registered after every persisted input"
+  );
   assert.match(sessionControl, /htmlFor="naver-credential-id"/);
   assert.match(errorPage, /unstable_retry/);
   assert.match(errorPage, /onClick=\{retry \?\? unstable_retry\}/);

@@ -1,6 +1,6 @@
 "use client";
 
-import { accountHref, apiFetch, useAccount } from "@/lib/account-client";
+import { accountHref, accountStorageKey, apiFetch, useAccount } from "@/lib/account-client";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -447,7 +447,7 @@ export default function NeighborsPage() {
     setSchedules((prev) => (prev?.[kind] ? { ...prev, [kind]: { ...prev[kind], ...patch } } : prev));
   }
 
-  // 패널 입력은 편집값이다. 명시적으로 저장하기 전에는 서버 설정을 바꾸지 않는다.
+  // 패널 입력값이 곧 자동실행 설정이다 — 바뀌면 아래 자동 저장이 서버에 반영한다(2026-09-30).
   // 검색 2종의 keyword는 실행 직전 서버가 자동 선정하며, 여기 값은 선정 실패 시 fallback.
   const scheduleParams: Record<ScheduleKind, Record<string, unknown>> = {
     "neighbor-feed-like": { targetCount: likeTargetCount, intervalSeconds: likeInterval },
@@ -509,50 +509,102 @@ export default function NeighborsPage() {
     if (failed) await loadSchedules();
   }
 
-  function restoreSchedule(kind: ScheduleKind) {
+  // 서버 저장값을 패널 입력칸에 채운다. adopt가 주어지면 그 localStorage 키의 입력칸만 채운다.
+  function adoptServerParams(kind: ScheduleKind, adopt: (storageKey: string) => boolean = () => true) {
     const s = confirmedSchedulesRef.current[kind];
-    if (!s || scheduleSaveState[kind] === "saving") return;
-    setSchedules((prev) => ({ ...prev, [kind]: s }));
-    setScheduleSaveState((prev) => ({ ...prev, [kind]: null }));
-    setScheduleErrors((prev) => ({ ...prev, [kind]: undefined }));
+    if (!s) return;
     const p = scheduleValues(s).params;
-    const number = (key: string, set: (value: number) => void) => {
-      if (typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
+    const number = (key: string, storageKey: string, set: (value: number) => void) => {
+      if (adopt(storageKey) && typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
     };
-    const texts = (key: string, set: (value: string[]) => void) => {
-      if (Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
+    const texts = (key: string, storageKey: string, set: (value: string[]) => void) => {
+      if (adopt(storageKey) && Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
     };
-    if (typeof p.keyword === "string") {
+    if (typeof p.keyword === "string" && adopt("neighbors.selectedKeyword")) {
       const keyword = p.keyword;
       setSelectedKeyword(keyword);
       if (keyword) setKeywords((prev) => prev.includes(keyword) ? prev : [...prev, keyword]);
     }
     if (kind === "neighbor-request") {
-      number("limit", setRequestCount);
-      number("intervalSeconds", setRequestInterval);
-      texts("messages", setRequestMessages);
-      if (typeof p.groupName === "string") {
+      number("limit", "neighbors.requestCount.v2", setRequestCount);
+      number("intervalSeconds", "neighbors.requestInterval.v2", setRequestInterval);
+      texts("messages", "neighbors.requestMessages", setRequestMessages);
+      if (typeof p.groupName === "string" && adopt("neighbors.selectedGroup")) {
         const group = p.groupName;
         setSelectedGroup(group);
         setGroups((prev) => prev.includes(group) ? prev : [...prev, group]);
       }
     } else if (kind === "neighbor-feed-like") {
-      number("targetCount", setLikeTargetCount);
-      number("intervalSeconds", setLikeInterval);
+      number("targetCount", "neighbors.likeTargetCount", setLikeTargetCount);
+      number("intervalSeconds", "neighbors.likeInterval", setLikeInterval);
     } else if (kind === "neighbor-search-like") {
-      number("targetCount", setSearchLikeTargetCount);
-      number("intervalSeconds", setSearchLikeInterval);
+      number("targetCount", "neighbors.searchLikeTargetCount", setSearchLikeTargetCount);
+      number("intervalSeconds", "neighbors.searchLikeInterval", setSearchLikeInterval);
     } else if (kind === "neighbor-comment") {
-      number("visitCount", setCommentVisitCount);
-      number("intervalSeconds", setCommentInterval);
-      number("freshSharePercent", setCommentFreshShare);
-      if (p.targetOrder === "rotation") setCommentStrategy("rotation");
-      else if (p.targetOrder === "list") setCommentStrategy(p.sortType === "added" ? "added" : "updated");
+      number("visitCount", "neighbors.commentVisitCount", setCommentVisitCount);
+      number("intervalSeconds", "neighbors.commentInterval", setCommentInterval);
+      number("freshSharePercent", "neighbors.commentFreshShare", setCommentFreshShare);
+      if (adopt("neighbors.commentStrategy.v2")) {
+        if (p.targetOrder === "rotation") setCommentStrategy("rotation");
+        else if (p.targetOrder === "list") setCommentStrategy(p.sortType === "added" ? "added" : "updated");
+      }
     } else {
-      number("visitCount", setSearchCommentVisitCount);
-      number("intervalSeconds", setSearchCommentInterval);
+      number("visitCount", "neighbors.searchCommentVisitCount.v2", setSearchCommentVisitCount);
+      number("intervalSeconds", "neighbors.searchCommentInterval", setSearchCommentInterval);
     }
   }
+
+  // localStorage 입력값은 마운트 직후 매크로태스크에서 읽힌다. 그 뒤에 켜지는 플래그로
+  // 기본값(30 등)이 자동 저장되어 서버 설정을 덮는 일을 막는다.
+  const [storageReady, setStorageReady] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStorageReady(true), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // 첫 동기화: 이 브라우저에서 입력한 적 있는 칸은 화면 값이 이겨 서버로 저장되고,
+  // 한 번도 입력하지 않은 칸(새 브라우저·새 계정)은 서버 값을 가져온다 — 기본값이 서버를 덮지 않게.
+  const [scheduleSynced, setScheduleSynced] = useState(false);
+  const syncStartedRef = useRef(false);
+  useEffect(() => {
+    if (!storageReady || !confirmedSchedules || syncStartedRef.current) return;
+    syncStartedRef.current = true;
+    const timer = window.setTimeout(() => {
+      const unstored = (storageKey: string) => localStorage.getItem(accountStorageKey(account, storageKey)) === null;
+      for (const kind of SCHEDULE_KINDS) adoptServerParams(kind, unstored);
+      setScheduleSynced(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // 마운트 후 한 번만 실행한다(adoptServerParams는 매 렌더 새로 만들어진다).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageReady, confirmedSchedules]);
+
+  // 자동 저장: 화면 값이 서버 저장값과 다르면 잠시(입력 중 타이핑) 기다렸다 저장한다.
+  // 저장 응답·폴링으로 서버 값이 바뀌거나 실패 표시가 풀리면 시그니처가 바뀌어 다시 확인한다.
+  const pendingSchedules = SCHEDULE_KINDS.filter((kind) => {
+    const s = schedules?.[kind];
+    const confirmed = confirmedSchedules?.[kind];
+    return s && confirmed && !settingsEqual(scheduleValues(s, scheduleParams[kind]), scheduleValues(confirmed));
+  });
+  const autoSaveSignature = scheduleSynced
+    ? JSON.stringify(pendingSchedules.map((kind) => [
+      kind,
+      scheduleValues(schedules![kind], scheduleParams[kind]),
+      scheduleValues(confirmedSchedules![kind]),
+      scheduleSaveState[kind] === "error",
+    ]))
+    : "";
+  useEffect(() => {
+    if (!scheduleSynced || pendingSchedules.length === 0) return;
+    const timer = window.setTimeout(() => {
+      for (const kind of pendingSchedules) {
+        if (scheduleSaveState[kind] !== "error") void saveSchedule(kind);
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
+    // 시그니처가 저장 대상 값을 모두 담는다 — 매 렌더 새로 만들어지는 함수·배열은 넣지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSaveSignature]);
 
   // 각 패널에 들어가는 자동실행 설정 박스.
   function autoRunBox(kind: ScheduleKind, accent: string, opts?: { keyword?: boolean; extraNote?: string }) {
@@ -573,8 +625,7 @@ export default function NeighborsPage() {
         confirmed={confirmed}
         dirty={!settingsEqual(scheduleValues(s, scheduleParams[kind]), scheduleValues(confirmed))}
         error={scheduleErrors[kind]}
-        onSave={() => void saveSchedule(kind)}
-        onRestore={() => restoreSchedule(kind)}
+        onRetry={() => void saveSchedule(kind)}
         onReload={() => void loadSchedules()}
         runs={scheduleRuns[kind]}
         today={confirmed.today ?? null}
