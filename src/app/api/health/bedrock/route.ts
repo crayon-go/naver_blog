@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { anthropic, COMMENT_MODEL_ID } from "@/lib/anthropic";
+import { anthropic, COMMENT_MODEL_ID, MIN_THINKING } from "@/lib/anthropic";
 import { HEALTH_TIMEOUT_MS, ServiceHealth, timed } from "../_lib/types";
 
 export const maxDuration = 30;
@@ -18,14 +18,14 @@ async function check(): Promise<ServiceHealth> {
     };
   }
   // Bearer token이 유효한지 최소 메시지 호출로 확인.
-  // thinking은 끈다 — 켜져 있으면(Sonnet 5 기본값) 1~2토큰짜리 헬스체크가
+  // thinking은 끈다 — 켜져 있으면(Sonnet 5 이후 기본값) 1~2토큰짜리 헬스체크가
   // thinking에 다 쓰여 응답이 비고, 불필요한 토큰도 태운다.
   const result = await timed(async () => {
     return await anthropic().messages.create(
       {
         model: COMMENT_MODEL_ID,
         max_tokens: 4,
-        thinking: { type: "disabled" },
+        thinking: MIN_THINKING,
         messages: [{ role: "user", content: "hi" }],
       },
       { timeout: HEALTH_TIMEOUT_MS },

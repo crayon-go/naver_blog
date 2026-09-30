@@ -1,4 +1,5 @@
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
+import type { ThinkingConfigParam } from "@anthropic-ai/sdk/resources/messages";
 import { blogName, greeting } from "./blog-identity";
 
 let _client: AnthropicBedrock | null = null;
@@ -28,12 +29,17 @@ export const DRAFT_MODEL_ID =
   process.env.ANTHROPIC_DEFAULT_OPUS_MODEL ??
   "global.anthropic.claude-opus-5";
 
-// 댓글·콘텐츠 스튜디오용. Haiku 계열에서 Sonnet 5로 상향(2026-08).
+// 댓글·콘텐츠 스튜디오용. Haiku 계열에서 Sonnet 5로 상향(2026-08), 운영은 Sonnet 5.5 프로필(2026-09-30).
 export const COMMENT_MODEL_ID =
   process.env.BEDROCK_COMMENT_MODEL_ID ??
   process.env.COMMENT_MODEL_ID ??
   process.env.ANTHROPIC_DEFAULT_SONNET_MODEL ??
   "global.anthropic.claude-sonnet-5";
+
+// 짧은 출력(댓글·헬스체크)용 최저 thinking 설정. Sonnet 5.5는 "disabled"를 400으로 거부하고
+// "between_tools"만 받는다(2026-09-30 Bedrock 실측). 설치된 SDK(0.95) 타입에는 아직 없지만
+// 요청 본문은 그대로 전달된다.
+export const MIN_THINKING = { type: "between_tools" } as unknown as ThinkingConfigParam;
 
 export const CONTENT_STUDIO_MODEL_ID =
   process.env.BEDROCK_CONTENT_STUDIO_MODEL_ID ?? COMMENT_MODEL_ID;
