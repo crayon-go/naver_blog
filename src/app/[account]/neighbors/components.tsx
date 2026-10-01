@@ -520,7 +520,7 @@ export function AutoRunSettings({
         {confirmed.enabled && today && (
           <div className="font-medium text-violet-700 dark:text-violet-300">
             {today.rest
-              ? "오늘은 휴식일 — 건너뜁니다(매일 1/7 확률)."
+              ? "오늘은 휴식일 — 건너뜁니다(매일 1/7 확률, 하루에 1종만 쉼)."
               : today.plannedAt
                 ? `오늘 실제 시작 예정 ${today.plannedAt} (기준 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} + 랜덤 지연, 매일 새로 뽑음)`
                 : `오늘 시작 예정: 기준 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} 뒤 0~${today.offsetMaxMin}분 안(랜덤 지연은 당일 첫 확인 때 뽑힘)`}

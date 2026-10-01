@@ -11,6 +11,7 @@
 //     09/10/12/15/17시 다섯 번 반복되는 것이 09-03 잠금 전 4일간의 실제 모양이었다.
 //     (2026-09-22 사용자 결정으로 상한 50분 → 20분.)
 //   - 자동화별로 매일 1/7 확률로 쉰다(휴식일). 매일 빠짐없이 도는 것도 사람 패턴이 아니다.
+//     하루에 쉬는 자동화는 계정당 최대 1종 — 휴식일이 서로 겹치지 않는다(2026-10-01, pickRestKind).
 //   - 실행 간격은 UI 설정값 그대로 쓰고, 러너가 매 대기마다 0~10초 랜덤을 얹는다(automation-interval).
 //     종전(09-03)의 최소 간격 하한(하트 15초·댓글/신청 30초)은 2026-09-22 사용자 결정으로 제거.
 //   - 실행은 startNeighborJob을 그대로 사용 — 수동 실행과 동일한 이력·로그·락 규칙을 탄다.
@@ -348,9 +349,39 @@ async function tickSchedules() {
   }
 }
 
+// 오늘 쉬는 자동화 — 계정당 하루 최대 1종(2026-10-01 사용자 요청: 휴식일이 서로 겹치지 않게).
+// 하루에 5/7 확률로 5종 중 하나를 고르고, 나머지 2/7은 아무도 안 쉰다 → 종별 휴식 확률은 여전히 1/7.
+// 날짜 단위로 저장해 모든 종이 같은 결과를 본다. 이미 오늘 휴식으로 뽑힌 종이 있으면(전환 당일) 그쪽을 따른다.
+const REST_PICK_KEY = "automation_rest_pick";
+
+export function pickRestKind(random: () => number = Math.random): NeighborJobKind | null {
+  const r = random();
+  const slot = Math.floor(r / REST_DAY_PROBABILITY);
+  return slot < SCHEDULE_KINDS.length ? SCHEDULE_KINDS[slot] : null;
+}
+
+function restKindFor(today: string): NeighborJobKind | null {
+  const row = db().prepare("SELECT value FROM settings WHERE key = ?").get(REST_PICK_KEY) as
+    | { value: string }
+    | undefined;
+  try {
+    const saved = row ? (JSON.parse(row.value) as { date?: string; kind?: NeighborJobKind | null }) : null;
+    if (saved?.date === today) return saved.kind ?? null;
+  } catch {
+    // 깨진 값은 새로 뽑는다.
+  }
+  const already = SCHEDULE_KINDS.find((k) => {
+    const s = getSchedule(k);
+    return s.dayPlanDate === today && s.dayPlanRest;
+  });
+  const kind = already ?? pickRestKind();
+  setSetting(REST_PICK_KEY, JSON.stringify({ date: today, kind }));
+  return kind;
+}
+
 // 오늘의 실행 계획 — 시작 지연(0~20분, 1분 단위)과 휴식 여부를 뽑아 저장한다.
 function planToday(schedule: AutomationSchedule, today: string): AutomationSchedule {
-  const rest = Math.random() < REST_DAY_PROBABILITY;
+  const rest = restKindFor(today) === schedule.kind;
   const offset = Math.floor(Math.random() * (START_OFFSET_MAX_MIN + 1));
   const next = saveSchedule(schedule.kind, {
     dayPlanDate: today,

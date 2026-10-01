@@ -209,7 +209,7 @@ import {
 import { withAccount } from "../src/lib/account-route";
 import { collectPeerTopics } from "../src/lib/peer-topics";
 import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
-import { describeSchedule, effectiveIntervalSeconds, getSchedule, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import { describeSchedule, effectiveIntervalSeconds, getSchedule, pickRestKind, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
 import { getSharedRequestMessages, setSharedRequestMessages } from "../src/lib/shared-request-messages";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
@@ -369,6 +369,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
   { name: "automation-schedule: describeSchedule exposes today's planned start and effective interval/target", fn: testDescribeSchedule },
+  { name: "automation-schedule: at most one kind rests per day, each kind still 1/7", fn: testPickRestKind },
   { name: "neighbor-job: run log is readable while running and persisted on finish", fn: testNeighborRunLog },
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
@@ -6187,6 +6188,16 @@ function testDescribeSchedule() {
   assert.equal(effectiveIntervalSeconds("neighbor-request", 10), 10);
   assert.equal(effectiveIntervalSeconds("neighbor-comment", "abc"), 40, "잘못된 값은 기본값(40초)");
   assert.equal(describeSchedule({ ...base, params: { limit: 3, intervalSeconds: 60 } }, now).effective.countMin, 1, "목표 하한 1");
+}
+
+// 휴식일은 하루 최대 1종 — 5종이 서로 겹치지 않고, 종별 확률은 1/7 그대로(2026-10-01).
+async function testPickRestKind() {
+  const picks = Array.from({ length: 7 }, (_, i) => pickRestKind(() => (i + 0.5) / 7));
+  assert.deepEqual(picks.slice(0, 5), SCHEDULE_KINDS, "7칸 중 5칸이 5종에 하나씩");
+  assert.deepEqual(picks.slice(5), [null, null], "나머지 2칸은 아무도 안 쉰다");
+  assert.equal(pickRestKind(() => 0.999999), null);
+  const source = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
+  assert.match(source, /const rest = restKindFor\(today\) === schedule\.kind;/, "planToday는 계정 공용 휴식 선정을 따라야 한다");
 }
 
 // 실행 로그 — 진행 중엔 job 히스토리에서, 끝난 뒤엔 종료 로그 detail.log에서 같은 줄을 읽는다.
