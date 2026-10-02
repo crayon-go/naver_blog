@@ -65,6 +65,8 @@ async function callAzureImageRaw(
     if (item.b64_json) return { buffer: Buffer.from(item.b64_json, "base64"), modelUsed: deployment };
     if (item.url) {
       const img = await fetch(item.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
+      // 오류 페이지를 이미지로 저장하면 sharp에서 엉뚱한 사유로 실패한다.
+      if (!img.ok) throw new Error(`이미지 다운로드 HTTP ${img.status}`);
       return { buffer: Buffer.from(await img.arrayBuffer()), modelUsed: deployment };
     }
     throw new Error("응답에 b64_json/url 모두 없음");

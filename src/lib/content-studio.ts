@@ -188,6 +188,12 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
   let trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:xml)?\s*\n([\s\S]*?)\n```$/i);
   if (fenced) trimmed = fenced[1].trim();
+  // 모델이 루트 앞뒤에 설명 문장을 붙이는 경우가 있다 — 루트가 하나뿐이면 그 블록만 읽는다.
+  const rootStart = trimmed.search(/<candidates[\s>]/);
+  const rootEnd = trimmed.lastIndexOf("</candidates>");
+  if (rootStart > 0 && rootEnd > rootStart && trimmed.indexOf("<candidates", rootStart + 1) === -1) {
+    trimmed = trimmed.slice(rootStart, rootEnd + "</candidates>".length);
+  }
   const root = trimmed.match(/^<candidates\s+version=(['"])1\1>([\s\S]*)<\/candidates>$/);
   if (!root) throw new Error('root는 version="1"인 candidates여야 합니다.');
   const content = root[2];
@@ -196,6 +202,7 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
   const ids = new Set<string>();
   const titleTexts = new Set<string>();
   const introTexts = new Set<string>();
+  const rejected: string[] = [];
   const node = /\s*<([A-Za-z][\w-]*)([^>]*)>([\s\S]*?)<\/\1>/gy;
   let cursor = 0;
   while (cursor < content.length) {
@@ -221,27 +228,33 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
       cursor += whole.length;
       continue;
     }
-    if (tag === "title") {
-      const text = decodeXml(body.trim());
-      assertCandidateText(text, "title");
-      const key = normalizedDuplicateKey(text);
-      if (titleTexts.has(key)) throw new Error("정규화 후 중복된 title입니다.");
-      titleTexts.add(key);
-      titles.push({ id: attrs.id, text, archetype: attrs.archetype });
-    } else {
-      const { hook, lead } = parseIntroBody(body);
-      const key = normalizedDuplicateKey(`${hook}\n${lead}`);
-      if (introTexts.has(key)) throw new Error("정규화 후 중복된 intro입니다.");
-      introTexts.add(key);
-      intros.push({ id: attrs.id, hook, lead, archetype: attrs.archetype });
+    // 후보 하나의 문구 결함(마크업·여러 줄·인사말·중복)도 그 후보만 버린다 — 남은 후보 수는 아래 하한이 지킨다.
+    try {
+      if (tag === "title") {
+        const text = decodeXml(body.trim());
+        assertCandidateText(text, "title");
+        const key = normalizedDuplicateKey(text);
+        if (titleTexts.has(key)) throw new Error("정규화 후 중복된 title입니다.");
+        titleTexts.add(key);
+        titles.push({ id: attrs.id, text, archetype: attrs.archetype });
+      } else {
+        const { hook, lead } = parseIntroBody(body);
+        const key = normalizedDuplicateKey(`${hook}\n${lead}`);
+        if (introTexts.has(key)) throw new Error("정규화 후 중복된 intro입니다.");
+        introTexts.add(key);
+        intros.push({ id: attrs.id, hook, lead, archetype: attrs.archetype });
+      }
+    } catch (error) {
+      rejected.push(`${attrs.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
     cursor += whole.length;
   }
   // 프롬프트는 title 8~12개·intro 6~8개를 요구하지만 하한은 넉넉하게 받는다. 모델이 한두 개 덜 내놓았을 때
   // 배치를 버리고 fallback(고정 깡통 제목)으로 가는 것보다 있는 후보로 고르는 편이 항상 낫다 — 실측상 제목은
   // 후보 11개 중 9개, 인트로는 4.6개 중 3.15개가 통과하므로 몇 개만 있어도 선택이 가능하다(2026-08-22).
-  if (titles.length < 4 || titles.length > 12) throw new Error("title candidate는 4~12개여야 합니다.");
-  if (intros.length < 2 || intros.length > 8) throw new Error("intro candidate는 2~8개여야 합니다.");
+  const rejectedNote = rejected.length ? ` (제외된 후보: ${rejected.slice(0, 3).join("; ")})` : "";
+  if (titles.length < 4 || titles.length > 12) throw new Error(`title candidate는 4~12개여야 합니다.${rejectedNote}`);
+  if (intros.length < 2 || intros.length > 8) throw new Error(`intro candidate는 2~8개여야 합니다.${rejectedNote}`);
   return { titles, intros };
 }
 

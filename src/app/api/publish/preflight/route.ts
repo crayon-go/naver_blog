@@ -47,7 +47,7 @@ interface DraftCheckRow {
   body_images_payload: string | null;
 }
 
-async function handleGET() {
+async function handlePOST() {
   const lease = tryAcquireNaverOperation("publish-preflight", "발행 사전 점검");
   if (!lease) {
     return NextResponse.json(
@@ -306,4 +306,4 @@ function inspectImages(bodyMd: string, payload: string | null) {
   };
 }
 
-export const GET = withAccount(handleGET);
+export const POST = withAccount(handlePOST);

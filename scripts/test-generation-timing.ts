@@ -155,6 +155,8 @@ function fixture() {
     performance: { now: () => state.now },
     process: { env: {}, cwd: () => "/offline" },
     setTimeout: () => ({ unref() {} }),
+    setInterval: () => ({ unref() {} }),
+    clearInterval: () => {},
     console: { log: () => assert.fail("Unexpected log"), warn: () => assert.fail("Unexpected warning") },
     require: (name: string) => {
       if (name === "node:fs/promises") return { rm: () => assert.fail("Unexpected filesystem write") };

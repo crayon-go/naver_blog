@@ -95,12 +95,10 @@ export function PrepareButton({
         `카테고리별 ${current.perCategory}건씩 총 ${current.target}건을 준비할까요?`,
         "",
         ...current.categories.map((row) =>
-          `· ${categoryLabel(row.category)} ${row.target}건 — 준비 완료 ${row.ready} · 작업 중 ${row.inProgress} · 새 주제 ${row.toSuggest}`),
+          `· ${categoryLabel(row.category)} ${row.target}건 — 검토 완료 ${row.ready} · 작업 중 ${row.inProgress} · 새 주제 ${row.toSuggest}`),
         "",
-        "비중을 낮춘 카테고리는 적게, 주간 상한이 찬 카테고리는 새 주제를 추천하지 않습니다.",
-        "주제 추천 → 초안 → 이미지까지 자동으로 만들고 예약 등록 직전에 멈춥니다.",
-        "끝나면 '예약 등록'을 누르면 내일부터 하루 발행 설정만큼씩 나눠 예약됩니다.",
-        "(수십 분 소요, 진행은 자동실행 현황에서 확인·중지)",
+        "주제·초안·이미지를 만들고 예약 등록 직전에 멈춥니다(수십 분 소요). 주간 상한이 찬 카테고리는 새 주제를 추천하지 않습니다.",
+        "진행은 '자동실행 현황'에서 확인·중지할 수 있습니다.",
       ];
       if (!confirm(lines.join("\n"))) return;
       const res = await apiFetch("/api/autopilot/prepare", { method: "POST", signal: AbortSignal.timeout(15_000) });
@@ -118,13 +116,13 @@ export function PrepareButton({
   const label = running
     ? status?.mode === "prepare"
       ? `글 준비 중 ${status.ready}/${status.target}`
-      : "자동 운전 중…"
+      : "자동실행 중…"
     : "새 글 준비";
   const title = !status
     ? "주제 추천부터 초안·이미지까지 한 번에 준비합니다."
     : running
       ? "진행 상황은 아래 '자동실행 현황'에서 확인하거나 중지할 수 있습니다."
-      : `카테고리별 ${status.perCategory}건 준비 — 준비 완료 ${status.ready}/${status.target} · 작업 중 ${status.inProgress} · 새 주제 ${status.toSuggest}건 추천`;
+      : `카테고리별 ${status.perCategory}건 준비 — 검토 완료 ${status.ready}/${status.target} · 작업 중 ${status.inProgress} · 새 주제 ${status.toSuggest}건 추천`;
 
   return (
     <button

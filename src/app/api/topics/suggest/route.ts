@@ -262,6 +262,10 @@ async function handlePOST(req: Request) {
     const deduped: Suggestion[] = [];
     const rejected: { title: string; against: string; reason: string }[] = [];
     for (const s of suggestions) {
+      if (resolveSuggestionCategory(s.category, targetCategories) === null) {
+        rejected.push({ title: s.title, against: "(카테고리)", reason: `요청하지 않은 카테고리: ${s.category}` });
+        continue;
+      }
       const match = findNearDuplicate({ title: s.title, keyword: s.keyword || null }, dedupePool);
       if (match) {
         const peer = peerTitleAccount.get(match.existingTitle);
@@ -287,13 +291,21 @@ async function handlePOST(req: Request) {
     // fetch 실패(null)는 중립 취급해 통과시킨다 — 게이트가 데이터 장애로 전멸하는 것 방지.
     const competitionByTitle = new Map<string, Awaited<ReturnType<typeof fetchBlogCompetition>>>();
     const volumes = await fetchKeywordVolumes(deduped.map((s) => s.keyword || s.title));
-    await Promise.all(
-      deduped.map(async (s) => {
-        const query = s.keyword || s.title;
-        const competition = await fetchBlogCompetition(query, s.title, s.keyword || null);
+    // 후보 18~36개의 블로그 검색이 같은 IP에서 한꺼번에 나가지 않게 3개씩만 동시에 보낸다.
+    let competitionFailures = 0;
+    let competitionCursor = 0;
+    await Promise.all(Array.from({ length: Math.min(3, deduped.length) }, async () => {
+      while (competitionCursor < deduped.length) {
+        const s = deduped[competitionCursor++];
+        const competition = await fetchBlogCompetition(s.keyword || s.title, s.title, s.keyword || null);
+        if (!competition) competitionFailures++;
         competitionByTitle.set(s.title, competition);
-      })
-    );
+      }
+    }));
+    if (deduped.length > 0 && competitionFailures * 2 >= deduped.length) {
+      // 실패는 중립 통과라 절반 넘게 실패하면 이번 회차는 경쟁도 거르기가 사실상 꺼진 것이다.
+      console.warn(`[topics/suggest] 블로그 경쟁도 조회 ${competitionFailures}/${deduped.length}건 실패 — 이번 추천은 경쟁도 판정 없이 진행됩니다.`);
+    }
     const gated: Suggestion[] = [];
     for (const s of deduped) {
       const competition = competitionByTitle.get(s.title);
@@ -586,8 +598,18 @@ interface EnrichedSuggestion {
   score: number;
 }
 
+// 모델이 요청에 없는 카테고리를 돌려주면 첫 카테고리로 몰아넣지 않는다 — 카테고리 비중이 틀어진다.
+// 대상이 하나면 그 카테고리, 하위 이름("::" 뒤)이 맞으면 그 카테고리, 아니면 null(후보 제외).
+export function resolveSuggestionCategory(category: string, targetCategories: string[]): string | null {
+  if (targetCategories.includes(category)) return category;
+  if (targetCategories.length === 1) return targetCategories[0];
+  const leaf = (value: string) => (value.split("::").pop() ?? value).replace(/\s+/g, "");
+  const matches = targetCategories.filter((target) => leaf(target) === leaf(category ?? ""));
+  return matches.length === 1 ? matches[0] : null;
+}
+
 export function validCategory(category: string, targetCategories: string[]): string {
-  return targetCategories.includes(category) ? category : targetCategories[0];
+  return resolveSuggestionCategory(category, targetCategories) ?? targetCategories[0];
 }
 
 function enrichSuggestion(
@@ -884,7 +906,14 @@ function buildAutocompleteSeeds(
     if (cat === "생활건강::몸 건강정보") src = ["datalab-food", "datalab-trend"];
     else if (cat === "리빙::리빙 정보") src = ["datalab-living"];
     else src = ["datalab-trend", "google"];
-    for (const t of filterTrends(trends as never, src)) seeds.add(t.text);
+    for (const t of filterTrends(trends as never, src)) {
+      // 검색 추이 그룹명("면역·환절기")은 분류 라벨이라 그대로 넣으면 자동완성이 0건이다 — 낱말로 나눈다.
+      if (t.source === "datalab-trend") {
+        for (const part of t.text.split(/[·,/]/).map((x) => x.trim())) if (part.length >= 2) seeds.add(part);
+      } else {
+        seeds.add(t.text);
+      }
+    }
   }
 
   // 2) 같은 카테고리 최근 글 키워드도 시드(자동완성으로 다른 각도 발굴)

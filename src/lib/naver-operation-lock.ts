@@ -163,6 +163,8 @@ export function tryAcquireNaverOperation(
     if (opts?.sharedGroup && active.sharedGroup === opts.sharedGroup && active.account === account) {
       active.holders += 1;
       active.startedAt = Date.now();
+      // 표지도 갱신한다 — 안 그러면 겹친 이웃 작업이 2시간을 넘길 때 터미널 쪽이 표지를 낡은 것으로 보고 끼어든다.
+      writeMarker(active);
       return { operation: active, reentrant: false, owner };
     }
     return null;

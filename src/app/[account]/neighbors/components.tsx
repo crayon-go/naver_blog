@@ -83,7 +83,7 @@ export function CheckboxField({
   );
 }
 
-// 문구 리스트 편집기 — 댓글 문구·신청 메시지 공용.
+// 신청 메시지 목록 편집기(댓글은 AI 생성만 써서 템플릿이 없다).
 export function TemplateListEditor({
   templates,
   onAdd,
@@ -502,7 +502,7 @@ export function AutoRunSettings({
           {`서버 저장값: ${confirmed.enabled ? "ON" : "OFF"} · 기준 시각 ${confirmed.hour}시 ${confirmed.minute}분`}
           {lastRunDate && ` · 마지막 처리일 ${lastRunDate}`}
         </div>
-        <div>켠 당일은 건너뜁니다. 기준 시각 이후 지연되거나 쉬는 날이 있을 수 있습니다. OFF로 바꿔도 이미 시작된 작업은 취소되지 않습니다.</div>
+        <div>켠 당일은 건너뜁니다. 꺼도 이미 시작된 실행은 멈추지 않습니다.</div>
         {extraNote && <div>{extraNote}</div>}
         {autoKeyword && (
           <div>
@@ -536,7 +536,7 @@ export function AutoRunSettings({
           <div>목표는 실행마다 설정값 ±5 범위에서 정해집니다(최소 1, 수동 실행도 동일). 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다.</div>
         )}
         <div role="status" aria-live="polite" className={error ? "font-medium text-red-600 dark:text-red-400" : dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
-          {saving ? "자동 저장 중..." : error ? "자동 저장 실패 — 자동실행에는 서버 저장값이 적용됩니다." : dirty ? "변경사항 자동 저장 대기 중..." : saveState === "saved" ? "자동 저장됨. 자동실행은 화면에 보이는 값으로 돕니다." : "자동실행은 화면에 보이는 값으로 돕니다(바꾸면 자동 저장)."}
+          {saving ? "자동 저장 중..." : error ? "자동 저장 실패 — 자동실행에는 서버 저장값이 적용됩니다." : dirty ? "변경사항 자동 저장 대기 중..." : saveState === "saved" ? "자동 저장됨" : "바꾸면 자동 저장됩니다."}
         </div>
         {error && (
           <>

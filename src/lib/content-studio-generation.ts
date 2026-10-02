@@ -140,6 +140,10 @@ async function defaultGenerate(request: CandidateGenerationRequest): Promise<str
       thinkingTokens: readThinkingTokens(response.usage),
       stopReason: response.stop_reason,
     });
+    // 5세대 thinking은 max_tokens를 함께 쓴다 — 잘린 XML은 파서에서 엉뚱한 사유로 떨어지므로 따로 알린다.
+    if (response.stop_reason === "max_tokens") {
+      throw new ContentStudioTruncatedError(request.maxTokens, metrics.thinkingTokens);
+    }
     return response.content
       .filter((block) => block.type === "text")
       .map((block) => (block as { text: string }).text)
@@ -158,6 +162,16 @@ async function defaultGenerate(request: CandidateGenerationRequest): Promise<str
   }
 }
 
+export class ContentStudioTruncatedError extends Error {
+  constructor(maxTokens: number, thinkingTokens: number | null) {
+    super(`후보 응답이 길이 상한(${maxTokens}토큰)에서 잘렸습니다${thinkingTokens != null ? ` (생각 ${thinkingTokens}토큰)` : ""}`);
+    this.name = "ContentStudioTruncatedError";
+  }
+}
+
+const STUDIO_MAX_TOKENS = 12000;
+const STUDIO_RETRY_MAX_TOKENS = 20000;
+
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
@@ -175,15 +189,23 @@ export async function generateContentStudioSelection({
 }): Promise<ContentStudioSelection> {
   try {
     if (signal?.aborted) throw new DOMException("The operation was aborted", "AbortError");
-    const raw = await generate({
+    const request = {
       system: CONTENT_STUDIO_CANDIDATE_SYSTEM_PROMPT,
       prompt: buildContentStudioCandidatePrompt(context),
       model: CONTENT_STUDIO_MODEL_ID,
       // Keep XML truncation headroom; this is a ceiling, not expected spend.
-      maxTokens: 12000,
+      maxTokens: STUDIO_MAX_TOKENS,
       signal,
       onMetrics,
-    });
+    };
+    let raw: string;
+    try {
+      raw = await generate(request);
+    } catch (error) {
+      if (!(error instanceof ContentStudioTruncatedError) || signal?.aborted) throw error;
+      // 잘림은 한 번만 상한을 늘려 다시 받는다 — 상한이라 쓰지 않은 토큰은 과금되지 않는다.
+      raw = await generate({ ...request, maxTokens: STUDIO_RETRY_MAX_TOKENS });
+    }
     return createContentStudioSelection(
       parseContentStudioXml(raw),
       context,

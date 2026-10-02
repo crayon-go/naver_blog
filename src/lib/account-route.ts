@@ -6,10 +6,11 @@
 // 기본 계정에 떨어지면 다른 블로그 DB·세션으로 작업하는 사고가 난다.
 //
 // 핸들러가 반환한 SSE 스트림의 start()와 그 안에서 시작한 백그라운드 작업은 컨텍스트를 물려받는다.
-// 라우트에서 시작한 작업은 실행 주체가 '수동'이다(run-trigger.ts) — ticker는 forEachAccount가 '자동'으로 덮는다.
+// 라우트에서 시작한 작업은 실행 주체가 '수동'이다(run-trigger.ts) — ticker는 forEachAccount가 '자동'으로 덮고,
+// 자동 운전이 부르는 내부 라우트는 x-naver-run-trigger 헤더로 주체를 이어받는다.
 
 import { AccountContextError, findAccount, listAccounts, runWithAccount } from "./account-context";
-import { runWithTrigger } from "./run-trigger";
+import { RUN_TRIGGER_HEADER, parseRunTrigger, runWithTrigger } from "./run-trigger";
 
 export const ACCOUNT_HEADER = "x-naver-account";
 
@@ -50,7 +51,9 @@ export function withAccount<R extends Request, A extends unknown[], O extends Re
       account = accounts[0];
     }
     try {
-      return await runWithAccount(account, () => runWithTrigger("manual", () => handler(req, ...args)));
+      // 서버 내부 호출(자동 운전)은 실행 주체를 헤더로 넘긴다 — 없으면 대시보드 버튼, 즉 수동.
+      const trigger = parseRunTrigger(req.headers.get(RUN_TRIGGER_HEADER)) ?? "manual";
+      return await runWithAccount(account, () => runWithTrigger(trigger, () => handler(req, ...args)));
     } catch (error) {
       if (error instanceof AccountContextError) {
         return Response.json({ error: error.message }, { status: 400 });

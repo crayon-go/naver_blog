@@ -1,4 +1,4 @@
-import { blogSignature } from "./blog-identity";
+import { blogSignature, greeting } from "./blog-identity";
 import { inferTopicIntent } from "./topic-strategy";
 import { getExperienceProfile, inspectExperienceComposition } from "./experience-archetypes";
 import type { TopicBlueprintShadow } from "./topic-universe";
@@ -95,12 +95,12 @@ export function buildTitleCandidates(input: {
     : `${base} 방법, 집에서 쉽게 관리하는 법`;
   const candidates = unique([
     cleanTitle(input.title),
-    intent === "benefit" ? `${base} 효능 부작용, 중년이 먹기 전 확인` : "",
-    intent === "cause" ? `${base} 원인 5가지, 그냥 넘기면 안 되는 경우` : "",
+    intent === "benefit" ? `${withWord(base, "효능")} 부작용, 중년이 먹기 전 확인` : "",
+    intent === "cause" ? `${withWord(base, "원인")} 5가지, 그냥 넘기면 안 되는 경우` : "",
     intent === "how_to" ? methodTitle : "",
-    intent === "storage" ? `${base} 보관방법, 오래 두고 먹는 요령` : "",
-    intent === "side_effect" ? `${base} 부작용과 주의할 사람 정리` : "",
-    `${base} 왜 좋을까, 40대 50대가 찾는 이유`,
+    intent === "storage" ? `${withWord(base, "보관방법")}, 오래 두고 먹는 요령` : "",
+    intent === "side_effect" ? `${withWord(base, "부작용")}과 주의할 사람` : "",
+    `${base}, 자주 묻는 질문부터 확인해보세요`,
     input.topicTitle ? cleanTitle(input.topicTitle) : "",
   ].filter(Boolean).map(cleanTitle));
 
@@ -149,11 +149,18 @@ function inspectMarkdownContract(body: string): {
   return { h2, quoteCount, validFences };
 }
 
+// 키워드가 이미 그 단어로 끝나면 다시 붙이지 않는다("마른기침 원인 원인 5가지" 방지).
+function withWord(base: string, word: string): string {
+  return base.replace(/\s+/g, "").endsWith(word) ? base : `${base} ${word}`;
+}
+
 function firstContentLines(md: string, limit: number): string[] {
+  // 인사말은 계정 설정(NAVER_BLOG_GREETING)으로 바뀔 수 있다 — 고정 문구로 거르면 다른 인사말이 본문으로 잡힌다.
+  const greetingLines = new Set(greeting().split("\n").map((line) => line.trim()).filter(Boolean));
   return md
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#") && !line.startsWith(":::") && line !== "안녕하세요." && !line.includes(blogSignature()))
+    .filter((line) => line && !line.startsWith("#") && !line.startsWith(":::") && !greetingLines.has(line) && !line.includes(blogSignature()))
     .slice(0, limit);
 }
 

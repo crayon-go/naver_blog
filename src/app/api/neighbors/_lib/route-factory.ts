@@ -23,7 +23,9 @@ export function neighborRouteHandlers<TInput>(
   run: (input: TInput, job: Job, signal: AbortSignal) => Promise<unknown>
 ) {
   async function POST(req: Request) {
-    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    // 본문이 null·배열·숫자여도 parse가 필드를 읽다 터지지 않게 객체만 받는다.
+    const raw: unknown = await req.json().catch(() => ({}));
+    const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
     const parsed = parse(body);
     if ("error" in parsed) {
       return Response.json({ error: parsed.error }, { status: 400 });

@@ -7,6 +7,8 @@
 //     inline style로 폰트/마진/볼드를 직접 박아 시각적으로 구분.
 //   - GFM task list (- [ ]) 는 SE3가 그대로 텍스트 출력 → ☐/☑ 문자로 사전 변환.
 
+import { greeting } from "./blog-identity";
+
 // 코드블록 — 비개발자 독자 친화 라이트 박스 (검은 배경 ❌, 테크 상위 글 톤).
 const PRE_STYLE =
   "background:#f8fafc;color:#0f172a;padding:16px 18px;border-radius:8px;border:1px solid #e2e8f0;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;line-height:1.6;margin:16px 0;white-space:pre-wrap;";
@@ -233,7 +235,8 @@ export function normalizeGeneratedMarkdown(md: string): string {
 
 function removeLeadingSummaryBlockquote(md: string): string {
   const lines = md.split("\n");
-  const greetingIdx = lines.findIndex((line) => line.trim() === "안녕하세요.");
+  const greetingHead = greeting().split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+  const greetingIdx = greetingHead ? lines.findIndex((line) => line.trim() === greetingHead) : -1;
   if (greetingIdx <= 0) return md;
 
   const before = lines.slice(0, greetingIdx);
@@ -599,7 +602,9 @@ function inlineFormat(s: string): string {
   );
   // 깨진 bold 마커가 발행문에 그대로 보이는 것을 방지한다.
   r = r.replace(/\*\*/g, "");
-  r = r.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  // href는 큰따옴표 속성이라 "를 이스케이프하고, http(s) 주소가 아니면 링크 대신 글자만 남긴다.
+  r = r.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text: string, href: string) =>
+    /^https?:\/\//i.test(href.trim()) ? `<a href="${href.trim().replace(/"/g, "&quot;")}">${text}</a>` : text);
   return r;
 }
 

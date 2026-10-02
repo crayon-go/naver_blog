@@ -15,6 +15,13 @@ export type RunTrigger = "manual" | "schedule" | "cli";
 
 export const RUN_TRIGGERS: readonly RunTrigger[] = ["manual", "schedule", "cli"];
 
+// 서버가 자기 라우트를 부를 때(자동 운전 → 주제 추천) 실행 주체를 넘기는 헤더. 없으면 라우트는 '수동'.
+export const RUN_TRIGGER_HEADER = "x-naver-run-trigger";
+
+export function parseRunTrigger(value: string | null | undefined): RunTrigger | null {
+  return RUN_TRIGGERS.find((trigger) => trigger === value) ?? null;
+}
+
 declare global {
   var __naverRunTrigger__: AsyncLocalStorage<RunTrigger> | undefined;
 }

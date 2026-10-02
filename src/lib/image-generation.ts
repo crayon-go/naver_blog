@@ -342,7 +342,9 @@ export function mergePartialImages(generated: BodyImage[], previous: BodyImage[]
   const previousBySection = new Map(previous.map((image) => [image.sectionIndex, image]));
   return generated.map((image) => {
     const existing = previousBySection.get(image.sectionIndex);
+    // 소제목이 바뀐 섹션의 옛 이미지는 재사용하지 않는다 — 검토 완료 점검에서 '소제목과 맞지 않음'으로 막힌다.
     return image.status === "failed" && existing?.status === "done" && existing.imageUrl
+      && (existing.heading ?? "").trim() === (image.heading ?? "").trim()
       ? existing
       : image;
   });

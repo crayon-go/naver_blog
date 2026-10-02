@@ -57,7 +57,11 @@ function stableHash(value: string): number {
 
 function conciseSubject(value: string): string {
   const normalized = value.normalize("NFKC").replace(/\s+/g, " ").trim();
-  return normalized.length > 18 ? normalized.slice(0, 18) : normalized || "이 주제";
+  if (normalized.length <= 18) return normalized || "이 주제";
+  // 단어 중간에서 자르면 조사가 잘린 글자 기준으로 붙는다 — 18자 안의 마지막 공백에서 끊는다.
+  const cut = normalized.slice(0, 18);
+  const lastSpace = cut.lastIndexOf(" ");
+  return lastSpace >= 6 ? cut.slice(0, lastSpace) : cut;
 }
 
 export function assembleSectionStructure(input: {

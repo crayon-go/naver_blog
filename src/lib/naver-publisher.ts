@@ -29,6 +29,7 @@ import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from 
 import fs from "node:fs/promises";
 import { normalizeNaverTags } from "./tags";
 import { sessionPath } from "./data-path";
+import { saveSessionState } from "./naver-session";
 
 
 const STICKER_ALLOWED_INDEXES = [0, 1, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 23];
@@ -112,6 +113,13 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
 
   try {
     const page = await context.newPage();
+    // 브라우저 경고창은 리스너가 없을 때처럼 닫되, 최종 버튼 뒤에 뜬 것은 내용을 남겨 '확인 필요'로 돌린다.
+    // (리스너가 있으면 Playwright가 자동으로 닫지 않으므로 여기서 직접 닫는다.)
+    const finalDialog: { message: string | null } = { message: null };
+    page.on("dialog", (dialog) => {
+      if (clickedFinal && finalDialog.message === null) finalDialog.message = dialog.message() || "(내용 없음)";
+      dialog.dismiss().catch(() => {});
+    });
     step("navigate");
     await page.goto(
       `https://blog.naver.com/PostWriteForm.naver?blogId=${input.blogId}`,
@@ -173,7 +181,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       await safeClick(page, "button[class*='save_btn__']", 8_000);
       // '임시저장 완료' 토스트 또는 dialog 대기
       await page.waitForTimeout(2_500);
-      await context.storageState({ path: sessionPath("naver.json") }); // 갱신된 세션 저장
+      await saveSessionState(context).catch(() => {}); // 갱신된 세션 저장
       await browser.close();
       return { ok: true, lastStep };
     }
@@ -214,7 +222,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       // 5초 헤드 모드면 사용자 검증 대기
       if (input.headed) await page.waitForTimeout(5_000);
       // 세션 갱신 (가능한 한 오래 살리기)
-      await context.storageState({ path: sessionPath("naver.json") }).catch(() => {});
+      await saveSessionState(context).catch(() => {});
       await browser.close();
       return { ok: true, lastStep };
     }
@@ -241,8 +249,11 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       }
     }
 
-    await context.storageState({ path: sessionPath("naver.json") }).catch(() => {});
+    await saveSessionState(context).catch(() => {});
     await browser.close();
+    if (finalDialog.message !== null) {
+      return { ok: true, unverified: true, lastStep, error: `발행 버튼을 누른 뒤 네이버 경고창: ${finalDialog.message}` };
+    }
     return { ok: true, lastStep, url: resultUrl };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1294,7 +1305,7 @@ export async function appendToExistingPost(
     await page.click("button[class*='confirm_btn__']", { timeout: 8000 });
     await page.waitForTimeout(4_000);
 
-    await context.storageState({ path: sessionPath("naver.json") }).catch(() => {});
+    await saveSessionState(context).catch(() => {});
     await browser.close();
     return { ok: true, lastStep };
   } catch (err) {

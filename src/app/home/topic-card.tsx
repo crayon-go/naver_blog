@@ -227,7 +227,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
           />
         </div>
         <p className="text-[10px] text-zinc-400">
-          이미지 생성은 대기 상황에 따라 최대 10분 걸릴 수 있어요.
+          이미지 생성은 대기 상황에 따라 최대 10분 걸릴 수 있습니다.
         </p>
       </div>
     );
@@ -368,12 +368,13 @@ function CardAction({
           "group/cancel inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition",
           colorClass
         )}
-        title="클릭하면 취소"
+        // 이미지 생성은 서버에서 멈출 방법이 없어 끝까지 간다 — 이 화면의 진행 표시만 닫는다고 사실대로 알린다.
+        title={phase === "thumbnailing" ? "이미지 생성은 서버에서 계속됩니다. 클릭하면 이 화면의 진행 표시만 닫습니다." : "클릭하면 초안 작성을 취소합니다."}
       >
         <Sparkles className="h-3 w-3 animate-pulse group-hover/cancel:hidden" />
         <Square className="hidden h-3 w-3 group-hover/cancel:block" />
         <span className="group-hover/cancel:hidden">{label}</span>
-        <span className="hidden group-hover/cancel:inline">취소</span>
+        <span className="hidden group-hover/cancel:inline">{phase === "thumbnailing" ? "표시 닫기" : "취소"}</span>
       </button>
     );
   }
@@ -383,7 +384,7 @@ function CardAction({
       <button
         onClick={onGenerate}
         disabled={generateLocked}
-        title={generateLocked ? "새 글 준비가 진행 중입니다 — 순서대로 초안을 만듭니다." : "이 주제만 초안·이미지를 만들고 준비 완료로 넘깁니다."}
+        title={generateLocked ? "새 글 준비가 진행 중입니다 — 순서대로 초안을 만듭니다." : "이 주제만 초안·이미지를 만들고 검토 완료로 넘깁니다."}
         className="inline-flex items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-black"
       >
         <Sparkles className="h-3 w-3" /> 초안 생성
@@ -431,7 +432,7 @@ function CardAction({
           aria-describedby={revertBlockReason ? `topic-${topic.id}-reservation-notice` : undefined}
           className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-orange-300 bg-orange-50 px-2.5 py-1 text-[11px] font-medium text-orange-700 hover:bg-orange-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300 dark:hover:bg-orange-900"
         >
-          예약 대기 취소
+          등록 대기 취소
         </button>
         <Link
           href={accountHref(account, `/edit/${topic.draft_id}`)}

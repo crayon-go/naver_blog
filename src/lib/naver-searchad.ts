@@ -9,6 +9,7 @@
 // 키가 없으면 null을 반환해 호출부가 검색량 조건 없이 동작하게 한다(soft-fail).
 
 import crypto from "node:crypto";
+import { currentAccountKey } from "./account-context";
 import { db } from "./db";
 
 const API_BASE = "https://api.searchad.naver.com";
@@ -83,6 +84,34 @@ function writeCache(volumes: KeywordVolume[]): void {
     for (const v of items) stmt.run(v.keyword, v.monthlyPcQcCnt, v.monthlyMobileQcCnt, v.compIdx);
   });
   tx(volumes);
+  pruneCache();
+}
+
+// 연관키워드 전체를 캐시해 행이 계속 쌓인다(07~09월 5만 행) — 하루 한 번 오래된 행을 지운다.
+// 리라이트 백로그가 발행 글 키워드의 검색량을 이 표에서 읽으므로, 주제·글 제목과 같은 키워드는 남긴다.
+const PRUNE_AFTER_DAYS = 30;
+const PRUNE_EVERY_MS = 24 * 3_600_000;
+const lastPrunedAt = new Map<string, number>();
+
+function pruneCache(): void {
+  const account = currentAccountKey();
+  if (Date.now() - (lastPrunedAt.get(account) ?? 0) < PRUNE_EVERY_MS) return;
+  lastPrunedAt.set(account, Date.now());
+  try {
+    db()
+      .prepare(
+        `DELETE FROM keyword_volume_cache
+         WHERE fetched_at < datetime('now', '-${PRUNE_AFTER_DAYS} days')
+           AND keyword NOT IN (
+             SELECT UPPER(REPLACE(COALESCE(t.keyword, d.title), ' ', ''))
+             FROM topics t LEFT JOIN drafts d ON d.topic_id = t.id
+             WHERE COALESCE(t.keyword, d.title) IS NOT NULL
+           )`
+      )
+      .run();
+  } catch (err) {
+    console.warn("[searchad] 검색량 캐시 정리 실패:", err instanceof Error ? err.message : err);
+  }
 }
 
 // "< 10" 같은 문자열이 올 수 있다 — 10 미만은 5로 근사(0이 아님을 보존).
@@ -97,17 +126,22 @@ function parseQcCnt(raw: unknown): number {
 // (2026-08-08 실측: 카테고리 6개 발굴을 연달아 돌리자 뒷쪽 카테고리가 429로 전멸.
 //  순차 실행만으로는 부족해 프로세스 전역 간격을 둔다.)
 const MIN_CALL_INTERVAL_MS = 1_200;
-let lastCallAt = 0;
-let callChain: Promise<void> = Promise.resolve();
+
+declare global {
+  var __naverSearchadThrottle__: { lastCallAt: number; callChain: Promise<void> } | undefined;
+}
+
+// 라우트 번들과 instrumentation 번들이 모듈 인스턴스를 따로 가지므로 간격 상태는 globalThis에 하나만 둔다.
+const throttleState = (globalThis.__naverSearchadThrottle__ ??= { lastCallAt: 0, callChain: Promise.resolve() });
 
 // 호출을 직렬화하면서 간격을 보장한다. 동시 호출(Promise.all)이 들어와도 순서대로 대기.
 function throttle(): Promise<void> {
-  const next = callChain.then(async () => {
-    const wait = MIN_CALL_INTERVAL_MS - (Date.now() - lastCallAt);
+  const next = throttleState.callChain.then(async () => {
+    const wait = MIN_CALL_INTERVAL_MS - (Date.now() - throttleState.lastCallAt);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastCallAt = Date.now();
+    throttleState.lastCallAt = Date.now();
   });
-  callChain = next.catch(() => {});
+  throttleState.callChain = next.catch(() => {});
   return next;
 }
 
@@ -131,7 +165,7 @@ async function fetchRelated(hints: string[]): Promise<KeywordVolume[]> {
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     // 429는 쿼터 초과 — 다음 호출까지 간격을 벌려 연쇄 실패를 줄인다.
-    if (res.status === 429) lastCallAt = Date.now() + 5_000;
+    if (res.status === 429) throttleState.lastCallAt = Date.now() + 5_000;
     throw new Error(`검색광고 API HTTP ${res.status}: ${body.slice(0, 200)}`);
   }
   const json = (await res.json()) as { keywordList?: { relKeyword: string; monthlyPcQcCnt: unknown; monthlyMobileQcCnt: unknown; compIdx?: string }[] };

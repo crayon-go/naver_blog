@@ -25,7 +25,7 @@ import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { chromiumLaunchOptions, desktopContextOptions } from "../src/lib/browser-ua";
 import { ensureKeepLoginChecked } from "../src/lib/naver-auto-login";
-import { readSessionStateWithoutAuth } from "../src/lib/naver-session";
+import { readSessionStateWithoutAuth, saveSessionState } from "../src/lib/naver-session";
 import { blogIdOrNull } from "../src/lib/blog-identity";
 import { maskBlogId, matchNaverAccount } from "../src/lib/naver-account-identity";
 import { sessionPath } from "../src/lib/data-path";
@@ -119,7 +119,7 @@ async function main() {
     console.log(`[naver-login] 계정 확인: ${expected}`);
   }
 
-  await context.storageState({ path: SESSION_PATH });
+  await saveSessionState(context);
   // 수동 로그인 성공 → 자동 로그인 백오프(연속 실패 잠금) 해제. 다음 자동 재로그인이 다시 가능해진다.
   await fs.rm(path.join(SESSION_DIR, "login-backoff.json"), { force: true }).catch(() => {});
   console.log(`[naver-login] ✅ 세션 저장: ${SESSION_PATH}`);

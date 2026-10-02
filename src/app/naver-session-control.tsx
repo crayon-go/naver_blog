@@ -51,7 +51,7 @@ type Tone = "ok" | "warn" | "idle";
 
 // 백오프 잔여 시간을 사람이 읽을 문구로. JSON으로 Infinity는 null로 직렬화되므로 null도 잠금으로 본다.
 function cooldownLabel(ms: number | null): string | null {
-  if (ms == null || !Number.isFinite(ms)) return "연속 실패로 잠김 — 수동 로그인 필요";
+  if (ms == null || !Number.isFinite(ms)) return "자동 로그인 잠김 — 아래 사유를 확인하세요.";
   if (ms <= 0) return null;
   return `최근 실패로 대기 중 — ${Math.ceil(ms / 60_000)}분 후 가능`;
 }
@@ -60,14 +60,14 @@ function cooldownLabel(ms: number | null): string | null {
 function sessionFileLabel(f: SessionFileStatus | null): { tone: Tone; text: string } {
   if (!f || !f.exists) return { tone: "idle", text: "저장된 세션 없음" };
   const saved = f.savedAt ? new Date(f.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "?";
-  if (f.nidAutExpires === "session") return { tone: "warn", text: `세션 저장 ${saved} — 만기 없는 세션 쿠키('로그인 상태 유지' 꺼짐)` };
-  if (!f.nidAutExpires) return { tone: "warn", text: `세션 저장 ${saved} — 로그인 쿠키 없음` };
+  if (f.nidAutExpires === "session") return { tone: "warn", text: `세션 저장 ${saved} — '로그인 상태 유지'가 꺼져 있음` };
+  if (!f.nidAutExpires) return { tone: "warn", text: `세션 저장 ${saved} — 로그인 안 됨` };
   const exp = new Date(f.nidAutExpires);
   const daysLeft = Math.floor((exp.getTime() - Date.now()) / 86_400_000);
   const expTxt = exp.toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
   return {
     tone: daysLeft <= 2 ? "warn" : "ok",
-    text: `세션 저장 ${saved} — 쿠키 만기 ${expTxt}${daysLeft >= 0 ? ` (${daysLeft}일 남음)` : " (지남)"}`,
+    text: `세션 저장 ${saved} — 로그인 만료 ${expTxt}${daysLeft >= 0 ? ` (${daysLeft}일 남음)` : " (지남)"}`,
   };
 }
 
@@ -88,8 +88,12 @@ export function NaverSessionControl() {
   const [sessionFile, setSessionFile] = useState<SessionFileStatus | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
+  // 삭제·잠금 풀기 진행 중 — 응답이 늦을 때 연타로 같은 요청이 여러 번 나가지 않게.
+  const [busy, setBusy] = useState<"delete" | "unlock" | null>(null);
+  // 상태 조회 실패 — '저장된 게 없음'과 구분해 보여 준다.
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  // 상태 두 가지를 한 번에 갱신. 무거운 세션 verify는 일부러 생략(GET 두 개로 가벼운 표시만).
+  // 상태 세 가지를 한 번에 갱신. 무거운 세션 verify는 일부러 생략(GET만으로 가벼운 표시).
   async function refresh() {
     try {
       const [cRes, lRes, sRes] = await Promise.all([
@@ -100,8 +104,9 @@ export function NaverSessionControl() {
       if (cRes.ok) setCred((await cRes.json()) as CredentialStatus);
       if (lRes.ok) setLogin((await lRes.json()) as LoginStatus);
       if (sRes.ok) setSessionFile((await sRes.json()) as SessionFileStatus);
+      setLoadFailed(!cRes.ok || !lRes.ok || !sRes.ok);
     } catch {
-      // 무시 — 상태 표시는 실패해도 치명적이지 않다.
+      setLoadFailed(true);
     }
   }
 
@@ -109,6 +114,18 @@ export function NaverSessionControl() {
     const timer = window.setTimeout(refresh, 0);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // 열 때마다 다시 읽고, 열려 있는 동안 30초마다 갱신한다 — 재로그인 대기 시간·잠금 사유·다른 작업 점유가
+  // 백그라운드에서 바뀌어도 새로고침 없이 반영되게.
+  useEffect(() => {
+    if (!open) return;
+    const first = window.setTimeout(refresh, 0);
+    const timer = window.setInterval(refresh, 30_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [open]);
 
   async function saveCredentials() {
     if (saving) return;
@@ -128,10 +145,10 @@ export function NaverSessionControl() {
       if (res.ok) {
         // 보안: 저장에 성공하면 비밀번호는 즉시 메모리에서 지운다.
         setPwInput("");
-        setNotice({ tone: "ok", text: `자격증명을 저장했습니다: ${id}` });
+        setNotice({ tone: "ok", text: `아이디·비밀번호를 저장했습니다: ${id}` });
         await refresh();
       } else {
-        setNotice({ tone: "warn", text: "자격증명 저장에 실패했습니다." });
+        setNotice({ tone: "warn", text: "아이디·비밀번호 저장에 실패했습니다." });
       }
     } catch (err) {
       setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
@@ -141,20 +158,23 @@ export function NaverSessionControl() {
   }
 
   async function deleteCredentials() {
-    if (!confirm("저장된 네이버 자격증명을 삭제할까요? 자동 로그인이 비활성화됩니다.")) return;
+    if (busy || !confirm("저장된 네이버 아이디·비밀번호를 삭제할까요? 자동 로그인이 꺼집니다.")) return;
+    setBusy("delete");
     setNotice(null);
     try {
       const res = await apiFetch("/api/naver-credentials", { method: "DELETE" });
       if (res.ok) {
         setIdInput("");
         setPwInput("");
-        setNotice({ tone: "idle", text: "자격증명을 삭제했습니다." });
+        setNotice({ tone: "idle", text: "아이디·비밀번호를 삭제했습니다." });
         await refresh();
       } else {
         setNotice({ tone: "warn", text: "삭제에 실패했습니다." });
       }
     } catch (err) {
       setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -170,13 +190,8 @@ export function NaverSessionControl() {
         setNotice({ tone: "warn", text: data.error ?? `재로그인 요청 실패(HTTP ${res.status})` });
         return;
       }
-      // 캡차/2FA는 봇이 못 푸므로 수동 로그인을 안내한다.
-      const tone: Tone = data.ok ? "ok" : "warn";
-      const text =
-        data.code === "captcha"
-          ? `${data.message} (수동 로그인 필요: npm run naver:login)`
-          : data.message ?? "";
-      setNotice({ tone, text });
+      // 캡차 등 수동 조치 안내는 서버 메시지에 이미 들어 있다.
+      setNotice({ tone: data.ok ? "ok" : "warn", text: data.message ?? "" });
       await refresh();
     } catch (err) {
       setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
@@ -187,11 +202,13 @@ export function NaverSessionControl() {
 
   // 보호조치는 네이버 고객센터로 풀린다 — 풀렸다는 사용자 확인을 받아 우리 쪽 자동 로그인 잠금만 지운다(2026-10-02).
   async function unlockLogin() {
+    if (busy) return;
     const isProtection = /보호조치|이용 제한|세션이 회수/.test(sessionFile?.lockReason ?? "");
     const question = isProtection
       ? "네이버 보호조치가 해제되었습니까?\n확인을 누르면 자동 로그인 잠금을 풉니다. 다음 예약 등록·작업부터 자동 로그인합니다."
       : "자동 로그인 잠금을 해제하겠습니까?";
     if (!confirm(question)) return;
+    setBusy("unlock");
     setNotice(null);
     try {
       const res = await apiFetch("/api/naver-login", { method: "DELETE" });
@@ -201,6 +218,8 @@ export function NaverSessionControl() {
       await refresh();
     } catch (err) {
       setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -247,7 +266,7 @@ export function NaverSessionControl() {
   const reloginDisabled =
     relogging || !saved || Boolean(cooldownTxt) || (login?.running ?? false) || Boolean(blockedBy);
   const reloginReason = !saved
-    ? "자격증명을 먼저 저장하세요."
+    ? "아이디·비밀번호를 먼저 저장하세요."
     : login?.running
       ? "다른 로그인 작업이 진행 중입니다."
       : blockedTxt ?? cooldownTxt;
@@ -272,7 +291,7 @@ export function NaverSessionControl() {
               ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
               : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
         )}
-        title="네이버 로그인 자격증명·세션 관리"
+        title="네이버 아이디·비밀번호·세션 관리"
       >
         <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
         <KeyRound className="h-3.5 w-3.5" />
@@ -302,13 +321,16 @@ export function NaverSessionControl() {
                   </span>
                   <button
                     onClick={deleteCredentials}
+                    disabled={busy !== null}
                     className="rounded border border-red-200 px-1.5 py-0.5 text-[11px] text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
                   >
-                    자격증명 삭제
+                    {busy === "delete" ? "삭제 중..." : "삭제"}
                   </button>
                 </div>
+              ) : loadFailed && !cred ? (
+                <span className="text-amber-600 dark:text-amber-400">저장 상태를 불러오지 못했습니다 — 잠시 뒤 다시 열어 주세요.</span>
               ) : (
-                <span className="text-zinc-500">저장된 자격증명이 없습니다.</span>
+                <span className="text-zinc-500">저장된 아이디·비밀번호가 없습니다.</span>
               )}
             </div>
 
@@ -341,7 +363,7 @@ export function NaverSessionControl() {
                 disabled={saving}
                 className="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
               >
-                {saving ? "저장 중..." : saved ? "자격증명 업데이트" : "자격증명 저장"}
+                {saving ? "저장 중..." : saved ? "아이디·비밀번호 바꾸기" : "아이디·비밀번호 저장"}
               </button>
               <p className="text-[10px] leading-snug text-zinc-400">
                 비밀번호는 암호화되어 로컬에만 저장되며, 저장 후 화면·로그에 다시 표시되지 않습니다.
@@ -376,10 +398,11 @@ export function NaverSessionControl() {
                   <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">자동 로그인 잠김: {sessionFile.lockReason}</p>
                   <button
                     onClick={unlockLogin}
+                    disabled={busy !== null}
                     className="w-full rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
                     title="네이버 고객센터로 보호조치를 해제한 뒤 누르세요. 우리 쪽 자동 로그인 잠금만 풉니다."
                   >
-                    {/보호조치|이용 제한|세션이 회수/.test(sessionFile.lockReason) ? "보호조치 해제됨 — 잠금 풀기" : "자동 로그인 잠금 풀기"}
+                    {busy === "unlock" ? "푸는 중..." : /보호조치|이용 제한|세션이 회수/.test(sessionFile.lockReason) ? "보호조치 해제됨 — 잠금 풀기" : "자동 로그인 잠금 풀기"}
                   </button>
                 </>
               )}

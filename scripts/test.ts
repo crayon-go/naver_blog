@@ -111,7 +111,7 @@ import {
 } from "../src/lib/anthropic";
 import { startImageGeneration } from "../src/lib/image-generation";
 import { mergePartialImages } from "../src/lib/image-generation";
-import { POST as suggestTopics, validCategory } from "../src/app/api/topics/suggest/route";
+import { POST as suggestTopics, resolveSuggestionCategory, validCategory } from "../src/app/api/topics/suggest/route";
 import { SseParser } from "../src/lib/sse-client";
 import { filterTopics, groupBySection, sectionOf, SECTIONS, SUGGEST_CATEGORIES as UI_SUGGEST_CATEGORIES } from "../src/app/home/topic-utils";
 import { categoryStyle } from "../src/app/home/category-style";
@@ -1721,7 +1721,7 @@ function testReservationCardControls() {
       assert.ok(deletion);
       assert.equal(deletion[1].includes('disabled=""'), blocked, `${topicStatus}: ${statuses}`);
       if (topicStatus === "scheduled") {
-        const revert = buttons.find((match) => match[2].includes("예약 대기 취소"));
+        const revert = buttons.find((match) => match[2].includes("등록 대기 취소"));
         assert.ok(revert);
         assert.equal(revert[1].includes('disabled=""'), blocked, `${topicStatus}: ${statuses}`);
       }
@@ -1748,9 +1748,9 @@ function testHomeHeaderActions() {
   for (const label of ["새 글 준비", "예약 등록"]) assert.ok(actions.includes(label));
   assert.ok(actions.indexOf("새 글 준비") < actions.indexOf("예약 등록"));
   assert.doesNotMatch(actions, /새 주제 추천|선택 초안 생성/);
-  assert.doesNotMatch(actions, /하루에 발행할 글 수|예약 큐 확인|네이버 로그인 자격증명/);
+  assert.doesNotMatch(actions, /하루에 발행할 글 수|예약 목록 확인|네이버 아이디·비밀번호·세션 관리/);
   const settings = header.slice(settingsAt);
-  for (const title of ["하루에 발행할 글 수", "자동 실행", "외부 서비스 연결 상태", "네이버 로그인 자격증명", "예약 큐 확인"]) {
+  for (const title of ["하루에 발행할 글 수", "자동실행", "외부 서비스 연결 상태", "네이버 아이디·비밀번호·세션 관리", "예약 목록 확인"]) {
     assert.ok(settings.includes(title));
   }
   const shortcut = header.match(/<a\b[^>]*href="https:\/\/adpost\.naver\.com\/"[^>]*>/)?.[0];
@@ -1764,14 +1764,14 @@ function testHomeHeaderActions() {
 }
 
 async function testOperationCopy() {
-  assert.equal(SECTIONS.find((section) => section.key === "scheduled")?.title, "예약 일정");
-  const scheduled = buildDashboardStats([]).find((stat) => stat.label === "예약 일정");
+  assert.equal(SECTIONS.find((section) => section.key === "scheduled")?.title, "예약됨");
+  const scheduled = buildDashboardStats([]).find((stat) => stat.label === "예약됨");
   assert.ok(scheduled);
   assert.equal(scheduled.value, 0);
   assert.match(scheduled.description, /등록 여부는 카드에서 확인/);
   const prepare = renderToStaticMarkup(createElement(PrepareButton, { onProgress() {}, onRunningChange() {} }));
   assert.match(prepare, /새 글 준비/);
-  assert.equal(SECTIONS.find((section) => section.key === "review_done")?.title, "준비 완료");
+  assert.equal(SECTIONS.find((section) => section.key === "review_done")?.title, "검토 완료");
   const keyword = renderToStaticMarkup(createElement(SelectedKeywordBadge, { keyword: "테스트" }));
   assert.match(keyword, /수동 실행 검색 키워드/);
   const reconnecting = renderToStaticMarkup(createElement(LogViewer, {
@@ -1907,7 +1907,7 @@ function testSettingsFeedback() {
   assert.match(failed, /다시 저장/);
   assert.match(failed, /서버 설정 다시 확인/);
   assert.doesNotMatch(failed, /자동 저장됨/);
-  assert.match(failed, /OFF로 바꿔도 이미 시작된 작업은 취소되지 않습니다/);
+  assert.match(failed, /꺼도 이미 시작된 실행은 멈추지 않습니다/);
 }
 
 async function testScheduleSettingsRoundTrip() {
@@ -2273,6 +2273,7 @@ function testImageJobResultClassification() {
   assert.equal(classifyImageJobResult([failedBody]).outcome, "error");
   assert.equal(classifyImageJobResult([cover], "generator crashed").outcome, "error");
   assert.deepEqual(mergePartialImages([cover, failedBody], [body]), [cover, body]);
+  assert.deepEqual(mergePartialImages([cover, failedBody], [{ ...body, heading: "바뀌기 전 소제목" }]), [cover, failedBody]);
 }
 
 async function testBackupRestoreRoundTrip() {
@@ -3204,6 +3205,11 @@ function testSuggestionCategoryGuard() {
   assert.equal(validCategory("생활건강::몸 건강정보", requested), requested[0]);
   assert.equal(validCategory("리빙::리빙 정보", requested), requested[0]);
   assert.equal(validCategory("알 수 없는 카테고리", requested), requested[0]);
+  // 대상이 여럿이면 모르는 카테고리를 첫 카테고리로 몰지 않고 제외한다(하위 이름이 맞으면 그쪽).
+  const several = ["생활건강::몸 건강정보", "리빙::리빙 정보"];
+  assert.equal(resolveSuggestionCategory("알 수 없는 카테고리", several), null);
+  assert.equal(resolveSuggestionCategory("리빙 정보", several), "리빙::리빙 정보");
+  assert.equal(resolveSuggestionCategory("생활건강::몸 건강정보", several), several[0]);
 }
 
 async function testSuggestionCountGuard() {
@@ -5053,7 +5059,10 @@ function testContentStudioParser() {
   assert.throws(() => parseContentStudioXml(contentStudioXml(8, 9)), /2~8/);
   assert.throws(() => parseContentStudioXml(contentStudioXml(8, 1)), /2~8/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), 'id="t2"', 'id="t1"')), /중복 candidate id/);
-  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "후보 2", "후보 1")), /중복된 title/);
+  // 문구 결함(중복·마크업·여러 줄)은 그 후보만 버린다 — 하나 때문에 배치 전체를 fallback으로 보내지 않는다.
+  assert.equal(parseContentStudioXml(replaceOnce(contentStudioXml(), "후보 2", "후보 1")).titles.length, 7);
+  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(4, 3), "후보 2", "후보 1")), /4~12.*중복된 title/);
+  assert.equal(parseContentStudioXml(`후보를 정리했습니다.\n${contentStudioXml()}\n이상입니다.`).titles.length, 8);
   // 모델이 열거에 없는 archetype을 발명하면 그 후보만 건너뛴다(종전엔 배치 전체를 버렸다).
   const invented = parseContentStudioXml(
     replaceOnce(contentStudioXml(9, 4), 'archetype="경험고백형"', 'archetype="없는유형"')
@@ -5068,7 +5077,7 @@ function testContentStudioParser() {
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "\n<title", "외부문자\n<title")), /외부 text/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "\n<title", "\n<!-- no -->\n<title")), /주석/);
   assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "루테인 후기 후보", "<![CDATA[루테인]]> 후기 후보")), /CDATA/);
-  assert.throws(() => parseContentStudioXml(replaceOnce(contentStudioXml(), "루테인 후기 후보", "## 루테인 후기 후보")), /markdown\/html/);
+  assert.equal(parseContentStudioXml(replaceOnce(contentStudioXml(), "루테인 후기 후보", "## 루테인 후기 후보")).titles.length, 7);
   assert.throws(() => parseContentStudioXml(`${contentStudioXml()}${" ".repeat(31 * 1024)}`), /30KB/);
 
   const entities = parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 &amp; 후기 후보 1"));
@@ -5076,8 +5085,8 @@ function testContentStudioParser() {
   assert.equal(parseContentStudioXml(`\`\`\`xml\n${contentStudioXml()}\n\`\`\``).titles.length, 8);
   assert.equal(parseContentStudioXml(contentStudioXml().replace('version="1"', "version='1'")).titles.length, 8);
   assert.match(parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 &#38; 후기 후보 1")).titles[0].text, /&/);
-  assert.throws(() => parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 후기\n후보 1")), /한 줄/);
-  assert.throws(() => parseContentStudioXml(contentStudioXml().replace("루테인 후기를 확인한 장면 1입니다.", "루테인 후기\nhook 1")), /한 줄/);
+  assert.equal(parseContentStudioXml(contentStudioXml().replace("루테인 후기 후보 1", "루테인 후기\n후보 1")).titles.length, 7);
+  assert.equal(parseContentStudioXml(contentStudioXml().replace("루테인 후기를 확인한 장면 1입니다.", "루테인 후기\nhook 1")).intros.length, 2);
 }
 
 function testContentStudioIntroReplacement() {

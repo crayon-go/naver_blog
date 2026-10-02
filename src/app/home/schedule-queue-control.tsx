@@ -1,7 +1,7 @@
 "use client";
 
 import { accountHref, apiFetch, useAccount } from "@/lib/account-client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CalendarClock, ExternalLink, Pencil, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -48,6 +48,12 @@ export function ScheduleQueueControl() {
     }
   }
 
+  // 실패 배지는 열기 전에 보여야 의미가 있다 — 화면에 들어올 때 한 번 읽어 둔다.
+  useEffect(() => {
+    const timer = window.setTimeout(load, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   function toggle() {
     setOpen((v) => {
       const next = !v;
@@ -65,10 +71,10 @@ export function ScheduleQueueControl() {
       <button
         onClick={toggle}
         className={cn(TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE)}
-        title="예약 큐 확인"
+        title="예약 목록 확인"
       >
         <CalendarClock className="h-3.5 w-3.5" />
-        예약 큐
+        예약 목록
         {failed > 0 && (
           <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">
             {failed}
@@ -79,7 +85,7 @@ export function ScheduleQueueControl() {
         <div className="absolute right-0 top-full z-40 mt-2 w-[520px] rounded-lg border bg-white p-3 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold">예약 큐</h3>
+              <h3 className="text-sm font-semibold">예약 목록</h3>
               <p className="text-[11px] text-zinc-500">
                 대기 {pending} · 실패 {failed} · 전체 {rows.length}
               </p>
@@ -88,7 +94,7 @@ export function ScheduleQueueControl() {
               <button
                 onClick={load}
                 disabled={loading}
-                aria-label="예약 큐 새로고침"
+                aria-label="예약 목록 새로고침"
                 className="rounded-md px-1.5 py-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800"
                 title="새로고침"
               >
@@ -96,7 +102,7 @@ export function ScheduleQueueControl() {
               </button>
               <button
                 onClick={() => setOpen(false)}
-                aria-label="예약 큐 닫기"
+                aria-label="예약 목록 닫기"
                 className="rounded-md px-1.5 py-1 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 title="닫기"
               >
@@ -106,7 +112,7 @@ export function ScheduleQueueControl() {
           </div>
           {error && (
             <div className="mb-2 rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-              예약 큐 조회 실패: {error}
+              예약 목록 조회 실패: {error}
             </div>
           )}
           {loading && rows.length === 0 ? (

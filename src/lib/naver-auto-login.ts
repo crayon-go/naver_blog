@@ -30,7 +30,7 @@ import fs from "node:fs";
 import { recordNaverIncident } from "./naver-incident";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { getCredentials } from "./naver-credentials";
-import { naverSessionPath, readSessionStateWithoutAuth } from "./naver-session";
+import { readSessionStateWithoutAuth, saveSessionState } from "./naver-session";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount } from "./naver-account-identity";
 import { sessionPath } from "./data-path";
@@ -259,7 +259,8 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       // 화면을 닫기 전에 증거를 남긴다 — 네이버가 실제로 띄운 문구·URL·캡처가 여기서만 잡힌다.
       // (2026-09-05까지 여섯 번의 보호조치에서 남은 건 실패 메시지 한 줄뿐이었다.)
       await recordNaverIncident({
-        code: verdict.code === "captcha" ? "captcha" : verdict.code === "protected" ? "protected" : "bad-credentials",
+        // '미완료'(error)는 비밀번호 문제로 단정하지 않는다 — 사건 통계가 자격증명 오류로 부풀었다.
+        code: verdict.code === "captcha" || verdict.code === "protected" || verdict.code === "bad-credentials" ? verdict.code : "unknown",
         detector: "auto-login/classifyPostLogin",
         message: verdict.message,
         page,
@@ -330,7 +331,7 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
       return { ok: false, code: "account-mismatch", message: recheckMismatch };
     }
 
-    await context.storageState({ path: naverSessionPath() });
+    await saveSessionState(context);
     clearLoginBackoff(); // 성공 — 실패 카운터 리셋.
     await context.close().catch(() => {});
     const keepNote = keepLogin === "checked" ? "로그인 상태 유지 켬" : keepLogin === "missing" ? "로그인 상태 유지 체크박스 못 찾음" : "로그인 상태 유지 체크 실패";

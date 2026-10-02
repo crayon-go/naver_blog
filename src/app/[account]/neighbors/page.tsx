@@ -9,7 +9,6 @@ import {
   MessageSquareText,
   RefreshCw,
   Search,
-  UserMinus,
   UserPlus,
 } from "lucide-react";
 import {
@@ -90,14 +89,13 @@ function commentStrategyParams(strategy: "rotation" | "updated" | "added") {
   };
 }
 
-type NeighborTab = "overview" | "request" | "like" | "comment" | "roadmap";
+type NeighborTab = "overview" | "request" | "like" | "comment";
 
 const NEIGHBOR_TABS: { key: NeighborTab; label: string; description: string }[] = [
   { key: "overview", label: "개요", description: "키워드와 오늘 상태" },
   { key: "request", label: "신청", description: "서로이웃 신청" },
   { key: "like", label: "하트", description: "이웃/검색 하트" },
   { key: "comment", label: "댓글", description: "이웃/검색 댓글" },
-  { key: "roadmap", label: "로드맵", description: "준비 중 기능" },
 ];
 
 export default function NeighborsPage() {
@@ -117,7 +115,6 @@ export default function NeighborsPage() {
   const [newGroup, setNewGroup] = useState("");
   const [requestCount, setRequestCount] = usePersistedState("neighbors.requestCount.v2", 30);
   const [requestInterval, setRequestInterval] = usePersistedState("neighbors.requestInterval.v2", 60);
-  const [cancelCount, setCancelCount] = usePersistedState("neighbors.cancelCount", 20);
   // 신청 메시지는 전 계정 공용 목록(서버)이 원본이다 — 브라우저에 계정별로 따로 두지 않는다(2026-09-30).
   const [requestMessages, setRequestMessages] = useState<string[]>(NEIGHBOR_REQUEST_MESSAGES);
   const [requestHeaded, setRequestHeaded] = usePersistedState("neighbors.requestHeaded", false);
@@ -768,7 +765,6 @@ export default function NeighborsPage() {
               running={blockedReason}
               selectedKeyword={selectedKeyword}
               autoRunEnabled={enabledScheduleCount}
-              logs={request.logs.length + feedLike.logs.length + searchLike.logs.length + comment.logs.length + searchComment.logs.length}
             />
           )}
 
@@ -839,7 +835,7 @@ export default function NeighborsPage() {
                 {autoRunBox("neighbor-request", "accent-emerald-600", {
                   keyword: true,
                   extraNote:
-                    "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다. 그룹이 꽉 차면 여유 있는 다음 번호 그룹을 사용하고, 없으면 새로 만듭니다.",
+                    "자동실행 때는 키워드를 새로 고르고, 못 고르면 이 패널의 키워드를 씁니다. 그룹이 꽉 차면 여유 있는 다음 번호 그룹을 사용하고, 없으면 새로 만듭니다.",
                 })}
 
                 <TemplateListEditor
@@ -903,29 +899,6 @@ export default function NeighborsPage() {
               </div>
             </Panel>
           </div>
-          )}
-
-          {activeTab === "roadmap" && (
-            <div className="grid gap-6 lg:grid-cols-2 [&>section]:min-w-0">
-              <Panel
-                icon={<UserMinus className="h-5 w-5" />}
-                title="서로이웃 취소 자동화"
-                description="준비 중인 기능입니다. 실제 취소 자동화는 나중에 연결합니다."
-              >
-                <div className="grid gap-5">
-                  <NumberField label="취소할 이웃 수" value={cancelCount} min={0} max={100} onChange={setCancelCount} suffix="명" />
-                  <div className="flex flex-col justify-between gap-3 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
-                    <div className="text-sm">
-                      <div className="font-semibold">로드맵에 보관됨</div>
-                      <div className="mt-1 text-xs text-zinc-500">설정값만 미리 볼 수 있습니다. 현재는 실행되지 않습니다 · {cancelCount}명</div>
-                    </div>
-                    <button disabled className="cursor-not-allowed rounded-md bg-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400" title="향후 지원 예정">
-                      준비 중
-                    </button>
-                  </div>
-                </div>
-              </Panel>
-            </div>
           )}
 
           {activeTab === "like" && (
@@ -1012,7 +985,7 @@ export default function NeighborsPage() {
                 />
                 {autoRunBox("neighbor-search-like", "accent-pink-600", {
                   keyword: true,
-                  extraNote: "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다.",
+                  extraNote: "자동실행 때는 키워드를 새로 고르고, 못 고르면 이 패널의 키워드를 씁니다.",
                 })}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
@@ -1112,9 +1085,8 @@ export default function NeighborsPage() {
                         suffix="%"
                       />
                       <p className="mt-2 text-xs text-zinc-500">
-                        목표 {commentVisitCount}개 기준 참고 배분: 신규 <b>{freshSlots}개</b>,{" "}
-                        나머지 <b>{commentVisitCount - freshSlots}개</b>. 실제 댓글 배분은 후보와 처리 결과에 따라 달라집니다.
-                        0%로 두면 오래된 미방문 이웃부터 확인합니다.
+                        목표 {commentVisitCount}개 중 신규 약 <b>{freshSlots}개</b>, 나머지 <b>{commentVisitCount - freshSlots}개</b>(후보에 따라 달라짐).
+                        0%면 오래된 미방문 이웃부터 확인합니다.
                       </p>
                     </div>
                   )}
@@ -1128,20 +1100,17 @@ export default function NeighborsPage() {
                         , 최근 30일 방문 {status.commentRotation.visited30d.toLocaleString()}명
                       </div>
                       <div className="mt-1">
-                        목표 {commentVisitCount}개 기준 단순 계산: 한 바퀴에 약{" "}
-                        {Math.ceil(status.commentRotation.roster / Math.max(1, commentVisitCount))}일
+                        한 바퀴 약 {Math.ceil(status.commentRotation.roster / Math.max(1, commentVisitCount))}일(하루 {commentVisitCount}개 기준)
                         {status.commentRotation.oldestVisitAt
                           ? ` · 가장 오래된 방문 ${status.commentRotation.oldestVisitAt.slice(0, 10)}`
                           : ""}
                       </div>
                       {commentStrategy === "rotation" && status.commentRotation.neverVisited > 0 && (
                         <div className="mt-1">
-                          참고 계산: 오래된 미방문 {status.commentRotation.neverVisited.toLocaleString()}명 ·{" "}
-                          {commentVisitCount - freshSlots}개/일 기준{" "}
+                          미방문 이웃을 다 도는 데 약{" "}
                           {commentVisitCount - freshSlots > 0
-                            ? `${Math.ceil(status.commentRotation.neverVisited / (commentVisitCount - freshSlots))}일`
-                            : "—"}{" "}
-                          (실제 기간은 후보와 처리 결과에 따라 달라집니다.)
+                            ? `${Math.ceil(status.commentRotation.neverVisited / (commentVisitCount - freshSlots))}일(하루 ${commentVisitCount - freshSlots}개 기준)`
+                            : "—"}
                         </div>
                       )}
                     </div>
@@ -1260,7 +1229,7 @@ export default function NeighborsPage() {
 
                 {autoRunBox("neighbor-search-comment", "accent-blue-600", {
                   keyword: true,
-                  extraNote: "자동실행 직전에 키워드를 선정하며, 선정하지 못하면 이 패널에 저장한 키워드를 사용합니다.",
+                  extraNote: "자동실행 때는 키워드를 새로 고르고, 못 고르면 이 패널의 키워드를 씁니다.",
                 })}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -1376,13 +1345,11 @@ function NeighborOverview({
   running,
   selectedKeyword,
   autoRunEnabled,
-  logs,
 }: {
   status: NeighborStatus | null;
   running: string | null;
   selectedKeyword: string;
   autoRunEnabled: number | null;
-  logs: number;
 }) {
   const stats = [
     { label: "선택 키워드", value: selectedKeyword || "-", desc: "신청·검색 하트·검색 댓글에 적용" },
@@ -1390,7 +1357,7 @@ function NeighborOverview({
     { label: "실행 상태", value: status?.runningLabel ?? "대기", desc: running || "현재 실행 중인 이웃 자동화 없음" },
     { label: "7일 하트", value: `${status?.activitySummary?.likes7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.feedLikes7d ?? 0} · 검색 ${status?.activitySummary?.searchLikes7d ?? 0}` },
     { label: "7일 댓글", value: `${status?.activitySummary?.comments7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.neighborComments7d ?? 0} · 검색 ${status?.activitySummary?.searchComments7d ?? 0}` },
-    { label: "자동실행 ON", value: autoRunEnabled === null ? "확인 중" : `${autoRunEnabled}/5`, desc: `최근 화면 로그 ${logs}개` },
+    { label: "자동실행 켜짐", value: autoRunEnabled === null ? "확인 중" : `${autoRunEnabled}/5`, desc: "이웃 자동화 5종 기준(글 발행 제외)" },
   ];
   return (
     <div className="space-y-3">

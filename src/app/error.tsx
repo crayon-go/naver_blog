@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 
 export default function ErrorPage({
@@ -16,6 +17,9 @@ export default function ErrorPage({
   useEffect(() => {
     console.error(error);
   }, [error]);
+  // 오류가 난 계정의 홈으로 돌려보낸다 — "/"는 기본 계정 화면이라 다른 계정에서 오류가 나면 계정이 바뀐다.
+  const segment = usePathname()?.split("/")[1];
+  const homeHref = segment && segment !== "api" ? `/${segment}` : "/";
 
   return (
     <main className="mx-auto flex min-h-screen max-w-xl items-center p-6">
@@ -26,7 +30,7 @@ export default function ErrorPage({
         {error.digest && <p className="mt-2 font-mono text-[11px] text-zinc-400">오류 ID: {error.digest}</p>}
         <div className="mt-6 flex gap-2">
           <button type="button" onClick={retry ?? unstable_retry} className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">다시 시도</button>
-          <Link href="/" className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-zinc-700">홈으로</Link>
+          <Link href={homeHref} className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold dark:border-zinc-700">홈으로</Link>
         </div>
       </div>
     </main>

@@ -66,6 +66,8 @@ export default function HomeClient({
     () => new Map()
   );
   const creatingRef = useRef<Map<number, CreatingState>>(new Map());
+  // 삭제·등록 대기 취소 요청이 진행 중인 카드 — 응답이 늦을 때 연타로 같은 요청이 다시 나가지 않게.
+  const topicActionRef = useRef<Set<number>>(new Set());
   // 진척도/elapsed 표시를 위한 현재 시각. 렌더 중 Date.now() 호출을 피한다.
   const [progressNow, setProgressNow] = useState(() => nowMs());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -233,10 +235,11 @@ export default function HomeClient({
       msg = "검토 완료된 초안을 삭제할까요? 등록 이력이 있으면 삭제되지 않습니다.";
     } else if (status === "scheduled") {
       msg =
-        "미등록 예약 대기와 초안을 삭제할까요?\n" +
+        "등록 대기 중인 예약과 초안을 삭제할까요?\n" +
         "등록 중이거나 등록 이력이 있으면 삭제되지 않습니다. 네이버의 글은 변경하지 않습니다.";
     }
-    if (!confirm(msg)) return;
+    if (topicActionRef.current.has(topicId) || !confirm(msg)) return;
+    topicActionRef.current.add(topicId);
     try {
       const res = await apiFetch(`/api/topics/${topicId}`, { method: "DELETE" });
       if (!res.ok) {
@@ -246,6 +249,8 @@ export default function HomeClient({
       setTopics((prev) => prev.filter((t) => t.id !== topicId));
     } catch (err) {
       alert(`삭제 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      topicActionRef.current.delete(topicId);
     }
     await fetchTopics();
   }
@@ -254,7 +259,7 @@ export default function HomeClient({
     if (confirmingUnpublishedIds.has(topicId)) return;
     const scheduleIds = topics.find((topic) => topic.id === topicId)?.unpublished_schedule_ids;
     if (!scheduleIds?.length) return;
-    if (!confirm("네이버에 게시되지 않았고 예약발행 목록에도 없는 글인가요?\n확인하면 실패 기록은 남기고 검토·예약·삭제를 다시 사용할 수 있습니다. 실제 발행은 하지 않습니다.")) return;
+    if (!confirm("네이버에 게시되지 않았고 예약 목록에도 없는 글입니까?\n확인하면 다시 검토·예약·삭제할 수 있습니다(실패 기록은 남습니다).")) return;
     setConfirmingUnpublishedIds((prev) => new Set(prev).add(topicId));
     try {
       const res = await apiFetch(`/api/topics/${topicId}/confirm-unpublished`, {
@@ -265,7 +270,7 @@ export default function HomeClient({
         throw new Error(data.error ?? `HTTP ${res.status}`);
       }
     } catch (error) {
-      alert(`잠금 해제 실패: ${error instanceof Error ? error.message : String(error)}`);
+      alert(`미발행 확인 실패: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       await fetchTopics();
       setConfirmingUnpublishedIds((prev) => {
@@ -277,7 +282,9 @@ export default function HomeClient({
   }
 
   async function revertScheduled(topicId: number) {
+    if (topicActionRef.current.has(topicId)) return;
     if (!confirm("네이버 미등록 대기를 취소하고 검토 완료로 되돌릴까요?\n다음 예약 등록 시 새 시간이 배정됩니다. 이미 등록 중이거나 등록 이력이 있으면 취소되지 않습니다.")) return;
+    topicActionRef.current.add(topicId);
     try {
       const res = await apiFetch(`/api/topics/${topicId}`, {
         method: "PATCH",
@@ -289,7 +296,9 @@ export default function HomeClient({
         throw new Error(j.error ?? `HTTP ${res.status}`);
       }
     } catch (err) {
-      alert(`예약 대기 취소 실패: ${err instanceof Error ? err.message : String(err)}`);
+      alert(`등록 대기 취소 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      topicActionRef.current.delete(topicId);
     }
     await fetchTopics();
   }
@@ -523,14 +532,11 @@ export default function HomeClient({
         <div className="mx-auto max-w-7xl px-6">
           <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
-              <p className="mb-1 text-xs font-semibold uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400">Naver Blog Studio</p>
               <div className="flex flex-wrap items-center gap-3">
-                <h1 className="text-2xl font-black tracking-tight text-zinc-950 dark:text-zinc-50 md:text-3xl">블로그 운영 센터</h1>
+                <h1 className="text-2xl font-black tracking-tight text-zinc-950 dark:text-zinc-50 md:text-3xl">발행 스튜디오</h1>
                 <span className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">주제 {topics.length}개</span>
               </div>
-              <p className="mt-1 text-sm text-zinc-500">
-                {blogId ? `blog.naver.com/${blogId} · ` : ""}주제 발굴부터 예약 발행까지
-              </p>
+              {blogId && <p className="mt-1 text-sm text-zinc-500">blog.naver.com/{blogId}</p>}
             </div>
             <nav aria-label="바로가기" className="flex shrink-0 flex-wrap items-center gap-2">
               <Link

@@ -25,8 +25,23 @@ async function handleGET() {
 }
 
 async function handlePATCH(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-  const config = setAutopilotConfig(body);
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "요청 본문이 올바른 JSON이 아닙니다." }, { status: 400 });
+  }
+  // 값 검증은 여기서 끝낸다 — "false" 문자열이 켜짐으로, "7"이 기본 시각으로 바뀌던 경로를 막는다.
+  const { enabled, hour } = body as Record<string, unknown>;
+  if (enabled !== undefined && typeof enabled !== "boolean") {
+    return NextResponse.json({ error: "enabled는 true/false여야 합니다." }, { status: 400 });
+  }
+  const hourNumber = hour === undefined ? undefined : Number(hour);
+  if (hourNumber !== undefined && !(Number.isInteger(hourNumber) && hourNumber >= 0 && hourNumber <= 23)) {
+    return NextResponse.json({ error: "실행 시각은 0~23 사이 정수여야 합니다." }, { status: 400 });
+  }
+  const config = setAutopilotConfig({
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(hourNumber !== undefined ? { hour: hourNumber } : {}),
+  });
   return NextResponse.json({
     ...config,
     preview: getAutopilotPreview(),

@@ -36,6 +36,7 @@ import { currentDraftImageLease, currentDraftImageOperation, draftImageLeases, t
 import { currentNaverBlocker, naverConflictLabel } from "./naver-operation-lock";
 import { missedWhileServerDown } from "./ticker-boot";
 import { currentAccountKey, forEachAccount } from "./account-context";
+import { RUN_TRIGGER_HEADER, currentRunTrigger } from "./run-trigger";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -1107,10 +1108,18 @@ function selfBaseUrl(): string {
 }
 
 // 자기호출도 계정을 실어 보낸다 — 계정이 둘 이상이면 계정 없는 API 호출은 400이다.
+// 자기 서버 라우트 호출. 라우트는 withAccount가 실행 주체를 '수동'으로 덮으므로, 지금 주체(자동 운전이면
+// 'schedule')를 헤더로 넘겨 접촉 로그의 수동/자동 구분이 틀어지지 않게 한다. 응답이 영영 안 오면
+// 자동 운전이 멈추므로 상한을 둔다(추천 라우트는 데이터랩 브라우저까지 띄워 수 분 걸린다).
+const SELF_FETCH_TIMEOUT_MS = 6 * 60_000;
+
 function selfFetch(pathname: string, init?: RequestInit): Promise<Response> {
   const url = new URL(pathname, selfBaseUrl());
   url.searchParams.set("account", currentAccountKey());
-  return fetch(url, init);
+  const headers = new Headers(init?.headers);
+  const trigger = currentRunTrigger();
+  if (trigger) headers.set(RUN_TRIGGER_HEADER, trigger);
+  return fetch(url, { ...init, headers, signal: init?.signal ?? AbortSignal.timeout(SELF_FETCH_TIMEOUT_MS) });
 }
 
 async function safeText(res: Response): Promise<string> {

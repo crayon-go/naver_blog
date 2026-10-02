@@ -12,7 +12,7 @@ import { publishReport, type PublishSummaryInput } from "@/lib/publish-summary";
 import { TOOLBAR_BUTTON } from "./toolbar-button";
 
 // =================================
-// '발행' 버튼 — review_done 초안을 분배 + 네이버 예약등록까지 한 흐름으로.
+// '발행' 버튼 — review_done 초안을 분배 + 네이버 예약 등록까지 한 흐름으로.
 // 진행 상황은 SSE로 받아 카운터 표시.
 // =================================
 interface PublishProgress {
@@ -183,7 +183,7 @@ export function PublishButton({
     setPreflightIssues(null);
     let check: PublishPreflight;
     try {
-      const res = await apiFetch("/api/publish/preflight", { cache: "no-store" });
+      const res = await apiFetch("/api/publish/preflight", { method: "POST", cache: "no-store" });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error ?? `점검 실패: HTTP ${res.status}`);
@@ -282,8 +282,16 @@ export function PublishButton({
         />
       )}
       {error && (
-        <div className="absolute right-0 top-full z-30 mt-1 w-64 rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-          {error}
+        <div role="alert" className="absolute right-0 top-full z-30 mt-1 flex w-64 items-start gap-1.5 rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+          <span className="min-w-0 flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            aria-label="오류 닫기"
+            className="shrink-0 rounded px-0.5 text-red-500 hover:bg-red-100 dark:hover:bg-red-900"
+          >
+            <X className="h-3 w-3" />
+          </button>
         </div>
       )}
     </div>

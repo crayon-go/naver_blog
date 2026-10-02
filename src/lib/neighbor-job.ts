@@ -2,9 +2,9 @@
 //
 // 책임:
 //   1) 작업을 클라이언트 fetch와 분리: 시작하면 탭을 닫아도 완주, 재접속하면 로그·진행률 복원
-//   2) 동시 실행 규칙: 같은 kind는 1개(재접속), 서로 다른 kind는 겹쳐 돌 수 있다
-//      (2026-08-30 사용자 결정 — 앞 자동화가 안 끝나도 다음 스케줄은 제시간에 시작).
-//      발행·성과 수집 등 비이웃 작업과는 여전히 상호 배제(naver-operation-lock).
+//   2) 동시 실행 규칙: 같은 kind는 1개(재접속), 서로 다른 kind는 같은 계정이면 겹쳐 돌 수 있다(수동 실행).
+//      자동실행 tick은 이웃 자동화가 하나라도 돌면 새로 시작하지 않는다(automation-schedule.ts).
+//      발행 등 비이웃 작업과는 여전히 상호 배제(naver-operation-lock).
 //   3) 일일 신청 한도 추적: neighbor_request_history 기반 (서버가 최종 방어선)
 //   4) 실행 요약을 operation_logs에 기록 (UI 로그는 휘발되므로) — 시작·종료 시각과
 //      소요시간을 detail에 남겨 패널의 '최근 실행' 목록(listNeighborRuns)이 읽는다
@@ -67,10 +67,15 @@ export function kindLabel(kind: NeighborJobKind): string {
 }
 
 // 실행 중인 이웃 자동화 job (어느 kind든, 여러 개면 그중 하나).
-// 자동화끼리는 겹칠 수 있으므로 "실행 거부" 근거가 아니라 상태 표시·경고용.
+// 수동 실행끼리는 겹칠 수 있으므로 "실행 거부" 근거가 아니라 상태 표시·경고용.
 export function runningNeighborJob(): Job | undefined {
   return findRunningJob((job) => isNeighborKind(job.kind));
 }
+
+// 한 번 실행의 상한 — 실측 최장 65분(2026-10, 최근 30일). 멈춘 작업이 자동실행 전체를 세우지 않도록
+// 락 회수(2시간)보다 먼저 멈춘다: 상한에서 중단 신호, 그래도 안 끝나면 잠시 뒤 강제로 종료 처리.
+const JOB_MAX_MS = 110 * 60_000;
+const JOB_FORCE_END_GRACE_MS = 2 * 60_000;
 
 export interface StartNeighborJobResult {
   job?: Job;
@@ -145,13 +150,37 @@ export function startNeighborJob(
     durationMs: Date.now() - job.startedAt,
     log: neighborJobLogLines(job),
   });
+  let timedOut = false;
+  const capTimer = setTimeout(() => {
+    if (job.status !== "running") return;
+    timedOut = true;
+    emitProgress(job, "step", { message: `실행이 ${JOB_MAX_MS / 60_000}분을 넘겨 멈춥니다.` });
+    job.abort?.abort();
+    setTimeout(() => {
+      if (job.status !== "running") return;
+      const message = `실행이 ${JOB_MAX_MS / 60_000}분을 넘긴 뒤에도 멈추지 않아 강제로 종료 처리했습니다(브라우저 응답 없음).`;
+      logOperation({
+        kind: "neighbor",
+        status: "failed",
+        message: `${kindLabel(kind)} 실패: ${message}`,
+        detail: { ...detail, ...runStamp() },
+      });
+      emitFinal(job, "error", "error", { message });
+      // 멈춘 작업이 나중에 끝나며 다시 풀어도 lease.released로 한 번만 반영된다.
+      releaseNaverOperation(lease);
+    }, JOB_FORCE_END_GRACE_MS).unref?.();
+  }, JOB_MAX_MS);
+  capTimer.unref?.();
+  guarded.finally(() => clearTimeout(capTimer)).catch(() => {});
+
   guarded
     .then((summary) => {
       if (job.status !== "running") return;
+      const endLabel = timedOut ? "시간 초과로 중단" : signal.aborted ? "취소됨" : "완료";
       logOperation({
         kind: "neighbor",
         status: signal.aborted ? "cancelled" : "success",
-        message: `${kindLabel(kind)} ${signal.aborted ? "취소됨" : "완료"}`,
+        message: `${kindLabel(kind)} ${endLabel}`,
         detail: { ...detail, ...runStamp(), summary },
       });
       emitFinal(
@@ -168,7 +197,7 @@ export function startNeighborJob(
       logOperation({
         kind: "neighbor",
         status: cancelled ? "cancelled" : "failed",
-        message: `${kindLabel(kind)} ${cancelled ? "취소됨" : "실패"}: ${message}`,
+        message: `${kindLabel(kind)} ${timedOut ? "시간 초과로 중단" : cancelled ? "취소됨" : "실패"}: ${message}`,
         detail: { ...detail, ...runStamp() },
       });
       if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: "작업이 취소되었습니다." });

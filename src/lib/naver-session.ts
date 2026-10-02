@@ -16,6 +16,22 @@ export function naverSessionPath(): string {
 type StorageState = Exclude<BrowserContextOptions["storageState"], string | undefined>;
 
 /**
+ * 세션 파일을 원자적으로 쓴다(임시 파일 → rename). 쓰는 도중 프로세스가 죽어 반쪽 JSON이 남으면
+ * 다음 작업이 세션 없음으로 보고 재로그인(탐지에 가장 취약한 행위)을 하게 된다. 쿠키라 본인만 읽게 0600.
+ */
+function writeSessionStateFile(state: StorageState): void {
+  const file = naverSessionPath();
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/** 브라우저 컨텍스트의 현재 세션(쿠키·저장소)을 세션 파일에 저장한다. */
+export async function saveSessionState(context: BrowserContext): Promise<void> {
+  writeSessionStateFile((await context.storageState()) as StorageState);
+}
+
+/**
  * 세션 파일을 인증 쿠키(NID_AUT·NID_SES)만 뺀 상태로 읽는다. 로그인 폼에 얹을 용도 —
  * 기기 쿠키는 이어 가되, 남아 있던 로그인(다른 계정일 수 있다)은 끊고 새로 들어간다.
  * 파일이 없거나 깨졌으면 undefined(백지 컨텍스트).
@@ -33,7 +49,7 @@ export function readSessionStateWithoutAuth(): StorageState | undefined {
 /** 세션 파일에서 인증 쿠키만 지운다 — 다른 계정 로그인이 이 파일로 자동화에 쓰이지 않게. */
 export function clearSessionAuthCookies(): void {
   const state = readSessionStateWithoutAuth();
-  if (state) fs.writeFileSync(naverSessionPath(), JSON.stringify(state, null, 2));
+  if (state) writeSessionStateFile(state);
 }
 
 export interface VerifyNaverLoginResult {

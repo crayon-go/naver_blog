@@ -52,8 +52,10 @@ interface DraftJSON {
   body_md: string;
 }
 
+const WRITER_IDLE_MS = 5 * 60_000;
+
 class DraftResponseError extends Error {
-  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS", message: string) {
+  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS" | "STREAM_IDLE", message: string) {
     super(message);
   }
 }
@@ -339,7 +341,29 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       }
     });
 
-    const message = await llmStream.finalMessage();
+    // SDK 타임아웃은 응답 헤더를 받으면 풀린다 — 스트림이 도중에 멈추면 job이 끝없이 'drafting'에 머문다.
+    // 어떤 스트림 이벤트도 없이 WRITER_IDLE_MS가 지나면 끊는다(생각 단계도 이벤트가 오므로 넉넉히 잡는다).
+    let lastEventAt = Date.now();
+    let idleTimedOut = false;
+    llmStream.on("streamEvent", () => { lastEventAt = Date.now(); });
+    const idleWatch = setInterval(() => {
+      if (Date.now() - lastEventAt < WRITER_IDLE_MS) return;
+      idleTimedOut = true;
+      clearInterval(idleWatch);
+      llmStream.abort();
+    }, 15_000);
+    idleWatch.unref?.();
+    let message;
+    try {
+      message = await llmStream.finalMessage();
+    } catch (error) {
+      if (idleTimedOut && !abortController.signal.aborted) {
+        throw new DraftResponseError("STREAM_IDLE", `작성 모델 응답이 ${WRITER_IDLE_MS / 60_000}분간 멈춰 중단했습니다. 잠시 뒤 다시 생성해주세요.`);
+      }
+      throw error;
+    } finally {
+      clearInterval(idleWatch);
+    }
     timings.writerMs = performance.now() - writerStartedAt;
     Object.assign(timings, {
       writerModel: message.model,

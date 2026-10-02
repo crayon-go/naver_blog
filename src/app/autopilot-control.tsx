@@ -141,7 +141,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
     if (running || serverRunning || statusUnknown || requests.isSaving()) return;
     const warningText = cfg?.preview?.warnings.length ? `\n\n주의:\n- ${cfg.preview.warnings.join("\n- ")}` : "";
     const enabledPlan = cfg?.preview?.plan.filter((step) => step.enabled).map((step) => `${step.label}${step.count > 0 ? ` ${step.count}건` : ""}`);
-    if (!confirm(`지금 자동 실행을 1회 시작할까요?\n\n실행 예정:\n- ${enabledPlan?.join("\n- ") || "현재 즉시 처리할 작업이 적습니다."}${warningText}`)) return;
+    if (!confirm(`지금 자동실행을 1회 시작할까요?\n\n실행 예정:\n- ${enabledPlan?.join("\n- ") || "현재 즉시 처리할 작업이 적습니다."}${warningText}`)) return;
     if (!requests.beginSave("run")) return;
     setRunning(true);
     setReconciling(true);
@@ -179,24 +179,24 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
                 ? "border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-300"
                 : "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
         )}
-        title="자동 실행 — 매일 추천·생성·예약 등록"
+        title="자동실행 — 매일 추천·생성·예약 등록"
       >
-        {statusUnknown ? "자동 실행 상태 확인 필요" : serverRunning ? (
+        {statusUnknown ? "자동실행 상태 확인 필요" : serverRunning ? (
           <>
             <span className="h-2 w-2 animate-ping rounded-full bg-amber-500" />
-            자동 실행 진행 중…
+            자동실행 진행 중…
           </>
         ) : (
           <>
             <Rocket className={cn("h-3.5 w-3.5", enabled && "animate-pulse")} />
-            {enabled ? `자동 실행 ON · ${cfg?.hour ?? 0}시` : "자동 실행"}
+            {enabled ? `자동실행 ON · ${cfg?.hour ?? 0}시` : "자동실행"}
           </>
         )}
       </button>
       {open && (
         <div className="absolute right-0 top-full z-40 mt-2 w-80 rounded-lg border bg-white p-3 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
           <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">자동 실행 설정</h3>
+            <h3 className="text-sm font-semibold">자동실행 설정</h3>
             <button onClick={() => setOpen(false)} className="rounded-md px-1.5 py-0.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
               <X className="h-3 w-3" />
             </button>
@@ -214,7 +214,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
               {cfg.tickerBoot && <TickerBootNotice boot={cfg.tickerBoot} />}
 
               <label className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
-                <span className="font-medium text-zinc-700 dark:text-zinc-200">자동 실행 켜기</span>
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">자동실행 켜기</span>
                 <input
                   type="checkbox"
                   checked={cfg.enabled}
@@ -239,18 +239,12 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
               </div>
 
               <p role="status" aria-live="polite" className="text-xs text-zinc-500">
-                {saving ? "설정 저장 중..." : saved && !configError ? "설정 저장 완료" : "표시값은 마지막으로 확인한 서버 설정입니다."}
+                {saving ? "설정 저장 중..." : saved && !configError ? "설정 저장 완료" : ""}
               </p>
 
               <p className="text-[10px] leading-snug text-zinc-400">
-                생성·예약 개수는 메인의 &lsquo;하루 발행 설정&rsquo;을 따릅니다 — 다음 발행일{cfg.preview?.targetDate ? ` (${cfg.preview.targetDate})` : ""} 예약분이 하루 발행 수에 모자라면
-                그 부족분만큼 글을 만들어 해당 발행일 슬롯을 채웁니다.
-              </p>
-              <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
-                제목·본문·필수 이미지가 준비된 글은 사람 검수 없이 예약됩니다. 미완료 이미지는 다음 실행에서 다시 만듭니다.
-              </p>
-              <p className="-mt-1.5 text-[10px] leading-snug text-zinc-400">
-                이웃 하트·댓글·신청 자동실행은 이웃 자동화 페이지의 각 패널에서 설정합니다.
+                다음 발행일{cfg.preview?.targetDate ? ` (${cfg.preview.targetDate})` : ""} 예약이 &lsquo;하루 발행 설정&rsquo;보다 적으면 부족분만큼 글을 만들어 검수 없이 예약합니다.
+                이미지가 덜 된 글은 다음 실행에서 이어 만듭니다.
               </p>
 
               {cfg.preview && <AutopilotPreviewBox preview={cfg.preview} stale={statusUnknown} />}
@@ -294,8 +288,8 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
   );
 }
 
-// 자동 실행은 백그라운드 ticker가 수행하는데, ticker는 hot reload로 갱신되지 않는다.
-// 기동 이후 lib 코드가 바뀌었다면 화면(라우트)은 새 코드, 자동 실행은 낡은 코드라는 뜻 —
+// 자동실행은 백그라운드 ticker가 수행하는데, ticker는 hot reload로 갱신되지 않는다.
+// 기동 이후 lib 코드가 바뀌었다면 화면(라우트)은 새 코드, 자동실행은 낡은 코드라는 뜻 —
 // 눈으로 알 방법이 없어 실제로 사고가 났으므로(2026-08-30 06시) 여기서 명시적으로 알린다.
 function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
   if (!boot.bootedAt) {
@@ -317,7 +311,7 @@ function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
       <div className="font-semibold">재시작이 필요합니다</div>
       <div className="mt-0.5">
         스케줄러가 {logTime(boot.bootedAt)}에 기동한 뒤 코드가 수정됐습니다 ({boot.staleModules.slice(0, 3).join(", ")}
-        {boot.staleModules.length > 3 ? ` 외 ${boot.staleModules.length - 3}건` : ""}). 지금 상태로 두면 매일 자동 실행은
+        {boot.staleModules.length > 3 ? ` 외 ${boot.staleModules.length - 3}건` : ""}). 지금 상태로 두면 매일 자동실행은
         수정 전 코드로 돕니다.
       </div>
     </div>
@@ -337,8 +331,8 @@ function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; st
         <PreviewStat label={`다음 발행일 예약${preview.targetDate ? ` (${preview.targetDate})` : ""}`} value={`${preview.tomorrowScheduled}/${preview.dailyTarget}`} />
         <PreviewStat label="대기" value={preview.queued} />
         <PreviewStat label="검토" value={preview.review} />
-        <PreviewStat label="예약대기" value={preview.reviewDone} />
-        <PreviewStat label="예약 일정" value={preview.scheduled} />
+        <PreviewStat label="검토 완료" value={preview.reviewDone} />
+        <PreviewStat label="예약됨" value={preview.scheduled} />
       </div>
       {preview.plan?.length > 0 ? (
         <div className="mt-2 space-y-1.5">

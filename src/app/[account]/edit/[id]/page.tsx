@@ -93,6 +93,17 @@ interface ImageQualityReport {
   recommendations: string[];
 }
 
+// 저장 대상 필드만 직렬화 — 마지막 저장본과 비교해 '저장 안 된 수정'을 판단한다.
+function editableSnapshot(d: DraftFull): string {
+  return JSON.stringify({
+    title: d.title,
+    body_md: d.body_md,
+    tags: d.tags,
+    meta_description: d.meta_description,
+    tistory_category: d.tistory_category,
+  });
+}
+
 export default function EditPage({ params }: { params: Promise<{ account: string; id: string }> }) {
   const { id } = use(params);
   const account = useAccount();
@@ -109,6 +120,9 @@ export default function EditPage({ params }: { params: Promise<{ account: string
   const [imageError, setImageError] = useState<string | null>(null);
   const [imgGenerating, setImgGenerating] = useState(false);
   const [imgRegen, setImgRegen] = useState<Set<number>>(new Set());
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+  // 검토 완료 후 대시보드로 이동할 때는 저장을 마쳤으니 '나가기' 경고를 띄우지 않는다.
+  const leavingRef = useRef(false);
   const deferredBody = useDeferredValue(draft?.body_md ?? "");
   const quality = parseQualityReport(draft?.quality_report);
   const generationChoices = parseGenerationChoices(draft?.generation_choices);
@@ -119,7 +133,10 @@ export default function EditPage({ params }: { params: Promise<{ account: string
         if (!r.ok) throw new Error(`초안 조회 실패: HTTP ${r.status}`);
         return r.json();
       })
-      .then((d: DraftFull) => setDraft(d))
+      .then((d: DraftFull) => {
+        setDraft(d);
+        setSavedSnapshot(editableSnapshot(d));
+      })
       .catch((err) => setLoadError(err instanceof Error ? err.message : String(err)));
     // 이미지(대표 + 소제목별) 조회
     apiFetch(`/api/drafts/${id}/body-images`, { method: "GET" })
@@ -133,6 +150,21 @@ export default function EditPage({ params }: { params: Promise<{ account: string
       })
       .catch((err) => setImageError(err instanceof Error ? err.message : String(err)));
   }, [id]);
+
+  const editLocked = draft?.topic_status === "scheduled" || draft?.topic_status === "published";
+  const dirty = !!draft && !editLocked && savedSnapshot !== null && editableSnapshot(draft) !== savedSnapshot;
+
+  // 저장하지 않은 수정이 있으면 탭 닫기·새로고침 전에 브라우저 경고를 띄운다.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      if (leavingRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   // 대표 + 소제목 이미지 전체 생성 (SSE)
   async function generateImages() {
@@ -209,19 +241,16 @@ export default function EditPage({ params }: { params: Promise<{ account: string
 
   async function save(silent = false): Promise<boolean> {
     if (!draft) return false;
+    // 저장과 검토 완료(안에서 save(true)를 부름)가 겹쳐 PATCH가 두 번 나가지 않게 한다.
+    if (!silent && (saving || completing)) return false;
     if (!silent) setSaving(true);
     setSaveError(null);
+    const payload = editableSnapshot(draft);
     try {
       const res = await apiFetch(`/api/drafts/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: draft.title,
-          body_md: draft.body_md,
-          tags: draft.tags,
-          meta_description: draft.meta_description,
-          tistory_category: draft.tistory_category,
-        }),
+        body: payload,
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -242,6 +271,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
         if (Array.isArray(imageData.sections)) setImages(imageData.sections);
         if (imageData.quality) setImageQuality(imageData.quality);
       }
+      setSavedSnapshot(payload);
       setSavedAt(new Date());
       return true;
     } catch (err) {
@@ -254,7 +284,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
 
   async function markReviewDone() {
     if (!draft) return;
-    if (completing) return;
+    if (completing || saving) return;
 
     // 대표 이미지 미생성 가드 — 발행 시 맨 앞 이미지로 쓰임
     const rep = (images ?? []).find((s) => s.sectionIndex === -1);
@@ -290,6 +320,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
         throw new Error(data.reasons?.join(" ") ?? data.error ?? `상태 전환 실패: HTTP ${res.status}`);
       }
       // 전체 이동으로 대시보드의 클라이언트 주제 상태를 새로 받는다.
+      leavingRef.current = true;
       window.location.href = accountHref(account);
     } catch (err) {
       setCompleteError(err instanceof Error ? err.message : String(err));
@@ -307,7 +338,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
   }
 
   // 네이버에 예약 등록됐거나 발행된 글은 서버가 수정을 거부한다(409). 검토 완료는 이미 지난 단계라 버튼을 숨기고 이유를 보여준다.
-  const locked = draft.topic_status === "scheduled" || draft.topic_status === "published";
+  const locked = editLocked;
 
   return (
     <div className="flex min-h-screen flex-col bg-zinc-50 pb-24 dark:bg-zinc-950 sm:pb-0">
@@ -316,6 +347,9 @@ export default function EditPage({ params }: { params: Promise<{ account: string
           <div className="flex items-center gap-3">
             <Link
               href={accountHref(account)}
+              onClick={(e) => {
+                if (dirty && !confirm("저장하지 않은 수정이 있습니다. 저장하지 않고 나갈까요?")) e.preventDefault();
+              }}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             >
               <ArrowLeft className="h-4 w-4" /> 홈으로
@@ -327,23 +361,25 @@ export default function EditPage({ params }: { params: Promise<{ account: string
             </div>
           </div>
           <div className={`hidden items-center gap-2 ${locked ? "" : "sm:flex"}`}>
-            {savedAt && (
+            {dirty ? (
+              <span className="text-[11px] text-amber-600 dark:text-amber-400">저장 안 된 수정 있음</span>
+            ) : savedAt && (
               <span className="text-[11px] text-zinc-400">
                 저장됨 {savedAt.toLocaleTimeString()}
               </span>
             )}
             <button
               onClick={() => save()}
-              disabled={saving}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              disabled={saving || completing}
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
             >
               <Save className="h-3.5 w-3.5" /> {saving ? "저장 중..." : "저장"}
             </button>
             <button
               onClick={markReviewDone}
-              disabled={completing}
+              disabled={completing || saving}
               className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-              title="검토 완료로 표시 — 대시보드 '예약 등록' 버튼이 이 글을 네이버에 자동 예약등록합니다."
+              title="검토 완료로 표시 — 대시보드 '예약 등록' 버튼이 이 글을 네이버에 자동으로 예약 등록합니다."
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
               {completing ? "처리 중..." : "검토 완료"}
@@ -903,7 +939,7 @@ function MobileActionBar({
         <button
           type="button"
           onClick={onSave}
-          disabled={saving}
+          disabled={saving || completing}
           className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 py-3 text-sm font-semibold text-zinc-800 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
         >
           <Save className="h-4 w-4" /> {saving ? "저장 중" : "저장"}
@@ -911,7 +947,7 @@ function MobileActionBar({
         <button
           type="button"
           onClick={onComplete}
-          disabled={completing}
+          disabled={completing || saving}
           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-3 text-sm font-semibold text-white disabled:opacity-50"
         >
           <CheckCircle2 className="h-4 w-4" /> {completing ? "처리 중" : "검토 완료"}

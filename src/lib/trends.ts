@@ -185,8 +185,15 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
 
   const out: TrendItem[] = [];
   for (const r of data.results ?? []) {
-    if (r.data.length === 0) continue;
-    const recent = r.data.slice(-2);
+    // 주 단위 버킷의 마지막 주는 오늘까지만 집계돼 늘 작다 — 그대로 비교하면 매번 '급하락'이 된다.
+    // 7일이 다 찬 주끼리만 비교한다(period = 그 주의 시작일).
+    const complete = r.data.filter((d) => {
+      const weekEnd = new Date(`${d.period}T00:00:00Z`);
+      weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
+      return fmt(weekEnd) <= fmt(today);
+    });
+    if (complete.length === 0) continue;
+    const recent = complete.slice(-2);
     const ratio = recent[recent.length - 1]?.ratio ?? 0;
     const prev = recent.length > 1 ? recent[0].ratio : ratio;
     const delta = ratio - prev;

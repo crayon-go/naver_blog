@@ -117,7 +117,7 @@ async function fixture(initialRunning = false) {
     return route.abort();
   });
   await page.goto("http://autopilot-ui.test/main");
-  const header = page.getByTitle("자동 실행 — 매일 추천·생성·예약 등록");
+  const header = page.getByTitle("자동실행 — 매일 추천·생성·예약 등록");
   await until(async () => {
     assert.deepEqual(errors, []);
     return (await header.count()) > 0 && ((await header.textContent())?.includes(initialRunning ? "진행 중" : "ON") ?? false);
@@ -157,7 +157,7 @@ test("GET failure makes running stale; focus recovery refreshes real HomeClient 
     await until(() => f.page.getByText("상태 미확인 · 마지막 확인값", { exact: true }).isVisible());
     assert.match(await f.header.innerText(), /상태 확인 필요/);
     assert.equal(await f.header.locator(".animate-ping").count(), 0);
-    assert.equal(await f.page.getByRole("checkbox", { name: "자동 실행 켜기" }).isChecked(), true);
+    assert.equal(await f.page.getByRole("checkbox", { name: "자동실행 켜기" }).isChecked(), true);
     assert.equal(f.calls.topics, 0);
     f.handlers.autopilot = async (route) => { await json(route, config()); };
     f.handlers.schedules = async (route) => { await json(route, schedules()); };
@@ -234,7 +234,7 @@ test("missing execution status is unknown, not an idle transition or a reset to 
     await until(async () => (await f.header.innerText()).includes("상태 확인 필요"));
     await f.header.click();
     await until(() => f.page.getByText("상태 미확인", { exact: true }).isVisible());
-    assert.equal(await f.page.getByRole("checkbox", { name: "자동 실행 켜기" }).isChecked(), true);
+    assert.equal(await f.page.getByRole("checkbox", { name: "자동실행 켜기" }).isChecked(), true);
     assert.equal(f.calls.topics, 0);
     assert.equal(await f.page.getByRole("button", { name: "지금 1회 실행", exact: true }).count(), 0);
     assert.deepEqual(f.mutations, []);
@@ -257,7 +257,7 @@ test("settings save wins an older poll without resetting the user's ON setting",
     await f.page.clock.runFor(1);
     await until(() => f.calls.autopilot >= 3);
     assert.match(await f.header.innerText(), /ON · 9시/);
-    assert.equal(await f.page.getByRole("checkbox", { name: "자동 실행 켜기" }).isChecked(), true);
+    assert.equal(await f.page.getByRole("checkbox", { name: "자동실행 켜기" }).isChecked(), true);
     assert.deepEqual(f.mutations, ["PATCH /api/autopilot"]);
   } finally { await f.close(); }
 });
@@ -381,7 +381,7 @@ for (const source of ["header", "status"] as const) {
         assert.equal(f.calls.topics, 2);
         await f.header.click();
         await runButton(f.page);
-        assert.equal(await f.page.getByRole("checkbox", { name: "자동 실행 켜기" }).isChecked(), true);
+        assert.equal(await f.page.getByRole("checkbox", { name: "자동실행 켜기" }).isChecked(), true);
         assert.deepEqual(f.mutations, []);
         if (held) await json(held, []);
       } finally { await f.close(); }

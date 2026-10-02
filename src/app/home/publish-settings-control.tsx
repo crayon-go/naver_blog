@@ -19,18 +19,21 @@ export function PublishSettingsControl() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // 조회에 실패하면 기본값(3건)을 실제 설정처럼 보이지 않게 '...'과 오류로 둔다.
   useEffect(() => {
     apiFetch("/api/settings")
-      .then((r) => r.json())
-      .then((s: { daily_publish_count: number; publish_headed?: boolean }) => {
-        setCount(s.daily_publish_count);
+      .then(async (r) => {
+        const s = (await r.json().catch(() => ({}))) as { daily_publish_count?: number; publish_headed?: boolean; error?: string };
+        if (!r.ok || !Number.isInteger(s.daily_publish_count)) throw new Error(s.error ?? `HTTP ${r.status}`);
+        setCount(s.daily_publish_count as number);
         setHeaded(Boolean(s.publish_headed));
         setLoaded(true);
       })
-      .catch(() => setLoaded(true));
+      .catch((err) => setError(`설정을 불러오지 못했습니다: ${err instanceof Error ? err.message : String(err)}`));
   }, []);
 
-  async function save(next: { daily_publish_count?: number; publish_headed?: boolean }) {
+  // 화면 값을 먼저 바꾸고, 저장이 실패하면 이전 값으로 되돌린다.
+  async function save(next: { daily_publish_count?: number; publish_headed?: boolean }, rollback: () => void) {
     setSaving(true);
     setError(null);
     try {
@@ -44,7 +47,8 @@ export function PublishSettingsControl() {
         throw new Error(j.error ?? `HTTP ${res.status}`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      rollback();
+      setError(`저장 실패: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -52,13 +56,15 @@ export function PublishSettingsControl() {
 
   function update(nextCount: number) {
     const c = Math.max(1, Math.min(10, nextCount));
+    const previous = count;
     setCount(c);
-    save({ daily_publish_count: c });
+    save({ daily_publish_count: c }, () => setCount(previous));
   }
 
   function updateHeaded(nextHeaded: boolean) {
+    const previous = headed;
     setHeaded(nextHeaded);
-    save({ publish_headed: nextHeaded });
+    save({ publish_headed: nextHeaded }, () => setHeaded(previous));
   }
 
   return (
@@ -91,7 +97,7 @@ export function PublishSettingsControl() {
               <button
                 key={n}
                 onClick={() => update(n)}
-                disabled={saving}
+                disabled={saving || !loaded}
                 className={cn(
                   "h-8 w-8 rounded-md border text-sm tabular-nums transition-colors disabled:opacity-50",
                   n === count
@@ -107,14 +113,14 @@ export function PublishSettingsControl() {
             <input
               type="checkbox"
               checked={headed}
-              disabled={saving}
+              disabled={saving || !loaded}
               onChange={(e) => updateHeaded(e.target.checked)}
               className="mt-0.5 h-3.5 w-3.5 accent-emerald-600"
             />
             <span>
               <span className="block font-medium text-zinc-700 dark:text-zinc-200">브라우저 화면 보며 발행</span>
               <span className="block text-[11px] leading-snug text-zinc-500">
-                네이버 에디터 조작 과정을 크롬 창으로 확인합니다. 디버깅할 때만 켜두세요.
+                네이버 에디터 조작 과정을 크롬 창으로 확인합니다. 진행을 직접 볼 때만 켜세요.
               </span>
             </span>
           </label>

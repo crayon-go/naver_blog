@@ -184,7 +184,8 @@ export function listRewriteCandidates(
          FROM search_exposure_checks GROUP BY draft_id
        ) sec ON sec.draft_id = d.id
        WHERE ps.status = 'submitted'
-         AND ps.scheduled_at <= datetime('now', ?)`
+         -- scheduled_at은 ISO(…T…Z)라 문자열로 비교하면 경계 날짜가 어긋난다.
+         AND julianday(ps.scheduled_at) <= julianday('now', ?)`
     )
     .all(`-${minAgeDays} days`) as BacklogRow[];
 

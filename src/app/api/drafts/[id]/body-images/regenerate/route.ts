@@ -1,6 +1,7 @@
 import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { db } from "@/lib/db";
 import type { BodyImagesPayload } from "@/lib/db";
 import { generateOneImage } from "@/lib/thumbnails";
@@ -16,11 +17,13 @@ import {
 // 본문 이미지 URL(/api/drafts/{id}/thumbnails/images/{file})의 로컬 파일을 삭제.
 async function removeImageFile(url: string | null | undefined) {
   if (!url) return;
-  const m = url.match(/\/api\/drafts\/(\d+)\/thumbnails\/images\/(.+)$/);
+  // 파일명은 한 단계만 허용하고, 정규화한 경로가 그 글의 썸네일 폴더 안인지 한 번 더 확인한다.
+  const m = url.match(/\/api\/drafts\/(\d+)\/thumbnails\/images\/([^/?#]+)$/);
   if (!m) return;
-  await fs
-    .rm(dataPath("thumbnails", m[1], m[2]), { force: true })
-    .catch(() => {});
+  const dir = path.resolve(dataPath("thumbnails", m[1]));
+  const file = path.resolve(dir, m[2]);
+  if (path.dirname(file) !== dir) return;
+  await fs.rm(file, { force: true }).catch(() => {});
 }
 
 // 대표·본문 이미지와 같은 서버 모델 설정을 사용한다.
