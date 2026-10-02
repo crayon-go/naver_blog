@@ -6,7 +6,8 @@ import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { consumeSseResponse } from "@/lib/sse-client";
-import { extractBodyIntro, type ContentStudioSelection } from "@/lib/content-studio";
+import { extractBodyIntro } from "@/lib/body-intro";
+import type { ContentStudioSelection } from "@/lib/content-studio";
 import type { SectionStructurePlan } from "@/lib/topic-universe";
 import {
   ArrowLeft,

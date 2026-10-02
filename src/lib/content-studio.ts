@@ -1,6 +1,10 @@
+import { findFirstH2OutsideFences } from "./body-intro";
 import { greeting } from "./blog-identity";
 import { isInformationalIntent } from "./topic-strategy";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
+
+// 클라이언트(편집 페이지)도 쓰는 순수 함수라 서버 전용 의존성이 없는 모듈에 둔다.
+export { extractBodyIntro } from "./body-intro";
 
 export interface RecentTitleIntroSnapshot {
   title: string;
@@ -242,43 +246,6 @@ export function parseContentStudioXml(raw: string): RawContentStudioCandidates {
 
 export function assembleCanonicalIntro(hook: string, lead: string): string {
   return `${hook}\n\n${greeting()}\n\n${lead}`;
-}
-
-/** Returns null when the body has no H2 outside fences or contains an unclosed fence. */
-export function extractBodyIntro(bodyMd: string): string | null {
-  const lines = bodyMd.replace(/\r\n?/g, "\n").split("\n");
-  const firstH2 = findFirstH2OutsideFences(lines);
-  if (firstH2 == null || firstH2 < 0) return null;
-  return lines.slice(0, firstH2).join("\n").trim();
-}
-
-function findFirstH2OutsideFences(lines: readonly string[]): number | null {
-  let fence: { marker: "`" | "~" | ":"; length: number } | null = null;
-  let firstH2 = -1;
-  for (let index = 0; index < lines.length; index++) {
-    const trimmed = lines[index].trim();
-    if (fence?.marker === ":") {
-      if (trimmed === ":::") fence = null;
-      continue;
-    }
-    if (fence && (fence.marker === "`" || fence.marker === "~")) {
-      const closing = trimmed.match(/^(`+|~+)\s*$/)?.[1];
-      if (closing?.[0] === fence.marker && closing.length >= fence.length) fence = null;
-      continue;
-    }
-    const callout = trimmed.match(/^:::(quote|tip|warn|info)$/);
-    if (callout) {
-      fence = { marker: ":", length: 3 };
-      continue;
-    }
-    const code = trimmed.match(/^(`{3,}|~{3,})/g)?.[0];
-    if (code) {
-      fence = { marker: code[0] as "`" | "~", length: code.length };
-      continue;
-    }
-    if (fence == null && firstH2 < 0 && /^##(?!#)(?:\s+|$)/.test(lines[index])) firstH2 = index;
-  }
-  return fence == null ? firstH2 : null;
 }
 
 export function stripCanonicalGreeting(intro: string): string {
