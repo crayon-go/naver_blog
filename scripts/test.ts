@@ -6769,7 +6769,7 @@ function testStaleTickerModules() {
   assert.deepEqual(staleTickerModules(future), [], "기동 이후 수정된 파일이 없으면 비어 있다");
 
   const long_ago = new Date(0).toISOString();
-  const stale = staleTickerModules(long_ago, 100);
+  const stale = staleTickerModules(long_ago, Number.MAX_SAFE_INTEGER);
   assert.ok(stale.length > 0, "아주 오래전 기동이면 수정된 모듈이 잡혀야 한다");
   assert.ok(stale.includes("ticker-boot.ts"), `lib 파일이 목록에 있어야 한다: ${stale.join(", ")}`);
   assert.ok(stale.includes("instrumentation.ts"), "instrumentation.ts도 감시 대상이다");
