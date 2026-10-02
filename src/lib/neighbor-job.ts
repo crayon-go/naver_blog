@@ -27,6 +27,7 @@ import {
   type NeighborJobKind,
 } from "./job-registry";
 import { logOperation } from "./operation-log";
+import { currentRunTrigger } from "./run-trigger";
 import { ensureNaverSession } from "./ensure-naver-session";
 import { db } from "./db";
 import {
@@ -101,6 +102,11 @@ export function startNeighborJob(
     };
   }
 
+  // 실행 주체(수동·자동)를 시작·종료 로그에 남긴다(2026-10-02) — 보호조치 전날 하트 53건이 수동이었는데
+  // 로그로는 구분이 안 됐다. 자동실행은 detail.trigger="schedule"을 직접 넘기고, 라우트는 ALS로 "manual".
+  const detail: Record<string, unknown> = { trigger: currentRunTrigger() ?? "manual", ...options?.detail };
+  const triggerNote = detail.trigger === "manual" ? " (수동 실행)" : detail.trigger === "cli" ? " (CLI 실행)" : "";
+
   let job: Job;
   try {
     // 같은 key의 종료된 job(grace period 보관분)이 남아 있으면 제거하고 새로 시작.
@@ -114,8 +120,8 @@ export function startNeighborJob(
     logOperation({
       kind: "neighbor",
       status: "started",
-      message: `${kindLabel(kind)} 시작`,
-      detail: { ...options?.detail, jobKind: kind, startedAt: new Date(job.startedAt).toISOString() },
+      message: `${kindLabel(kind)} 시작${triggerNote}`,
+      detail: { ...detail, jobKind: kind, startedAt: new Date(job.startedAt).toISOString() },
     });
   } catch (error) {
     releaseNaverOperation(lease);
@@ -146,7 +152,7 @@ export function startNeighborJob(
         kind: "neighbor",
         status: signal.aborted ? "cancelled" : "success",
         message: `${kindLabel(kind)} ${signal.aborted ? "취소됨" : "완료"}`,
-        detail: { ...options?.detail, ...runStamp(), summary },
+        detail: { ...detail, ...runStamp(), summary },
       });
       emitFinal(
         job,
@@ -163,7 +169,7 @@ export function startNeighborJob(
         kind: "neighbor",
         status: cancelled ? "cancelled" : "failed",
         message: `${kindLabel(kind)} ${cancelled ? "취소됨" : "실패"}: ${message}`,
-        detail: { ...options?.detail, ...runStamp() },
+        detail: { ...detail, ...runStamp() },
       });
       if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: "작업이 취소되었습니다." });
       else emitFinal(job, "error", "error", { message });

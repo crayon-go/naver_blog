@@ -119,7 +119,7 @@ export const chromium = {
 const MOCKS: Record<string, string> = {
   playwright: FAKE_PLAYWRIGHT,
   "./browser-ua": "export const chromiumLaunchOptions = () => ({}); export const desktopContextOptions = () => ({});",
-  "./naver-activity-log": "export const attachNaverActivityLog = () => {};",
+  "./naver-activity-log": "export const attachNaverActivityLog = () => {}; export const recordNaverTouch = () => {};",
   "./naver-incident": "export const recordNaverIncident = async (input) => { globalThis.__fakeNaver.incidents.push(input.code); return null; };",
   "./naver-credentials": `
     import { currentAccountKey } from "./account-context";

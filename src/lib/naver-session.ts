@@ -1,6 +1,7 @@
-import { chromium, type BrowserContextOptions } from "playwright";
+import { chromium, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
-import { attachNaverActivityLog } from "./naver-activity-log";
+import { attachNaverActivityLog, recordNaverTouch } from "./naver-activity-log";
+import { classifyNaverSessionScreen, type NaverSessionState } from "./naver-protection";
 import { recordNaverIncident } from "./naver-incident";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount, stripAuthCookies } from "./naver-account-identity";
@@ -108,5 +109,62 @@ export async function verifyNaverLogin(): Promise<VerifyNaverLoginResult> {
     return { ok: false, detail: err instanceof Error ? err.message : String(err) };
   } finally {
     await browser.close().catch(() => {});
+  }
+}
+
+// ── 이웃 작업 직후 세션 확인(2026-10-02) ───────────────────────────────────
+//
+// 보호조치는 매번 다음 날 아침 첫 접촉(07시대)에서야 드러나서 "어느 작업 뒤에 걸렸는가"가 10시간
+// 넘는 구간으로 뭉개졌다(10-01 20:57 마지막 쓰기 ~ 10-02 07:09 감지). 이웃 자동화가 끝날 때마다
+// 같은 브라우저로 내 블로그를 한 번 열어 세션 상태를 남기면, 잠금 시점이 "이 작업 직후 / 다음 작업
+// 직전" 사이로 좁혀진다. 새 브라우저·로그인을 만들지 않는다 — 방금 쓴 컨텍스트 그대로다.
+//
+// 기록만 한다. 결과가 나빠도 작업을 막거나 상태를 바꾸지 않는다(로그 작업 원칙).
+// 접촉 로그에 kind='other', note='after-job:<상태>'로 남고, 끊겼으면 화면 증거와 함께 사건으로 남는다.
+
+const AFTER_JOB_CHECK_TIMEOUT_MS = 25_000;
+
+export async function checkNaverSessionAfterJob(context: BrowserContext, module: string): Promise<NaverSessionState> {
+  let page: Page | null = null;
+  const run = async (): Promise<NaverSessionState> => {
+    page = await context.newPage();
+    await page.goto("https://blog.naver.com/MyBlog.naver", { waitUntil: "commit", timeout: 15_000 });
+    await page.waitForTimeout(2500);
+    const url = page.url();
+    const bodyText = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
+    const state = classifyNaverSessionScreen(url, bodyText);
+    const account = state === "alive" ? matchNaverAccount(url, blogIdOrNull()).status : null;
+    recordNaverTouch({
+      module,
+      kind: "other",
+      method: "CHECK",
+      url,
+      note: `after-job:${state}${account && account !== "match" ? `:${account}` : ""}`,
+    });
+    if (state === "protected" || state === "expired" || account === "mismatch") {
+      await recordNaverIncident({
+        code: state === "protected" ? "protected" : state === "expired" ? "session-expired" : "account-mismatch",
+        detector: `naver-session/after-job:${module}`,
+        message: `${module} 작업 직후 세션 확인: ${state === "alive" ? "다른 계정 세션" : state}`,
+        page,
+      });
+    }
+    return state;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // page.evaluate 무한 대기가 락을 붙든 전례(2026-07-26)가 있어 전체를 시간 제한으로 감싼다.
+    return await Promise.race([
+      run(),
+      new Promise<NaverSessionState>((resolve) => {
+        timer = setTimeout(() => resolve("unknown"), AFTER_JOB_CHECK_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
+    console.warn(`[naver-session] ${module} 작업 직후 세션 확인 실패`, err);
+    return "unknown";
+  } finally {
+    if (timer) clearTimeout(timer);
+    await (page as Page | null)?.close().catch(() => {});
   }
 }

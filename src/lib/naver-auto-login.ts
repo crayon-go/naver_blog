@@ -34,6 +34,7 @@ import { naverSessionPath, readSessionStateWithoutAuth } from "./naver-session";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount } from "./naver-account-identity";
 import { sessionPath } from "./data-path";
+import { isNaverProtectionScreen } from "./naver-protection";
 
 
 const LOGIN_URL = "https://nid.naver.com/nidlogin.login";
@@ -260,8 +261,7 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
     ) {
       // 로그인 폼은 통과했는데 내 블로그에 못 들어간다 — 07-21·07-24·07-25 잠금 때의 모양.
       // 보호조치로 세션이 바로 끊긴 경우가 대부분이라 자격증명 문제로 단정하지 않고 즉시 잠근다.
-      const protectedAfter =
-        (/nid\.naver\.com/.test(finalUrl) && PROTECTION_PATTERN.test(verifyBody)) || PROTECTION_URL.test(finalUrl);
+      const protectedAfter = isNaverProtectionScreen(finalUrl, verifyBody);
       const message = protectedAfter
         ? `로그인 직후 네이버 보호조치/이용 제한 화면으로 이동했습니다. ${MANUAL_UNLOCK_HINT}`
         : `로그인 후 내 블로그 접근에 실패했습니다(보호조치 또는 자격증명 문제). ${MANUAL_UNLOCK_HINT}`;
@@ -355,11 +355,6 @@ function recordFailure(nowMs: number) {
   writeBackoff({ failures: state.failures + 1, lastAttempt: nowMs });
 }
 
-// 네이버 아이디 보호조치·이용 제한 화면 문구/URL. 로그인 폼 위 안내, 별도 안내 페이지 양쪽을 본다.
-// (2026-09-03) 이 패턴이 없어서 보호조치 화면이 "다시 로그인" 문구에 걸려 비번 불일치로 오분류됐다.
-const PROTECTION_PATTERN =
-  /보호\s*조치|아이디\s*보호|계정\s*보호|비정상적인\s*(로그인|접근|이용)|이용이?\s*(일시\s*)?(제한|정지)|일시적으로\s*(제한|차단)|로그인이?\s*(제한|차단)되|안전하지\s*않은|해외\s*(로그인|접속)\s*차단|휴면\s*(계정|상태)|본인\s*확인이\s*필요/;
-const PROTECTION_URL = /nid\.naver\.com\/(user2\/help|user\/help|login\/ext|nidlogin\.logout|user2\/api\/route)|idSafety|protect|restrict|selfCert|realname/i;
 
 // 로그인 시도 후 페이지를 보고 캡차/2FA/보호조치/오류를 분류. 봇이 풀 수 없는 화면은 전부 실패.
 async function classifyPostLogin(page: import("playwright").Page): Promise<AutoLoginResult> {
@@ -380,7 +375,7 @@ async function classifyPostLogin(page: import("playwright").Page): Promise<AutoL
   // 보호조치는 캡차·오류 문구와 함께 뜨기도 하므로 가장 먼저 본다.
   // 문구 판정은 nid.naver.com 안에서만 — 로그인 성공 후 도착하는 www.naver.com 본문(뉴스 헤드라인)에
   // '이용 정지' 같은 말이 섞여 성공을 잠금으로 오판하지 않게.
-  if ((/nid\.naver\.com/.test(info.href) && PROTECTION_PATTERN.test(info.bodyText)) || PROTECTION_URL.test(info.href)) {
+  if (isNaverProtectionScreen(info.href, info.bodyText)) {
     return {
       ok: false,
       code: "protected",

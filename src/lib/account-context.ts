@@ -15,6 +15,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
+import { runWithTrigger } from "./run-trigger";
 
 export interface AccountConfig {
   key: string;
@@ -194,11 +195,11 @@ export function currentAccountKeyOrNull(): string | null {
   }
 }
 
-/** 계정마다 fn을 순서대로 돌린다(ticker용). 한 계정이 실패해도 다음 계정은 돈다. */
+/** 계정마다 fn을 순서대로 돌린다(ticker용). 한 계정이 실패해도 다음 계정은 돈다. 실행 주체는 '자동'. */
 export async function forEachAccount(fn: (account: Account) => unknown, label = "account-loop"): Promise<void> {
   for (const account of listAccounts()) {
     try {
-      await runWithAccount(account, () => fn(account));
+      await runWithAccount(account, () => runWithTrigger("schedule", () => fn(account)));
     } catch (error) {
       console.error(`[${label}] ${account.key}:`, error);
     }

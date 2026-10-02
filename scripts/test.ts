@@ -62,9 +62,11 @@ import { listTopics, syncPublishedStatus } from "../src/lib/topics-query";
 import {
   currentNaverBlocker,
   currentNaverOperation,
+  currentNaverOperationOwner,
   NEIGHBOR_SHARED_GROUP,
   naverConflictLabel,
   releaseNaverOperation,
+  runNaverOperation,
   runWithNaverOperation,
   tryAcquireNaverOperation,
 } from "../src/lib/naver-operation-lock";
@@ -202,11 +204,16 @@ import {
   addAccount,
   currentAccount,
   currentAccountKey,
+  forEachAccount,
   listAccounts,
   runWithAccount,
   updateAccount,
 } from "../src/lib/account-context";
 import { withAccount } from "../src/lib/account-route";
+import { classifyNaverPath, recordNaverTouch } from "../src/lib/naver-activity-log";
+import { classifyNaverSessionScreen } from "../src/lib/naver-protection";
+import { countNaverWrites, listNaverWriteEvents, repeatedBlogStats } from "../src/lib/naver-write-events";
+import { currentRunTrigger, runWithTrigger } from "../src/lib/run-trigger";
 import { collectPeerTopics } from "../src/lib/peer-topics";
 import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
 import { describeSchedule, effectiveIntervalSeconds, getSchedule, pickRestKind, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
@@ -224,17 +231,18 @@ function renderInAccount(element: React.ReactElement): string {
 }
 const tests: { name: string; fn: TestFn }[] = [
   { name: "runner: rejects a filter that selects no tests", fn: testEmptyTestFilter },
-  { name: "migrations: creates v1 through v4 in a new file", fn: testMigrationFreshDatabase },
+  { name: "migrations: creates v1 through v6 in a new file", fn: testMigrationFreshDatabase },
   { name: "migrations: enforces v3 generation choices JSON constraints", fn: testMigrationVersion3Schema },
   { name: "migrations: creates the v2 schema and JSON constraints", fn: testMigrationVersion2Schema },
   { name: "migrations: enforces v2 entity and blueprint relationships", fn: testMigrationVersion2Relationships },
-  { name: "migrations: upgrades an unversioned partial database through v4 without data loss", fn: testMigrationLegacyDatabase },
+  { name: "migrations: upgrades an unversioned partial database through v6 without data loss", fn: testMigrationLegacyDatabase },
   { name: "migrations: upgrades v2 through v3 without data loss", fn: testMigrationVersion2Upgrade },
   { name: "migrations: is idempotent", fn: testMigrationIdempotence },
   { name: "migrations: rolls back all v1 changes on failure", fn: testMigrationRollback },
   { name: "migrations: rolls back v2 while preserving an existing v1", fn: testMigrationVersion2Rollback },
   { name: "migrations: rolls back v3 while preserving an existing v2", fn: testMigrationVersion3Rollback },
   { name: "migrations: rejects a future schema version", fn: testMigrationFutureVersion },
+  { name: "migrations: v6 reclassifies form views out of write and real writes into it", fn: testMigrationActivityReclassify },
   { name: "migrations: rejects a version gap", fn: testMigrationVersionGap },
   { name: "migrations: rejects a malformed recorded schema", fn: testMigrationSchemaContract },
   { name: "migrations: validates recorded v2 CHECK and NOT NULL contracts", fn: testMigrationVersion2Contracts },
@@ -372,6 +380,12 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "automation-schedule: at most one kind rests per day, each kind still 1/7", fn: testPickRestKind },
   { name: "neighbor-job: run log is readable while running and persisted on finish", fn: testNeighborRunLog },
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
+  { name: "naver-lock: shared lease exposes its own owner", fn: testSharedLeaseOwner },
+  { name: "naver-activity-log: classifies real write endpoints, not form pages", fn: testNaverActivityClassification },
+  { name: "naver-activity-log: fills run trigger and job kind from context", fn: testNaverActivityContextFields },
+  { name: "naver-protection: classifies session screens", fn: testNaverSessionScreen },
+  { name: "naver-write-events: aligns KST history tables to the window", fn: testNaverWriteEvents },
+  { name: "run-trigger: route is manual, account loop is schedule", fn: testRunTriggerEntryPoints },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
   { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
@@ -492,12 +506,14 @@ async function testMigrationFreshDatabase() {
     migrateDatabase(conn, { beforeRecordVersion: (version) => recordedVersions.push(version) });
 
     const versions = conn.prepare("SELECT version, name FROM schema_migrations ORDER BY version").all();
-    assert.deepEqual(recordedVersions, [1, 2, 3, 4]);
+    assert.deepEqual(recordedVersions, [1, 2, 3, 4, 5, 6]);
     assert.deepEqual(versions, [
       { version: 1, name: "baseline" },
       { version: 2, name: "content-blueprints" },
       { version: 3, name: "draft-generation-choices" },
       { version: 4, name: "naver-activity-and-incidents" },
+      { version: 5, name: "naver-activity-trigger" },
+      { version: 6, name: "naver-activity-reclassify" },
     ]);
     const tables = conn
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -713,6 +729,9 @@ function testMigrationLegacyDatabase() {
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 2").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 3").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 4").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 5").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 6").get() as { count: number }).count, 1);
+    assert.ok(tableColumnsForTest(conn, "naver_activity_log").includes("run_trigger"));
     assert.equal((conn.prepare("SELECT generation_choices FROM drafts WHERE id = 1").get() as { generation_choices: string | null }).generation_choices, null);
     assert.equal(tableExistsForTest(conn, "content_entities"), true);
     assert.equal(tableExistsForTest(conn, "topic_blueprints"), true);
@@ -744,7 +763,7 @@ function testMigrationVersion2Upgrade() {
     assert.deepEqual(draft, { title: "v2 draft", generation_choices: null });
     assert.deepEqual(
       conn.prepare("SELECT version FROM schema_migrations ORDER BY version").all(),
-      [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]
+      [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }]
     );
   } finally {
     conn.close();
@@ -757,7 +776,7 @@ function testMigrationIdempotence() {
     conn.pragma("foreign_keys = ON");
     migrateDatabase(conn);
     migrateDatabase(conn);
-    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 4);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 6);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM settings WHERE key = 'daily_publish_count'").get() as { count: number }).count, 1);
   } finally {
     conn.close();
@@ -858,9 +877,9 @@ function testMigrationFutureVersion() {
         name TEXT NOT NULL,
         applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      INSERT INTO schema_migrations (version, name) VALUES (5, 'future');
+      INSERT INTO schema_migrations (version, name) VALUES (7, 'future');
     `);
-    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*5/);
+    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*6/);
     assert.equal(tableExistsForTest(conn, "topics"), false);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 1);
   } finally {
@@ -960,12 +979,43 @@ function testMigrationVersion3Contract() {
   }
 }
 
+// 예전 접촉 로그: write는 폼 화면 로드였고 진짜 쓰기는 api로 묻혀 있었다 — v6이 url로 다시 나눈다.
+function testMigrationActivityReclassify() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    conn.exec(`DELETE FROM schema_migrations WHERE version = 6`);
+    const insert = conn.prepare(
+      "INSERT INTO naver_activity_log (module, kind, method, host, path, url) VALUES ('m', ?, ?, ?, ?, ?)"
+    );
+    const rows: [string, string, string][] = [
+      ["write", "GET", "https://m.blog.naver.com/BuddyAddForm.naver?blogId=someblog"],
+      ["write", "GET", "https://m.blog.naver.com/rego/BuddyAddFormAsync.naver?blogId=someblog"],
+      ["api", "POST", "https://apis.naver.com/commentBox/cbox/web_naver_create_json.json?ticket=blog"],
+      ["api", "OPTIONS", "https://apis.naver.com/commentBox/cbox/web_naver_create_json.json?ticket=blog"],
+      ["api", "POST", "https://m.blog.naver.com/rego/BothBuddyInviteCompleteAsync.naver"],
+      ["doc", "POST", "https://blog.naver.com/RabbitWrite.naver"],
+      ["api", "GET", "https://m.blog.naver.com/api/blogs/someblog/post-list"],
+    ];
+    for (const [kind, method, url] of rows) {
+      const u = new URL(url);
+      insert.run(kind, method, u.host, `${u.host}${u.pathname}`, url);
+    }
+    migrateDatabase(conn);
+    const kinds = (conn.prepare("SELECT kind FROM naver_activity_log ORDER BY id").all() as { kind: string }[]).map((r) => r.kind);
+    assert.deepEqual(kinds, ["doc", "api", "write", "api", "write", "write", "api"]);
+  } finally {
+    conn.close();
+  }
+}
+
 function downgradeTestDatabaseToVersion2(conn: Database.Database): void {
   conn.exec(`
     ALTER TABLE drafts DROP COLUMN generation_choices;
     DROP TABLE IF EXISTS naver_activity_log;
     DROP TABLE IF EXISTS naver_incidents;
-    DELETE FROM schema_migrations WHERE version IN (3, 4);
+    DELETE FROM schema_migrations WHERE version IN (3, 4, 5, 6);
   `);
 }
 
@@ -6251,6 +6301,139 @@ async function testNeighborRunLog() {
   // 실행 종료 시 로그가 detail에 굳혀지는지 소스 계약으로 고정.
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/neighbor-job.ts"), "utf8");
   assert.match(source, /log: neighborJobLogLines\(job\),/, "종료 로그 detail에 진행 로그를 남겨야 한다");
+}
+
+// 공유 그룹에 얹힌 lease는 operation.owner가 먼저 잡은 작업이다 — 접촉 로그 job_kind는 자기 owner여야 한다.
+async function testSharedLeaseOwner() {
+  const first = tryAcquireNaverOperation("neighbor-request", "서로이웃 신청", { sharedGroup: NEIGHBOR_SHARED_GROUP });
+  const second = tryAcquireNaverOperation("neighbor-search-like", "검색 하트", { sharedGroup: NEIGHBOR_SHARED_GROUP });
+  assert.ok(first && second);
+  try {
+    await runWithNaverOperation(second!, async () => {
+      assert.equal(currentNaverOperationOwner(), "neighbor-search-like");
+    });
+    assert.equal(currentNaverOperationOwner(), null);
+  } finally {
+    releaseNaverOperation(first!);
+  }
+  assert.equal(currentNaverOperation(), undefined);
+}
+
+// 2026-10-02 실측: write로 잡히던 건 폼 화면 GET뿐이었고 진짜 쓰기는 0건이었다.
+function testNaverActivityClassification() {
+  const cases: [string, "doc" | "api", string, string][] = [
+    ["https://apis.naver.com/commentBox/cbox/web_naver_create_json.json?ticket=blog&pool=b", "api", "POST", "write"],
+    ["https://apis.naver.com/commentBox/cbox/web_naver_list_json.json?ticket=blog", "api", "GET", "api"],
+    ["https://apis.naver.com/blogserver/like/v1/services/BLOG/contents/abc", "api", "POST", "write"],
+    ["https://apis.naver.com/blogserver/like/v1/services/BLOG/contents/abc", "api", "OPTIONS", "api"],
+    ["https://m.blog.naver.com/rego/BothBuddyInviteCompleteAsync.naver", "api", "POST", "write"],
+    ["https://m.blog.naver.com/rego/BuddyAddCompleteAsync.naver", "api", "POST", "write"],
+    ["https://m.blog.naver.com/rego/BothBuddyInviteValidationAsync.naver", "api", "POST", "api"],
+    ["https://m.blog.naver.com/BuddyAddForm.naver?blogId=x", "doc", "GET", "doc"],
+    ["https://m.blog.naver.com/rego/BuddyAddFormAsync.naver?blogId=x", "api", "GET", "api"],
+    ["https://blog.naver.com/PostWriteForm.naver?blogId=x", "doc", "GET", "doc"],
+    ["https://blog.naver.com/RabbitWrite.naver", "api", "POST", "write"],
+    ["https://blog.naver.com/RabbitAutoSaveWrite.naver", "api", "POST", "api"],
+    ["https://nid.naver.com/nidlogin.login", "doc", "POST", "login"],
+    ["https://siape.veta.naver.com/fxshow?url=https%3A%2F%2Fnid.naver.com%2Fnidlogin", "api", "GET", "api"],
+  ];
+  for (const [url, fallback, method, expected] of cases) {
+    assert.equal(classifyNaverPath(url, fallback, method), expected, `${method} ${url}`);
+  }
+}
+
+async function testNaverActivityContextFields() {
+  const conn = db();
+  conn.prepare("DELETE FROM naver_activity_log WHERE module = 'test-context-fields'").run();
+  await runWithTrigger("schedule", () =>
+    runNaverOperation("neighbor-search-like", "검색 하트", async () => {
+      recordNaverTouch({ module: "test-context-fields", kind: "write", url: "https://apis.naver.com/blogserver/like/v1/x" });
+    })
+  );
+  runWithTrigger("manual", () =>
+    recordNaverTouch({ module: "test-context-fields", kind: "api", url: "https://blog.naver.com/a", jobKind: "explicit" })
+  );
+  recordNaverTouch({ module: "test-context-fields", kind: "api", url: "https://blog.naver.com/b" });
+  const rows = conn
+    .prepare("SELECT run_trigger AS runTrigger, job_kind AS jobKind FROM naver_activity_log WHERE module = 'test-context-fields' ORDER BY id")
+    .all();
+  assert.deepEqual(rows, [
+    { runTrigger: "schedule", jobKind: "neighbor-search-like" },
+    { runTrigger: "manual", jobKind: "explicit" },
+    { runTrigger: null, jobKind: null },
+  ]);
+  assert.throws(
+    () => conn.prepare("INSERT INTO naver_activity_log (module, kind, host, path, url, run_trigger) VALUES ('x', 'api', 'h', 'p', 'u', 'robot')").run(),
+    /CHECK constraint/
+  );
+  conn.prepare("DELETE FROM naver_activity_log WHERE module = 'test-context-fields'").run();
+}
+
+function testNaverSessionScreen() {
+  assert.equal(classifyNaverSessionScreen("https://blog.naver.com/someblog", "내 블로그"), "alive");
+  assert.equal(classifyNaverSessionScreen("https://nid.naver.com/nidlogin.login?url=x", "로그인"), "expired");
+  assert.equal(classifyNaverSessionScreen("https://blog.naver.com/MyBlog.naver", "유효하지 않은 요청입니다"), "expired");
+  assert.equal(classifyNaverSessionScreen("https://nid.naver.com/user2/help/idSafetyRelease", ""), "protected");
+  assert.equal(
+    classifyNaverSessionScreen("https://nid.naver.com/nidlogin.login", "회원님의 아이디를 보호하고 있습니다. 보호조치 해제"),
+    "protected"
+  );
+  // 블로그 글 본문에 '보호조치'라는 단어가 있어도 nid 화면이 아니면 정상이다.
+  assert.equal(classifyNaverSessionScreen("https://blog.naver.com/someblog", "개인정보 보호조치 안내"), "alive");
+}
+
+// 하트·댓글·신청 이력은 KST, 발행은 UTC로 저장된다 — 한 창으로 맞춰 세야 한다.
+function testNaverWriteEvents() {
+  const conn = db();
+  const cleanup = () => {
+    conn.prepare("DELETE FROM neighbor_like_history WHERE blog_id LIKE 'tz_test_%'").run();
+    conn.prepare("DELETE FROM neighbor_comment_attempt_history WHERE blog_id LIKE 'tz_test_%'").run();
+    conn.prepare("DELETE FROM neighbor_request_history WHERE blog_id LIKE 'tz_test_%'").run();
+  };
+  cleanup();
+  try {
+    const like = conn.prepare(
+      "INSERT INTO neighbor_like_history (source, blog_id, log_no, post_url, status, liked_at) VALUES (?, ?, ?, 'u', ?, ?)"
+    );
+    like.run("search", "tz_test_a", "1", "liked", "2001-01-10 00:30:00");
+    like.run("search", "tz_test_a", "2", "liked", "2001-01-10 23:50:00");
+    like.run("feed", "tz_test_b", "3", "liked", "2001-01-10 12:00:00");
+    like.run("search", "tz_test_c", "4", "failed", "2001-01-10 12:00:00");
+    like.run("search", "tz_test_d", "5", "liked", "2001-01-09 23:59:00"); // 전날(KST)
+    conn
+      .prepare(
+        "INSERT INTO neighbor_comment_attempt_history (source, blog_id, status, attempted_at) VALUES ('search', 'tz_test_a', 'commented', '2001-01-10 09:00:00')"
+      )
+      .run();
+    conn.prepare("INSERT INTO neighbor_request_history (blog_id, requested_at) VALUES ('tz_test_e', '2001-01-10 08:00:00')").run();
+
+    // KST 2001-01-10 하루 = UTC 01-09 15:00 ~ 01-10 15:00
+    const events = listNaverWriteEvents("2001-01-09T15:00:00.000Z", "2001-01-10T15:00:00.000Z");
+    const counts = countNaverWrites(events);
+    assert.equal(counts["search-like"], 2);
+    assert.equal(counts["feed-like"], 1);
+    assert.equal(counts["search-comment"], 1);
+    assert.equal(counts.request, 1);
+    assert.equal(events[0].at, "2001-01-10 00:30:00");
+    assert.equal(events.at(-1)!.at, "2001-01-10 23:50:00");
+    assert.deepEqual(repeatedBlogStats(events), { blogs: 1, max: 3, top: "tz_test_a" });
+  } finally {
+    cleanup();
+  }
+}
+
+async function testRunTriggerEntryPoints() {
+  const seen: (string | null)[] = [];
+  const handler = withAccount(async () => {
+    seen.push(currentRunTrigger());
+    return Response.json({ ok: true });
+  });
+  await handler(new Request("http://localhost/api/x"));
+  await forEachAccount(() => {
+    seen.push(currentRunTrigger());
+  }, "test");
+  assert.deepEqual(seen.slice(0, 2), ["manual", "schedule"]);
+  assert.equal(currentRunTrigger(), null);
 }
 
 // 이웃 공유 락 — 이웃 자동화끼리는 겹쳐 돌고, 발행 같은 배타 작업과는 상호 배제(2026-08-30).

@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 
-const LATEST_VERSION = 4;
+const LATEST_VERSION = 6;
 
 const VERSION_2_TABLES = new Set(["content_entities", "topic_blueprints"]);
 const VERSION_4_TABLES = new Set(["naver_activity_log", "naver_incidents"]);
@@ -38,6 +38,10 @@ const VERSION_2_SQL_FRAGMENTS: Record<string, string[]> = {
 
 const VERSION_3_COLUMNS: Record<string, string[]> = {
   drafts: ["generation_choices"],
+};
+
+const VERSION_5_COLUMNS: Record<string, string[]> = {
+  naver_activity_log: ["run_trigger"],
 };
 
 const VERSION_3_SQL_FRAGMENTS: Record<string, string[]> = {
@@ -184,6 +188,12 @@ export function migrateDatabase(d: Database.Database, options: MigrationOptions 
     if (recordedVersions.has(4) && ![1, 2, 3].every((v) => recordedVersions.has(v))) {
       throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 4가 있지만 이전 버전이 없습니다.");
     }
+    if (recordedVersions.has(5) && ![1, 2, 3, 4].every((v) => recordedVersions.has(v))) {
+      throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 5가 있지만 이전 버전이 없습니다.");
+    }
+    if (recordedVersions.has(6) && ![1, 2, 3, 4, 5].every((v) => recordedVersions.has(v))) {
+      throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 6이 있지만 이전 버전이 없습니다.");
+    }
 
     if (!hasMigrationTable) {
       d.exec(`
@@ -227,11 +237,61 @@ export function migrateDatabase(d: Database.Database, options: MigrationOptions 
       d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(4, "naver-activity-and-incidents");
     }
 
+    if (!versions.some((row) => row.version === 5)) {
+      applyVersion5(d);
+      validateSchema(d, 5);
+      validateForeignKeys(d);
+      options.beforeRecordVersion?.(5);
+      d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(5, "naver-activity-trigger");
+    }
+
+    if (!versions.some((row) => row.version === 6)) {
+      applyVersion6(d);
+      validateSchema(d, 6);
+      validateForeignKeys(d);
+      options.beforeRecordVersion?.(6);
+      d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(6, "naver-activity-reclassify");
+    }
+
     validateSchema(d, LATEST_VERSION);
     validateForeignKeys(d);
   });
 
   migrate.immediate();
+}
+
+// 접촉 로그에 실행 주체(수동·자동·CLI)를 단다(2026-10-02).
+//
+// 10-02 보호조치 직전 검색 하트 53건이 수동 실행이었는데 로그만으로는 알 수 없었다 — 스케줄 설정과
+// 대조해서야 드러났다. 사람이 몰아서 누른 것과 자동 실행을 갈라 봐야 원인 추론이 가능하다.
+// 예전 행은 NULL(모름)로 둔다.
+function applyVersion5(d: Database.Database): void {
+  d.exec(`
+    ALTER TABLE naver_activity_log ADD COLUMN run_trigger TEXT
+      CHECK (run_trigger IS NULL OR run_trigger IN ('manual', 'schedule', 'cli'))
+  `);
+}
+
+// 지난 접촉 로그의 kind='write'를 새 기준(naver-activity-log.ts WRITE_PATHS)으로 다시 분류한다(2026-10-02).
+//
+// 그동안 write는 폼 화면(BuddyAddForm·PostWriteForm) 로드였고 진짜 쓰기(댓글 등록·신청 완료·발행)는
+// api로 묻혀 있었다. url 원문이 남아 있으니 다시 나눌 수 있다 — 보호조치 전후 비교가 과거와 이어져야
+// 한다. version 5와 나눈 것은 개발 서버가 5를 먼저 적용해 버린 DB가 있어서다.
+function applyVersion6(d: Database.Database): void {
+  d.exec(`
+    UPDATE naver_activity_log
+       SET kind = CASE WHEN path LIKE '%Async.naver' THEN 'api' ELSE 'doc' END
+     WHERE kind = 'write';
+
+    UPDATE naver_activity_log
+       SET kind = 'write'
+     WHERE COALESCE(method, '') <> 'OPTIONS'
+       AND (url LIKE 'https://apis.naver.com/commentBox/cbox/web_naver_create_json%'
+         OR url LIKE 'https://apis.naver.com/blogserver/like/v1/%'
+         OR url LIKE 'https://m.blog.naver.com/rego/BothBuddyInviteCompleteAsync.naver%'
+         OR url LIKE 'https://m.blog.naver.com/rego/BuddyAddCompleteAsync.naver%'
+         OR url LIKE 'https://blog.naver.com/RabbitWrite.naver%');
+  `);
 }
 
 // 네이버 접촉 로그 + 이상 사건 기록(2026-09-05).
@@ -605,6 +665,15 @@ function validateSchema(d: Database.Database, version: number): void {
   }
   if (version >= 3) {
     for (const [table, required] of Object.entries(VERSION_3_COLUMNS)) {
+      const actual = new Set((d.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((row) => row.name));
+      const missing = required.filter((column) => !actual.has(column));
+      if (missing.length > 0) {
+        throw new Error(`마이그레이션 검증 실패: ${table} 필수 컬럼 누락 (${missing.join(", ")})`);
+      }
+    }
+  }
+  if (version >= 5) {
+    for (const [table, required] of Object.entries(VERSION_5_COLUMNS)) {
       const actual = new Set((d.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((row) => row.name));
       const missing = required.filter((column) => !actual.has(column));
       if (missing.length > 0) {

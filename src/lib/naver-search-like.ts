@@ -1,7 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Frame } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
-import { naverSessionPath } from "./naver-session";
+import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
@@ -154,6 +154,8 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
     input.onEvent?.({ type: "summary", summary });
     return summary;
   } finally {
+    // 작업 직후 같은 브라우저로 세션 상태 1회 기록 — 보호조치 시점 좁히기(naver-session.ts).
+    await checkNaverSessionAfterJob(context, "neighbor-search-like");
     await browser.close().catch(() => {});
   }
 }

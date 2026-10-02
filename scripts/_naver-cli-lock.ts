@@ -4,10 +4,11 @@
 // 두 계정이 동시에 네이버를 건드린다. naver-operation-lock의 프로세스 간 표지로 서로를 확인하고,
 // 바쁘면 기다리지 않고 멈춘다 — 끝난 뒤 다시 실행하면 된다.
 import { NaverOperationBusyError, runNaverOperation } from "../src/lib/naver-operation-lock";
+import { runWithTrigger } from "../src/lib/run-trigger";
 
 export async function withNaverCliLock<T>(owner: string, label: string, task: () => Promise<T>): Promise<T> {
   try {
-    return await runNaverOperation(`cli:${owner}`, label, task);
+    return await runWithTrigger("cli", () => runNaverOperation(`cli:${owner}`, label, task));
   } catch (error) {
     if (error instanceof NaverOperationBusyError) {
       console.error(`[${owner}] ✖ ${error.message} 끝난 뒤 다시 실행하세요.`);

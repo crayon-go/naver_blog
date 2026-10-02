@@ -3,7 +3,7 @@ import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { ourBlogIds, requireBlogId } from "./blog-identity";
 import { db } from "./db";
-import { naverSessionPath } from "./naver-session";
+import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
 import { CommentSkippedError, hasCommentedOnPost, recordCommentAttempt, writeCommentOnce, type CommentPostInput } from "./neighbor-comment-attempt-history";
 import {
@@ -231,6 +231,8 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     input.onEvent?.({ type: "summary", summary });
     return summary;
   } finally {
+    // 작업 직후 같은 브라우저로 세션 상태 1회 기록 — 보호조치 시점 좁히기(naver-session.ts).
+    await checkNaverSessionAfterJob(context, "neighbor-comment");
     await browser.close().catch(() => {});
   }
 }
@@ -314,7 +316,8 @@ export async function collectMyBuddyIds(): Promise<string[]> {
       storageState: naverSessionPath(),
       ...desktopContextOptions(browser),
     });
-    attachNaverActivityLog(context, { module: "neighbor-comment" });
+    // 이웃 댓글이 아니라 수락 동기화의 접촉이다 — 10-01 명부 166회가 댓글로 잡혀 진단을 헷갈리게 했다.
+    attachNaverActivityLog(context, { module: "neighbor-accept-sync" });
     const page = await context.newPage();
     const buddies = await collectBuddyBlogIds(page, "added", ROSTER_MAX);
     return buddies.map((b) => b.blogId);

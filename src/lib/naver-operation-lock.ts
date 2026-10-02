@@ -34,6 +34,8 @@ export interface NaverOperationLease {
   reentrant: boolean;
   // 공유 락은 holders 카운트로 관리하므로 같은 lease의 이중 release가 카운트를 망치면 안 된다.
   released?: boolean;
+  // 이 lease를 요청한 작업. 공유 그룹에 얹힌 lease는 operation.owner가 먼저 잡은 작업이라 따로 둔다.
+  owner?: string;
 }
 
 declare global {
@@ -41,6 +43,8 @@ declare global {
 }
 
 const context = new AsyncLocalStorage<NaverOperation>();
+// 지금 코드가 어느 작업 안에서 도는지 — 접촉 로그의 job_kind 채우기용(2026-10-02).
+const ownerContext = new AsyncLocalStorage<string>();
 
 // 프로세스 간 표지(2026-09-27). 위 락은 대시보드 서버 메모리에만 있어서 터미널 스크립트
 // (npm run naver:login -- --account <key> 등)는 서버가 다른 계정으로 네이버를 조작 중인지 모르고,
@@ -148,7 +152,7 @@ export function tryAcquireNaverOperation(
   if (activeContext && globalThis.__naverOperation__ === activeContext) {
     // 작업 안에서 다른 계정 컨텍스트로 넘어가 네이버 작업을 잡으면 그 계정 작업이 이 락에 얹혀
     // 돌게 된다 — 재진입은 같은 계정일 때만 허용한다.
-    return activeContext.account === account ? { operation: activeContext, reentrant: true } : null;
+    return activeContext.account === account ? { operation: activeContext, reentrant: true, owner } : null;
   }
   reclaimStaleOperation(Date.now());
 
@@ -159,7 +163,7 @@ export function tryAcquireNaverOperation(
     if (opts?.sharedGroup && active.sharedGroup === opts.sharedGroup && active.account === account) {
       active.holders += 1;
       active.startedAt = Date.now();
-      return { operation: active, reentrant: false };
+      return { operation: active, reentrant: false, owner };
     }
     return null;
   }
@@ -176,7 +180,7 @@ export function tryAcquireNaverOperation(
   };
   globalThis.__naverOperation__ = operation;
   writeMarker(operation);
-  return { operation, reentrant: false };
+  return { operation, reentrant: false, owner };
 }
 
 export function releaseNaverOperation(lease: NaverOperationLease): void {
@@ -230,13 +234,20 @@ export async function runWithNaverOperation<T>(
   task: () => Promise<T>
 ): Promise<T> {
   if (lease.reentrant) return task();
-  return context.run(lease.operation, async () => {
-    try {
-      return await task();
-    } finally {
-      releaseNaverOperation(lease);
-    }
-  });
+  return context.run(lease.operation, () =>
+    ownerContext.run(lease.owner ?? lease.operation.owner, async () => {
+      try {
+        return await task();
+      } finally {
+        releaseNaverOperation(lease);
+      }
+    })
+  );
+}
+
+/** 지금 실행 중인 네이버 작업의 owner(예: "neighbor-search-like", "autopilot"). 작업 밖이면 null. */
+export function currentNaverOperationOwner(): string | null {
+  return ownerContext.getStore() ?? null;
 }
 
 export async function runNaverOperation<T>(

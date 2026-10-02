@@ -25,6 +25,8 @@ import { db } from "./db";
 import { logOperation } from "./operation-log";
 import { naverActivityByMinute, summarizeNaverActivity } from "./naver-activity-log";
 import { getCredentials } from "./naver-credentials";
+import { currentAccountKeyOrNull, listAccounts, runWithAccount } from "./account-context";
+import { countNaverWrites, listNaverWriteEvents, type NaverWriteType } from "./naver-write-events";
 
 export type NaverIncidentCode =
   | "protected" // 아이디 보호조치·이용 제한
@@ -179,42 +181,107 @@ export interface IncidentSnapshot {
   automationSchedules: Record<string, unknown>;
   recentOperations: { at: string; kind: string; status: string; message: string }[];
   lastSuccessfulTouch: { at: string; module: string; path: string } | null;
+  // 2026-10-02 추가 — 옛 스냅샷에는 없다.
+  // 이웃 작업 직후 세션 확인(naver-session.ts checkNaverSessionAfterJob) 최근 기록. "마지막으로 살아 있던
+  // 확인"과 "처음 끊긴 확인" 사이가 잠금 시점이다.
+  afterJobChecks?: { at: string; module: string; state: string }[];
+  // 같은 기기·IP의 다른 계정 24시간 활동 — 계정 간 동시·연속 활동이 위험 요인이었다(09-03 진단).
+  otherAccounts24h?: OtherAccountActivity[];
+}
+
+export interface OtherAccountActivity {
+  key: string;
+  touches: number;
+  writes: Record<NaverWriteType, number>;
+  firstWriteAt: string | null; // KST
+  lastWriteAt: string | null; // KST
 }
 
 function buildSnapshot(occurredAt: Date): IncidentSnapshot {
+  const untilIso = occurredAt.toISOString();
   const since24 = new Date(occurredAt.getTime() - 24 * 3600_000).toISOString();
   const since6 = new Date(occurredAt.getTime() - 6 * 3600_000).toISOString();
-  const since48 = sql(new Date(occurredAt.getTime() - 48 * 3600_000).toISOString());
+  const since48 = new Date(occurredAt.getTime() - 48 * 3600_000).toISOString();
 
-  const count = (sqlText: string): number => {
+  // 이력 테이블마다 KST/UTC가 달라 naver-write-events가 맞춰 센다(예전엔 전부 UTC로 잘라 9시간 어긋났다).
+  const writes = countNaverWrites(listNaverWriteEvents(since48, untilIso));
+  const attempts = (() => {
     try {
-      const row = db().prepare(sqlText).get(since48) as { n: number } | undefined;
+      const kstSince = new Date(Date.parse(since48) + 9 * 3600_000).toISOString().replace("T", " ").slice(0, 19);
+      const row = db()
+        .prepare(`SELECT COUNT(*) n FROM neighbor_comment_attempt_history WHERE attempted_at >= ?`)
+        .get(kstSince) as { n: number } | undefined;
       return row?.n ?? 0;
     } catch {
       return 0;
     }
-  };
+  })();
 
   return {
-    occurredAt: occurredAt.toISOString(),
-    activity24h: summarizeNaverActivity(since24, occurredAt.toISOString()),
-    activity6h: naverActivityByMinute(since6, occurredAt.toISOString()),
+    occurredAt: untilIso,
+    activity24h: summarizeNaverActivity(since24, untilIso),
+    activity6h: naverActivityByMinute(since6, untilIso),
     writeCounts48h: {
-      likes: count(`SELECT COUNT(*) n FROM neighbor_like_history WHERE liked_at >= ? AND status = 'liked'`),
-      neighborComments: count(`SELECT COUNT(*) n FROM neighbor_comment_history WHERE commented_at >= ?`),
-      searchComments: count(`SELECT COUNT(*) n FROM search_comment_history WHERE commented_at >= ?`),
-      requests: count(`SELECT COUNT(*) n FROM neighbor_request_history WHERE requested_at >= ?`),
-      commentAttempts: count(`SELECT COUNT(*) n FROM neighbor_comment_attempt_history WHERE attempted_at >= ?`),
-      publishes: count(`SELECT COUNT(*) n FROM publish_schedules WHERE submitted_at >= ?`),
+      likes: writes["search-like"] + writes["feed-like"],
+      searchLikes: writes["search-like"],
+      feedLikes: writes["feed-like"],
+      neighborComments: writes["neighbor-comment"],
+      searchComments: writes["search-comment"],
+      requests: writes.request,
+      commentAttempts: attempts,
+      publishes: writes.publish,
     },
     automationSchedules: readAutomationSchedules(),
     recentOperations: readRecentOperations(),
     lastSuccessfulTouch: readLastSuccessfulTouch(),
+    afterJobChecks: readAfterJobChecks(),
+    otherAccounts24h: readOtherAccounts(since24, untilIso),
   };
 }
 
-function sql(iso: string): string {
-  return iso.replace("T", " ").slice(0, 19);
+function readAfterJobChecks(): { at: string; module: string; state: string }[] {
+  try {
+    return (
+      db()
+        .prepare(
+          `SELECT touched_at AS at, module, note FROM naver_activity_log
+            WHERE note LIKE 'after-job:%' ORDER BY id DESC LIMIT 10`
+        )
+        .all() as { at: string; module: string; note: string }[]
+    ).map((row) => ({ at: row.at, module: row.module, state: row.note.slice("after-job:".length) }));
+  } catch {
+    return [];
+  }
+}
+
+function readOtherAccounts(sinceIso: string, untilIso: string): OtherAccountActivity[] {
+  const self = currentAccountKeyOrNull();
+  const out: OtherAccountActivity[] = [];
+  try {
+    for (const account of listAccounts()) {
+      if (account.key === self) continue;
+      try {
+        out.push(
+          runWithAccount(account, () => {
+            const events = listNaverWriteEvents(sinceIso, untilIso);
+            const touches = summarizeNaverActivity(sinceIso, untilIso).reduce((sum, b) => sum + b.count, 0);
+            return {
+              key: account.key,
+              touches,
+              writes: countNaverWrites(events),
+              firstWriteAt: events[0]?.at ?? null,
+              lastWriteAt: events.at(-1)?.at ?? null,
+            };
+          })
+        );
+      } catch {
+        // 그 계정 DB를 못 열면 건너뛴다.
+      }
+    }
+  } catch {
+    // 계정 레지스트리를 못 읽으면 다른 계정 정보 없이 남긴다.
+  }
+  return out;
 }
 
 function readAutomationSchedules(): Record<string, unknown> {

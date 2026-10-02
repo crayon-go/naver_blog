@@ -1,5 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
+import { checkNaverSessionAfterJob } from "./naver-session";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import fs from "node:fs/promises";
@@ -275,6 +276,8 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
   } finally {
     // 세션 파일은 여기서 다시 쓰지 않는다 — 컨텍스트마다 쿠키를 덮어쓰면 발행·하트 컨텍스트가 이 실행의
     // 쿠키를 물려받아 지문 교차가 생겼다(2026-09-03). 갱신은 로그인·발행 경로에만 맡긴다.
+    // 작업 직후 같은 브라우저로 세션 상태 1회 기록 — 보호조치 시점 좁히기(naver-session.ts).
+    await checkNaverSessionAfterJob(context, "neighbor-request");
     await browser.close().catch(() => {});
   }
 }
