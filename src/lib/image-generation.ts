@@ -19,6 +19,7 @@ import {
 } from "./job-registry";
 import { extractBodyHeadings, splitBodyByHeadings } from "./markdown";
 import { logOperation } from "./operation-log";
+import { reviewCompletionIssues } from "./topic-state";
 import { generateImagesStreaming, type ImageContext } from "./thumbnails";
 
 interface DraftRow {
@@ -39,6 +40,9 @@ export type StartImageGenerationResult =
 
 interface ImageGenerationOptions {
   onlyMissing?: boolean;
+  // 예약 등록 사전 점검이 '검토 완료인데 이미지가 빠진 글'을 스스로 고칠 때 쓴다(2026-10-02).
+  // 사람이 이미 검토를 끝낸 글이라, 빠진 이미지만 채워 조건이 다시 맞으면 검토 완료로 되돌린다.
+  restoreReviewDone?: boolean;
   generate?: typeof generateImagesStreaming;
 }
 
@@ -308,6 +312,9 @@ async function runImageJob(
 
     if (topic?.status === "thumbnailing") {
       conn.prepare("UPDATE topics SET status = 'review' WHERE id = ?").run(topic.id);
+    }
+    if (options.restoreReviewDone && topic && result.outcome !== "error" && reviewCompletionIssues(topic.id).length === 0) {
+      conn.prepare("UPDATE topics SET status = 'review_done' WHERE id = ? AND status IN ('review','thumbnailing')").run(topic.id);
     }
 
     logOperation({

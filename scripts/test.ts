@@ -293,6 +293,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "generation: reuses running draft and image jobs", fn: testGenerationJobReuse },
   { name: "images: resume generates only missing or invalid slots", fn: testImageResumeSlots },
   { name: "images: resume preserves partial progress after errors", fn: testImageResumeProgress },
+  { name: "images: preflight auto-fix restores review_done once missing images are filled", fn: testImageRestoreReviewDone },
   { name: "autopilot: recovers images before replenishing failed stock", fn: testAutopilotImageRecovery },
   { name: "generation: rejects invalid draft generation state", fn: testDraftGenerationStateGuard },
   { name: "autopilot: calls generation services without draft/image HTTP", fn: testAutopilotGenerationBoundary },
@@ -2671,7 +2672,7 @@ async function testImageResumeSlots() {
       for (const section of sections) {
         const name = `new-${section.sectionIndex}.jpg`;
         await fs.writeFile(path.join(dir, name), "generated");
-        yield { ...section, status: "done", imageUrl: url(name) };
+        yield { sectionIndex: section.sectionIndex, heading: section.heading, status: "done", imageUrl: url(name) };
       }
     };
     const result = startImageGeneration(draftId, { onlyMissing: true, generate });
@@ -2696,6 +2697,53 @@ async function testImageResumeSlots() {
     await waitForJobFinal(full.job);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(requested[1], [-1, 0, 1, 2, 3, 4], "manual full regeneration keeps its existing behavior");
+  } finally {
+    removeJob(jobKey("thumbnails", draftId));
+    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+  }
+}
+
+async function testImageRestoreReviewDone() {
+  // 예약 등록 점검이 검토 완료 글의 빠진 이미지를 스스로 채울 때: 채워지면 검토 완료로 돌아가야 다음 등록에 실린다.
+  const conn = db();
+  const { topicId, draftId, dir } = await createResumeFixture("review_done", ["정상", "파일 없음"]);
+  const url = (name: string) => `/api/drafts/${draftId}/thumbnails/images/${name}`;
+  try {
+    await fs.writeFile(path.join(dir, "cover.jpg"), "cover");
+    await fs.writeFile(path.join(dir, "body-0.jpg"), "body");
+    conn.prepare("INSERT INTO draft_body_images (draft_id, payload) VALUES (?, ?)").run(draftId, JSON.stringify({
+      images: [
+        { sectionIndex: -1, heading: "", status: "done", imageUrl: url("cover.jpg") },
+        { sectionIndex: 0, heading: "정상", status: "done", imageUrl: url("body-0.jpg") },
+        { sectionIndex: 1, heading: "파일 없음", status: "done", imageUrl: url("gone.jpg") },
+      ],
+    }));
+    assert.ok(reviewCompletionIssues(topicId).length > 0);
+    let fail = true;
+    const generate: NonNullable<NonNullable<Parameters<typeof startImageGeneration>[1]>["generate"]> = async function* (_context, sections) {
+      for (const section of sections) {
+        if (fail) {
+          yield { sectionIndex: section.sectionIndex, heading: section.heading, status: "failed", error: "테스트 실패" };
+          continue;
+        }
+        const name = `new-${section.sectionIndex}.jpg`;
+        await fs.writeFile(path.join(dir, name), "generated");
+        yield { sectionIndex: section.sectionIndex, heading: section.heading, status: "done", imageUrl: url(name) };
+      }
+    };
+    const failed = startImageGeneration(draftId, { onlyMissing: true, restoreReviewDone: true, generate });
+    assert.ok(failed.ok);
+    await waitForJobFinal(failed.job);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId), { status: "review" }, "still missing → stays in review");
+
+    fail = false;
+    const fixed = startImageGeneration(draftId, { onlyMissing: true, restoreReviewDone: true, generate });
+    assert.ok(fixed.ok);
+    await waitForJobFinal(fixed.job);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(reviewCompletionIssues(topicId), []);
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId), { status: "review_done" });
   } finally {
     removeJob(jobKey("thumbnails", draftId));
     conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
@@ -2733,7 +2781,7 @@ async function testImageResumeProgress() {
         for (const section of sections) {
           const name = `last-${section.sectionIndex}.jpg`;
           await fs.writeFile(path.join(dir, name), "last recovery");
-          yield { ...section, status: "done", imageUrl: url(name) };
+          yield { sectionIndex: section.sectionIndex, heading: section.heading, status: "done", imageUrl: url(name) };
         }
       },
     });
@@ -6105,7 +6153,7 @@ async function testNaverAccountIdentity() {
   assert.match(autoLogin, /readSessionStateWithoutAuth\(\)/);
   assert.match(autoLogin, /code: "account-mismatch"/);
   assert.doesNotMatch(autoLogin, /storageState: NAVER_SESSION_PATH/);
-  const manualLogin = await fs.readFile("scripts/naver-login.ts", "utf8");
+  const manualLogin = await fs.readFile("src/lib/naver-manual-login.ts", "utf8");
   assert.match(manualLogin, /matchNaverAccount\(finalUrl/);
   for (const source of [ensure, autoLogin, manualLogin]) {
     assert.doesNotMatch(source, /nidlogin\.logout/, "다른 프로젝트의 서버 세션까지 끊지 않는다");

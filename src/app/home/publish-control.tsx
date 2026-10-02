@@ -1,15 +1,16 @@
 "use client";
 
-import { apiFetch } from "@/lib/account-client";
+import { accountHref, apiFetch, useAccount } from "@/lib/account-client";
 import { useEffect, useRef, useState } from "react";
 import { consumeSseResponse } from "@/lib/sse-client";
 import { cn } from "@/lib/utils";
-import { Send } from "lucide-react";
+import { Send, X } from "lucide-react";
 import type { PublishCardProgress } from "./types";
 import { publishStepPercent } from "./publish-progress";
 import { formatScheduledAt } from "./topic-utils";
 import { publishReport, type PublishSummaryInput } from "@/lib/publish-summary";
 import { TOOLBAR_BUTTON } from "./toolbar-button";
+import { useManualNaverLogin } from "./use-manual-naver-login";
 
 // =================================
 // '발행' 버튼 — review_done 초안을 분배 + 네이버 예약등록까지 한 흐름으로.
@@ -22,15 +23,20 @@ interface PublishProgress {
   current?: { draft_id: number; title: string; scheduled_at: string };
 }
 
+interface PreflightCheck {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "down";
+  detail: string;
+  posts?: { draft_id: number; title: string; reason?: string }[];
+  action?: string;
+  fix?: "naver-login";
+}
+
 interface PublishPreflight {
   canPublish: boolean;
   pendingCount?: number;
-  checks: {
-    id: string;
-    label: string;
-    status: "ok" | "warn" | "down";
-    detail: string;
-  }[];
+  checks: PreflightCheck[];
   preview: {
     scheduled: { draft_id: number; title: string; scheduled_at: string }[];
     remaining: number;
@@ -52,6 +58,14 @@ export function PublishButton({
   const [checking, setChecking] = useState(false);
   const [progress, setProgress] = useState<PublishProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 점검 결과 중 보여줄 것(실패·자동 조치). 전엔 결과를 받아 놓고 "점검 실패 항목을 해결해주세요"만 띄웠다(2026-10-02).
+  const [preflightIssues, setPreflightIssues] = useState<{ blocked: boolean; checks: PreflightCheck[] } | null>(null);
+  // 로그인 창에서 로그인이 끝나면 사람 손 없이 예약 등록을 이어 간다.
+  const manualLogin = useManualNaverLogin(() => {
+    setPreflightIssues(null);
+    // 훅이 콜백을 매 렌더 최신으로 들고 있어 여기서 부르는 publish도 최신 상태를 본다.
+    void publish();
+  });
   // onPublished/onItemProgress는 렌더마다 새 함수일 수 있어 ref로 고정 — 마운트 effect deps 안정화.
   const cbRef = useRef({ onPublished, onItemProgress });
   useEffect(() => {
@@ -172,10 +186,14 @@ export function PublishButton({
     }
     setChecking(true);
     setError(null);
+    setPreflightIssues(null);
     let check: PublishPreflight;
     try {
       const res = await apiFetch("/api/publish/preflight", { cache: "no-store" });
-      if (!res.ok) throw new Error(`점검 실패: HTTP ${res.status}`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `점검 실패: HTTP ${res.status}`);
+      }
       check = (await res.json()) as PublishPreflight;
     } catch (err) {
       setChecking(false);
@@ -184,10 +202,12 @@ export function PublishButton({
     }
     setChecking(false);
 
+    const shown = check.checks.filter((c) => c.status === "down" || (c.status === "warn" && c.posts?.length));
     if (!check.canPublish) {
-      setError("예약 등록 전 점검 실패 항목을 먼저 해결해주세요.");
+      setPreflightIssues({ blocked: true, checks: shown });
       return;
     }
+    if (shown.length > 0) setPreflightIssues({ blocked: false, checks: shown });
 
     setRunning(true);
     setError(null);
@@ -240,11 +260,93 @@ export function PublishButton({
       {running && progress && (
         <PublishProgressPanel progress={progress} />
       )}
+      {preflightIssues && !running && (
+        <PreflightIssuesPanel
+          issues={preflightIssues}
+          manualLogin={manualLogin}
+          onClose={() => setPreflightIssues(null)}
+        />
+      )}
       {error && (
         <div className="absolute right-0 top-full z-30 mt-1 w-64 rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
           {error}
         </div>
       )}
+    </div>
+  );
+}
+
+function PreflightIssuesPanel({
+  issues,
+  manualLogin,
+  onClose,
+}: {
+  issues: { blocked: boolean; checks: PreflightCheck[] };
+  manualLogin: ReturnType<typeof useManualNaverLogin>;
+  onClose: () => void;
+}) {
+  const account = useAccount();
+  return (
+    <div
+      role={issues.blocked ? "alert" : "status"}
+      className="absolute right-0 top-full z-30 mt-1 w-[26rem] max-w-[calc(100vw-2rem)] rounded-md border bg-white p-3 text-[11px] shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <p className={cn("font-semibold", issues.blocked ? "text-red-700 dark:text-red-300" : "text-amber-700 dark:text-amber-300")}>
+          {issues.blocked ? "예약 등록을 시작하지 못했습니다" : "일부 글은 자동 조치하고 나머지를 등록합니다"}
+        </p>
+        <button type="button" onClick={onClose} aria-label="점검 결과 닫기" className="text-zinc-400 hover:text-zinc-600">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <ul className="mt-2 space-y-2.5">
+        {issues.checks.map((check) => (
+          <li key={check.id} className="space-y-1">
+            <div className="flex items-center gap-1.5">
+              <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", check.status === "down" ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300")}>
+                {check.status === "down" ? "막힘" : "자동 조치"}
+              </span>
+              <span className="font-semibold text-zinc-800 dark:text-zinc-200">{check.label}</span>
+            </div>
+            <p className="leading-relaxed text-zinc-600 dark:text-zinc-400">{check.detail}</p>
+            {check.posts && check.posts.length > 0 && (
+              <ul className="space-y-0.5 pl-2">
+                {check.posts.map((post) => (
+                  <li key={post.draft_id} className="leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    ·{" "}
+                    <a href={accountHref(account, `/edit/${post.draft_id}`)} className="font-medium text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200">
+                      {post.title}
+                    </a>
+                    {post.reason && <span> — {post.reason}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {check.action && (
+              <p className="rounded bg-zinc-50 p-1.5 leading-relaxed text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                <span className="font-semibold">해결 방법:</span> {check.action}
+              </p>
+            )}
+            {check.fix === "naver-login" && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={manualLogin.start}
+                  disabled={manualLogin.view.status === "running"}
+                  className="w-full rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  {manualLogin.view.status === "running" ? "Chrome 창에서 로그인 진행 중..." : "로그인 창 열기"}
+                </button>
+                {manualLogin.view.message && (
+                  <p className={cn("leading-relaxed", manualLogin.view.status === "failed" ? "text-red-700 dark:text-red-300" : "text-zinc-500")}>
+                    {manualLogin.view.message}
+                  </p>
+                )}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

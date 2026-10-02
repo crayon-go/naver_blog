@@ -116,7 +116,7 @@ function lockAutoLogin(reason: string, nowMs: number) {
   writeBackoff({ failures: Math.max(state.failures + 1, MAX_CONSECUTIVE_FAILURES), lastAttempt: nowMs, lockedReason: reason });
 }
 
-const MANUAL_UNLOCK_HINT = "네이버에 직접 로그인해 보호조치·인증을 해제한 뒤 npm run naver:login 으로 세션을 다시 저장하세요.";
+const MANUAL_UNLOCK_HINT = "대시보드의 '로그인 창 열기'(또는 npm run naver:login)로 직접 로그인해 보호조치·인증을 해제하면 세션이 다시 저장됩니다.";
 
 // 사람처럼 한 글자씩 입력(고정 간격 + 약간의 흔들림). page.type의 delay와 유사하나 명시적으로.
 async function humanType(page: import("playwright").Page, selector: string, text: string, nowMs: number) {

@@ -6,6 +6,7 @@ import { previewSchedules } from "@/lib/scheduler";
 import { resolveNaverCategoryNo } from "@/lib/naver-categories";
 import { ensureNaverSession } from "@/lib/ensure-naver-session";
 import { reviewCompletionIssues } from "@/lib/topic-state";
+import { startImageGeneration } from "@/lib/image-generation";
 import {
   naverConflictLabel,
   runWithNaverOperation,
@@ -14,11 +15,22 @@ import {
 
 type CheckStatus = "ok" | "warn" | "down";
 
+interface CheckPost {
+  draft_id: number;
+  title: string;
+  reason?: string;
+}
+
 interface CheckItem {
   id: string;
   label: string;
   status: CheckStatus;
   detail: string;
+  // 화면이 "어느 글이, 어떻게 하면 되는지"를 보여줄 수 있게 함께 싣는다(2026-10-02).
+  // 전엔 checks를 받아 놓고 '점검 실패 항목을 해결해주세요'만 띄워 무엇이 막혔는지 알 수 없었다.
+  posts?: CheckPost[];
+  action?: string;
+  fix?: "naver-login";
 }
 
 interface DraftCheckRow {
@@ -39,7 +51,7 @@ async function handleGET() {
     );
   }
   const conn = db();
-  const drafts = conn
+  const reviewDoneDrafts = conn
     .prepare(
       `SELECT d.id as draft_id, d.topic_id, d.title, d.body_md,
               t.category,
@@ -51,6 +63,32 @@ async function handleGET() {
        ORDER BY d.id ASC`
     )
     .all() as DraftCheckRow[];
+
+  // 검토 완료인데 발행 조건(제목·본문·이미지 파일)이 깨진 글은 배치 전체를 막지 않는다.
+  // 이 글만 검토로 내리고 이미지는 빠진 것만 다시 만든다 — 다 채워지면 검토 완료로 자동 복귀하고
+  // 다음 예약 등록(또는 자동 운전)에 실린다. 나머지 글은 그대로 진행한다(2026-10-02).
+  const autoFixed: CheckPost[] = [];
+  const drafts = reviewDoneDrafts.filter((draft) => {
+    const issues = reviewCompletionIssues(draft.topic_id);
+    if (issues.length === 0) return true;
+    const contentMissing = issues.some((issue) => issue.startsWith("초안 제목") || issue.startsWith("초안 본문"));
+    if (contentMissing) {
+      conn.prepare("UPDATE topics SET status = 'review' WHERE id = ? AND status = 'review_done'").run(draft.topic_id);
+      autoFixed.push({ draft_id: draft.draft_id, title: draft.title, reason: `${issues.join(" ")} 검토로 되돌렸습니다 — 초안을 열어 채워주세요.` });
+      return false;
+    }
+    const started = startImageGeneration(draft.draft_id, { onlyMissing: true, restoreReviewDone: true });
+    conn.prepare("UPDATE topics SET status = 'review' WHERE id = ? AND status = 'review_done'").run(draft.topic_id);
+    autoFixed.push({
+      draft_id: draft.draft_id,
+      title: draft.title,
+      reason: started.ok
+        ? `${issues.join(" ")} 빠진 이미지를 자동으로 다시 만드는 중 — 끝나면 검토 완료로 자동 복귀합니다.`
+        : `${issues.join(" ")} 이미지 자동 재생성을 시작하지 못했습니다(${started.error}) — 초안을 열어 이미지를 생성해주세요.`,
+    });
+    return false;
+  });
+
   const pending = conn
     .prepare(
       `SELECT COUNT(*) AS count
@@ -73,11 +111,20 @@ async function handleGET() {
   // (실제 발행 job도 ensureNaverSession을 쓰므로 사전 점검 기준을 동일하게 맞춘다.
   //  verifyNaverLogin만 쓰면 재로그인 가능한 상황인데도 점검이 실패로 막혔다.)
   const login = await runWithNaverOperation(lease, () => ensureNaverSession());
+  const protectedLock = !login.ok && /보호조치|이용 제한/.test(login.message);
   checks.push({
     id: "naver-session",
     label: "네이버 로그인",
     status: login.ok ? "ok" : "down",
     detail: login.reloggedIn ? `자동 재로그인 완료 — ${login.message}` : login.message,
+    ...(login.ok ? {} : {
+      fix: "naver-login" as const,
+      action: protectedLock
+        ? "네이버가 이 계정에 보호조치를 걸어 본인 확인 전까지는 자동 로그인이 막혀 있습니다(코드로 풀 수 없는 단계). " +
+          "'로그인 창 열기'를 누르면 이 컴퓨터에 Chrome 창이 뜹니다 — 거기서 로그인하고 네이버가 안내하는 보호조치 해제(본인 인증)를 마치면 " +
+          "세션이 저장되고 예약 등록이 자동으로 이어집니다."
+        : "'로그인 창 열기'를 눌러 뜨는 Chrome 창에서 직접 로그인하면 세션이 저장되고 예약 등록이 자동으로 이어집니다.",
+    }),
   });
 
   const reviewIssues = drafts.flatMap((draft) =>
@@ -92,10 +139,16 @@ async function handleGET() {
   checks.push({
     id: "review-quality",
     label: "검토 완료 조건",
-    status: reviewIssues.length > 0 ? "down" : "ok",
+    status: reviewIssues.length > 0 ? "down" : autoFixed.length > 0 ? "warn" : "ok",
     detail: reviewIssues.length > 0
       ? reviewIssues.slice(0, 3).join(" / ")
-      : drafts.length > 0 ? "모든 대상이 검토 완료 조건을 충족합니다." : "신규 검토 대상 없음",
+      : autoFixed.length > 0
+        ? `조건이 깨진 ${autoFixed.length}개는 자동 조치하고 이번 등록에서 뺐습니다. 나머지는 그대로 진행합니다.`
+        : drafts.length > 0 ? "모든 대상이 검토 완료 조건을 충족합니다." : "신규 검토 대상 없음",
+    ...(reviewIssues.length > 0 ? {
+      action: "이미 예약 대기(미등록)로 잡힌 글이라 자동으로 내릴 수 없습니다. 글 카드의 '예약 대기 취소'로 되돌린 뒤 초안을 열어 고쳐주세요.",
+    } : {}),
+    ...(autoFixed.length > 0 ? { posts: autoFixed } : {}),
   });
 
   checks.push({
@@ -106,7 +159,9 @@ async function handleGET() {
       ? `검토 완료 ${drafts.length}개${pendingCount > 0 ? `, 미처리 예약 ${pendingCount}개` : ""}`
       : pendingCount > 0
         ? `미처리 예약 ${pendingCount}개 재개 가능`
-        : "검토 완료 상태 초안이나 미처리 예약이 없습니다.",
+        : autoFixed.length > 0
+          ? "자동 조치한 글을 빼고 나니 지금 등록할 글이 없습니다. 이미지가 다 만들어지면 다시 눌러주세요."
+          : "검토 완료 상태 초안이나 미처리 예약이 없습니다.",
   });
 
   let categoryMapOk = true;
@@ -150,8 +205,12 @@ async function handleGET() {
     detail: !categoryMapOk
       ? "카테고리 매핑 파일을 읽을 수 없습니다. npm run naver:categories 실행 필요"
       : unmatched.length > 0
-        ? `매핑 없는 카테고리 ${unmatched.length}개(${[...new Set(unmatched.map((i) => i.category))].join(", ")}) — 네이버에 카테고리 생성 후 npm run naver:categories 실행 필요`
+        ? `매핑 없는 카테고리 ${unmatched.length}개(${[...new Set(unmatched.map((i) => i.category))].join(", ")})`
         : "모든 대상 카테고리 매핑 확인됨",
+    ...(!categoryMapOk || unmatched.length > 0 ? {
+      action: "네이버 블로그 관리에서 이 카테고리를 만든 뒤 터미널에서 npm run naver:categories를 실행하세요. 엉뚱한 카테고리에 올라가지 않게 자동 진행하지 않습니다.",
+      posts: unmatched.map((item) => ({ draft_id: item.draft_id, title: item.title, reason: item.category })),
+    } : {}),
   });
 
   const missingRepresentative = items.filter((item) => !item.images.representativeReady).length;
