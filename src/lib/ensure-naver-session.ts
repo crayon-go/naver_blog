@@ -21,7 +21,7 @@
 
 import { clearSessionAuthCookies, verifyNaverLogin } from "./naver-session";
 import { getCredentialStatus } from "./naver-credentials";
-import { autoLoginLockReason, runAutoLogin } from "./naver-auto-login";
+import { autoLoginLockReason, lockAutoLoginForProtection, runAutoLogin } from "./naver-auto-login";
 import { currentAccountKey } from "./account-context";
 
 export interface EnsureSessionResult {
@@ -44,6 +44,11 @@ const lastVerifyOkAt = new Map<string, number>();
 // 시작될 수 있다. 재로그인 이중 실행은 캡차·백오프를 부르므로 진행 중이면 그 결과를 공유한다.
 const inFlight = new Map<string, Promise<EnsureSessionResult>>();
 
+// 확인+재로그인은 정상이면 2분 안쪽이다. 브라우저가 멈추면 공유 promise에 붙은 작업이 전부 같이
+// 멈추고 네이버 락도 그만큼 잡혀 있으므로, 호출부는 이 시간이 지나면 실패로 받고 넘어간다.
+// 안쪽 작업은 계속 돌다 끝나면 inFlight에서 빠진다 — 그 사이 새 호출은 같은 promise에 붙는다(이중 로그인 방지).
+const ENSURE_SESSION_TIMEOUT_MS = 5 * 60_000;
+
 export async function ensureNaverSession(
   opts?: EnsureSessionOptions
 ): Promise<EnsureSessionResult> {
@@ -55,13 +60,30 @@ export async function ensureNaverSession(
     } catch {
       // 로그 콜백 실패 무시
     }
-    return shared;
+    return withEnsureTimeout(shared);
   }
   const promise = ensureNaverSessionInner(account, opts).finally(() => {
     inFlight.delete(account);
   });
   inFlight.set(account, promise);
-  return promise;
+  return withEnsureTimeout(promise);
+}
+
+async function withEnsureTimeout(promise: Promise<EnsureSessionResult>): Promise<EnsureSessionResult> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<EnsureSessionResult>((resolve) => {
+        timer = setTimeout(
+          () => resolve({ ok: false, reloggedIn: false, message: `세션 확인이 ${ENSURE_SESSION_TIMEOUT_MS / 60_000}분 안에 끝나지 않았습니다 — 잠시 뒤 다시 시도해주세요.` }),
+          ENSURE_SESSION_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function ensureNaverSessionInner(
@@ -100,6 +122,15 @@ async function ensureNaverSessionInner(
     lastVerifyOkAt.set(account, Date.now());
     step("세션 유효 — 작업을 시작합니다.");
     return { ok: true, message: "세션 유효.", reloggedIn: false };
+  }
+
+  // 1.2) 보호조치 화면 — 로그인을 넣으면 잠긴 계정에 신호만 더한다. 바로 잠그고 사유를 돌려준다.
+  // 대시보드는 이 잠금을 보고 '보호조치 해제됨' 확인을 띄운다.
+  if (verify.protected) {
+    lockAutoLoginForProtection(verify.detail);
+    const message = `자동 로그인 잠김 — ${verify.detail}`;
+    step(message);
+    return { ok: false, reloggedIn: false, message };
   }
 
   // 1.5) 다른 계정 세션 — 이 파일로 작업하지 않도록 인증 쿠키부터 지운다(기기 쿠키는 유지).

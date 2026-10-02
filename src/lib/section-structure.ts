@@ -2,14 +2,7 @@ import type {
   SectionStructurePlan,
   StructureArchetype,
 } from "./topic-universe";
-
-// 받침 유무로 조사를 고른다 — 고정 "가"/"를"은 "계란 콜레스테롤가"처럼 틀렸다(2026-09-25).
-// 한글로 끝나지 않는 주제(영문·숫자)는 판단하지 않고 받침 없는 쪽을 쓴다.
-function josa(subject: string, withFinal: string, withoutFinal: string): string {
-  const code = subject.trim().charCodeAt(subject.trim().length - 1) - 0xac00;
-  if (code < 0 || code > 11171) return withoutFinal;
-  return code % 28 === 0 ? withoutFinal : withFinal;
-}
+import { josa } from "./korean-josa";
 
 const PHASE_HEADINGS: Readonly<Record<string, (subject: string) => string>> = {
   문제: (subject) => `${subject}, 처음 막힌 지점`,
@@ -21,7 +14,7 @@ const PHASE_HEADINGS: Readonly<Record<string, (subject: string) => string>> = {
   계기: (subject) => `${subject}${josa(subject, "을", "를")} 다시 보게 된 계기`,
   과정: () => "직접 해보며 거친 과정",
   실수: () => "막상 해보니 드러난 실수",
-  증상: (subject) => `${subject}에서 먼저 보인 신호`,
+  증상: (subject) => `${subject}에서 먼저 눈에 띈 변화`,
   원인: () => "생활 속에서 짚어 본 원인",
   대응: () => "불편을 줄이려고 해본 대응",
   기대: (subject) => `${subject}에 처음 기대했던 점`,

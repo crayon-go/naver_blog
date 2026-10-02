@@ -23,10 +23,20 @@ export function requestAccountKey(req: Request): string | null {
   return req.headers.get(ACCOUNT_HEADER)?.trim() || null;
 }
 
+export function rejectCrossSite(req: Request): Response | null {
+  if (req.headers.get("sec-fetch-site") !== "cross-site") return null;
+  return Response.json({ error: "다른 사이트에서 보낸 요청은 받지 않습니다." }, { status: 403 });
+}
+
 export function withAccount<R extends Request, A extends unknown[], O extends Response>(
   handler: (req: R, ...args: A) => O | Promise<O>
 ): (req: R, ...args: A) => Promise<O | Response> {
   return async (req: R, ...args: A) => {
+    // 서버는 인증 없이 3200에 떠 있다 — 다른 사이트의 페이지가 브라우저를 시켜 발행·이웃 작업을
+    // 부르지 못하게, 브라우저가 붙이는 Sec-Fetch-Site가 cross-site면 거절한다(GET도 부수효과가 있다).
+    // 헤더가 없는 요청(curl·스크립트·테스트)은 그대로 둔다.
+    const crossSite = rejectCrossSite(req);
+    if (crossSite) return crossSite;
     const key = requestAccountKey(req);
     let account;
     if (key) {

@@ -60,6 +60,8 @@ import { collectPeerTopics } from "@/lib/peer-topics";
 import { activeEditorialFocus, focusSuggestionInstructions, isEditorialFocusTopic, selectEditorialFocus } from "@/lib/editorial-focus";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
+// 트렌드·시즌 예외도 넘지 못하는 검색량 하한(아래 탈락 B).
+const MIN_VOLUME_ANY = 30;
 
 // 데이터랩(Playwright) + 자동완성 + LLM이라 넉넉히.
 export const maxDuration = 180;
@@ -277,7 +279,9 @@ async function handlePOST(req: Request) {
     // 경쟁도+검색량 게이트 — 포트폴리오 선별 "이전"에 전 후보를 검사한다.
     // 과거에는 선별 후 조회라 기록용일 뿐이었다(저경쟁 선정 0건 실측, 2026-07 감사).
     //   탈락 A: 블로그탭 경쟁도 opportunityScore < 40 (트렌드 전략은 시의성이 무기라 예외)
-    //   탈락 B: 월간 검색량 10 미만 (아무도 안 찾는 키워드 — 트렌드도 예외 없음)
+    //   탈락 B: 월간 검색량 30 미만 (아무도 안 찾는 키워드 — 트렌드도 예외 없음)
+    //     검색광고는 10 미만을 "< 10"으로 줘 PC·모바일 각 5로 근사하므로 종전 하한 10은 둘 다 집계
+    //     미만인 키워드(합계 10)를 통과시켰다 — 트렌드 예외로 월 10건짜리 주제가 실제로 올라왔다(10-03 점검).
     //   탈락 C: 월간 검색량 500 미만 (트렌드 예외 — 시의성 키워드는 집계가 늦다).
     //     종전 하한 10은 사실상 무의미해 8월 발행의 41%가 월 500 미만 키워드였다(2026-08-31 실측).
     // fetch 실패(null)는 중립 취급해 통과시킨다 — 게이트가 데이터 장애로 전멸하는 것 방지.
@@ -304,7 +308,7 @@ async function handlePOST(req: Request) {
         rejected.push({ title: s.title, against: "(경쟁도)", reason: `경쟁 과열 ${competition.opportunityScore}점: ${competition.summary}` });
         continue;
       }
-      if (volume && volume.monthlyTotal < 10) {
+      if (volume && volume.monthlyTotal < MIN_VOLUME_ANY) {
         rejected.push({ title: s.title, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 없음` });
         continue;
       }

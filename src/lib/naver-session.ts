@@ -41,6 +41,8 @@ export interface VerifyNaverLoginResult {
   detail: string;
   // 로그인은 살아 있는데 이 블로그(NAVER_BLOG_ID)가 아닌 계정이면 "mismatch" — ok는 false다.
   account?: "match" | "mismatch" | "unknown";
+  // 보호조치 화면 — 자동 로그인을 시도하지 않고 잠근다(고객센터로만 풀린다).
+  protected?: boolean;
 }
 
 export async function verifyNaverLogin(): Promise<VerifyNaverLoginResult> {
@@ -70,15 +72,23 @@ export async function verifyNaverLogin(): Promise<VerifyNaverLoginResult> {
 
     // 만료 판정은 컨텍스트를 닫기 전에 — 살아 있던 세션이 끊긴 순간이 보호조치의 첫 신호라,
     // 그 화면을 증거로 남겨야 한다(2026-09-05). 닫은 뒤에는 page를 쓸 수 없다.
-    const expiredDetail = (() => {
-      if (/nid\.naver\.com\/nidlogin/.test(url)) return "네이버 로그인 만료. npm run naver:login 실행 필요";
-      if (!/naver\.com/.test(url)) return `예상하지 못한 URL: ${url}`;
-      // 리다이렉트는 없지만 "유효하지 않은 요청/로그인이 필요" 류 에러 본문이면 만료로 본다.
-      if (/유효하지 않은 요청|로그인이 필요|페이지를 찾을 수 없/.test(bodyText)) {
-        return "네이버 로그인 만료(에러 페이지). npm run naver:login 실행 필요";
-      }
-      return null;
-    })();
+    // 판정 기준은 작업 직후 확인·자동 로그인과 같은 classifyNaverSessionScreen — 전엔 여기만 보호조치
+    // 화면을 따로 보지 않아, nid 보호조치 안내로 튕겨도 naver.com 주소라 '세션 유효'로 통과했다(10-03 점검).
+    const screen = classifyNaverSessionScreen(url, bodyText);
+    if (screen === "protected") {
+      const detail = "네이버 보호조치/이용 제한 화면으로 이동했습니다.";
+      await recordNaverIncident({ code: "protected", detector: "naver-session/verifyNaverLogin", message: detail, page });
+      await context.close().catch(() => {});
+      return { ok: false, protected: true, detail };
+    }
+    const expiredDetail =
+      screen === "expired"
+        ? /nid\.naver\.com\/nidlogin/.test(url)
+          ? "네이버 로그인 만료. npm run naver:login 실행 필요"
+          : "네이버 로그인 만료(에러 페이지). npm run naver:login 실행 필요"
+        : screen === "unknown"
+          ? `예상하지 못한 URL: ${url}`
+          : null;
 
     if (expiredDetail) {
       await recordNaverIncident({

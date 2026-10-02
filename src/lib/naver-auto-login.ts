@@ -34,7 +34,7 @@ import { naverSessionPath, readSessionStateWithoutAuth } from "./naver-session";
 import { blogIdOrNull } from "./blog-identity";
 import { maskBlogId, matchNaverAccount } from "./naver-account-identity";
 import { sessionPath } from "./data-path";
-import { isNaverProtectionScreen } from "./naver-protection";
+import { classifyNaverSessionScreen, isNaverProtectionScreen } from "./naver-protection";
 
 
 const LOGIN_URL = "https://nid.naver.com/nidlogin.login";
@@ -115,6 +115,11 @@ export function autoLoginLockReason(): string | null {
 function lockAutoLogin(reason: string, nowMs: number) {
   const state = readBackoff();
   writeBackoff({ failures: Math.max(state.failures + 1, MAX_CONSECUTIVE_FAILURES), lastAttempt: nowMs, lockedReason: reason });
+}
+
+/** 세션 확인에서 보호조치 화면을 만났을 때 — 로그인을 넣어 보지 않고 바로 잠근다. */
+export function lockAutoLoginForProtection(detail: string) {
+  lockAutoLogin(`${detail} ${MANUAL_UNLOCK_HINT}`, Date.now());
 }
 
 // 보호조치는 네이버 고객센터를 통해서만 풀린다(2026-10-02 사용자 확인) — 코드·로그인 창으로는 못 푼다.
@@ -268,14 +273,11 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
     await page.waitForTimeout(2000);
     const finalUrl = page.url();
     const verifyBody = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
-    if (
-      /nid\.naver\.com\/nidlogin/.test(finalUrl) ||
-      !/naver\.com/.test(finalUrl) ||
-      /유효하지 않은 요청|로그인이 필요|페이지를 찾을 수 없/.test(verifyBody)
-    ) {
+    const finalScreen = classifyNaverSessionScreen(finalUrl, verifyBody);
+    if (finalScreen !== "alive") {
       // 로그인 폼은 통과했는데 내 블로그에 못 들어간다 — 07-21·07-24·07-25 잠금 때의 모양.
       // 보호조치로 세션이 바로 끊긴 경우가 대부분이라 자격증명 문제로 단정하지 않고 즉시 잠근다.
-      const protectedAfter = isNaverProtectionScreen(finalUrl, verifyBody);
+      const protectedAfter = finalScreen === "protected";
       const message = protectedAfter
         ? `로그인 직후 네이버 보호조치/이용 제한 화면으로 이동했습니다. ${MANUAL_UNLOCK_HINT}`
         : `로그인 후 내 블로그 접근에 실패했습니다(보호조치 또는 자격증명 문제). ${MANUAL_UNLOCK_HINT}`;
@@ -308,11 +310,7 @@ export async function runAutoLogin(opts: { nowMs: number; headed?: boolean }): P
     await page.waitForTimeout(2000);
     const recheckUrl = page.url();
     const recheckBody = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
-    if (
-      /nid\.naver\.com\/nidlogin/.test(recheckUrl) ||
-      !/naver\.com/.test(recheckUrl) ||
-      /유효하지 않은 요청|로그인이 필요|페이지를 찾을 수 없/.test(recheckBody)
-    ) {
+    if (classifyNaverSessionScreen(recheckUrl, recheckBody) !== "alive") {
       const message = `로그인은 통과했지만 ${Math.round(REVOKE_WATCH_MS / 1000)}초 뒤 세션이 회수됐습니다(보호조치 패턴). ${MANUAL_UNLOCK_HINT}`;
       lockAutoLogin(message, opts.nowMs);
       await recordNaverIncident({

@@ -178,7 +178,7 @@ export function listRewriteCandidates(
        FROM publish_schedules ps
        JOIN drafts d ON d.id = ps.draft_id
        JOIN topics t ON t.id = d.topic_id
-       LEFT JOIN keyword_volume_cache kv ON kv.keyword = REPLACE(COALESCE(t.keyword, d.title), ' ', '')
+       LEFT JOIN keyword_volume_cache kv ON kv.keyword = UPPER(REPLACE(COALESCE(t.keyword, d.title), ' ', ''))
        LEFT JOIN (
          SELECT draft_id, COUNT(*) AS checks, SUM(exposed) AS exposed
          FROM search_exposure_checks GROUP BY draft_id

@@ -1,5 +1,6 @@
 import { findFirstH2OutsideFences } from "./body-intro";
 import { greeting } from "./blog-identity";
+import { josa } from "./korean-josa";
 import { isInformationalIntent } from "./topic-strategy";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
 
@@ -598,12 +599,12 @@ export function buildFallbackStudioCandidates(context: ContentStudioContext): {
   const signal = profile?.signals?.[0] || "실제 과정";
   const leadEnds = [
     [`저는 ${detailOne}부터 직접 확인했습니다.`, `${detailTwo}에서 어떻게 달라지는지도 꼼꼼히 기록했어요.`, "생각보다 기대와 다른 부분도 있었습니다.", `${signal} 이야기를 중심으로 경험과 판단 기준을 정리해볼게요.`],
-    [`${detailOne}이 궁금해 제가 직접 기록했습니다.`, `${detailTwo}도 같은 조건에서 확인했어요.`, "좋았던 부분과 아쉬운 부분을 함께 남겼습니다.", `${signal} 이야기를 기준으로 제가 내린 판단을 이야기해볼게요.`],
-    ["저는 비슷한 정보가 많아 직접 비교했습니다.", `${detailOne}과 ${detailTwo}를 차례로 확인했어요.`, "과정에서 예상과 다른 부분도 발견했습니다.", `${signal} 이야기를 놓치지 않도록 경험 순서대로 정리해볼게요.`],
+    [`${detailOne}${josa(detailOne, "이", "가")} 궁금해 제가 직접 기록했습니다.`, `${detailTwo}도 같은 조건에서 확인했어요.`, "좋았던 부분과 아쉬운 부분을 함께 남겼습니다.", `${signal} 이야기를 기준으로 제가 내린 판단을 이야기해볼게요.`],
+    ["저는 비슷한 정보가 많아 직접 비교했습니다.", `${detailOne}${josa(detailOne, "과", "와")} ${detailTwo}${josa(detailTwo, "을", "를")} 차례로 확인했어요.`, "과정에서 예상과 다른 부분도 발견했습니다.", `${signal} 이야기를 놓치지 않도록 경험 순서대로 정리해볼게요.`],
   ];
   const combined = normalizedDuplicateKey(query).includes(normalizedDuplicateKey(entity)) || normalizedDuplicateKey(entity).includes(normalizedDuplicateKey(query))
     ? base
-    : `${query}와 ${entity}`;
+    : `${query}${josa(query, "과", "와")} ${entity}`;
   const hooks = [
     `${combined}, 직접 확인하게 된 계기가 있었어요.`,
     `${combined}, 어떤 기준이 맞을지 고민했어요.`,

@@ -294,6 +294,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       });
     } catch (error) {
       if (abortController.signal.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+      // 제목·인트로 후보 없이 본문만 쓴다 — 조용히 넘기면 fallback 비율이 왜 올랐는지 알 수 없다.
+      console.warn(`[draft] topic ${topic.id} 제목·인트로 후보 생성 실패, 본문 단독 생성으로 진행: ${error instanceof Error ? error.message : String(error)}`);
       studioSelection = null;
     }
     timings.studioMs = performance.now() - stageStartedAt;

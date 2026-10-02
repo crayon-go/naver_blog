@@ -25,13 +25,15 @@ interface NaverCategoryMap {
   categories: NaverCategory[];
 }
 
-// 계정마다 카테고리 번호가 다르다 — 파일 경로별로 캐시한다.
-const cache = new Map<string, NaverCategoryMap>();
+// 계정마다 카테고리 번호가 다르다 — 파일 경로별로 캐시한다. 서버를 켠 채 npm run naver:categories로
+// 파일을 다시 받으면 바로 반영되도록 수정 시각이 바뀌면 다시 읽는다.
+const cache = new Map<string, { mtimeMs: number; map: NaverCategoryMap }>();
 
 export function loadNaverCategoryMap(): NaverCategoryMap {
   const mapPath = dataPath("naver-category-map.json");
+  const mtimeMs = fs.existsSync(mapPath) ? fs.statSync(mapPath).mtimeMs : -1;
   const cached = cache.get(mapPath);
-  if (cached) return cached;
+  if (cached && cached.mtimeMs === mtimeMs) return cached.map;
   if (!fs.existsSync(mapPath)) {
     throw new Error(
       `네이버 카테고리 매핑이 없습니다: ${mapPath}\n` +
@@ -45,7 +47,7 @@ export function loadNaverCategoryMap(): NaverCategoryMap {
   if (expected && map.blogId && map.blogId.toLowerCase() !== expected) {
     throw new Error(`카테고리 매핑이 다른 블로그(${map.blogId}) 것입니다. 이 계정으로 \`npm run naver:categories\`를 다시 실행해주세요.`);
   }
-  cache.set(mapPath, map);
+  cache.set(mapPath, { mtimeMs, map });
   return map;
 }
 
@@ -97,11 +99,12 @@ export function resolveNaverCategoryNo(codeCategory: string): {
         reason: `child+parent '${byParent.name}'`,
       };
     }
-    // 그래도 못 고르면 첫 번째
+    // 이름이 같은 카테고리가 여럿인데 부모로도 못 가르면 고르지 않는다 — 첫 번째로 넘기면
+    // 엉뚱한 카테고리에 올라간다. 매핑 실패로 돌려 발행 전에 멈춘다.
     return {
-      categoryNo: candidates[0].categoryNo,
-      matched: true,
-      reason: `multi-child-fallback '${candidates[0].name}'`,
+      categoryNo: map.defaultCategoryNo,
+      matched: false,
+      reason: `같은 이름의 카테고리 ${candidates.length}개 '${candidates[0].name}' — 부모로 구분 불가`,
     };
   }
 

@@ -117,7 +117,8 @@ function splitForNaver(text: string): string[] {
   // 1) 문장 단위 분할 — 종결부호/한국어 종결어미 뒤 공백에서 자른다.
   //    닫는 따옴표/괄호까지 포함해서 끊는다.
   const sentences: string[] = [];
-  const re = /[^.!?。…]*(?:[.!?。…]+["'”’)\]】」』]*|$)/g;
+  //    숫자 사이 마침표(1.5배, 0.8mg)는 소수점이라 문장 끝으로 보지 않는다.
+  const re = /(?:[^.!?。…]|(?<=\d)\.(?=\d))*(?:[.!?。…]+["'”’)\]】」』]*|$)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const s = m[0].trim();

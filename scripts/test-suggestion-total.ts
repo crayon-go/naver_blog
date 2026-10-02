@@ -196,7 +196,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     assert.match(source, /added: insertedIds\.length,\s*ids: insertedIds,/);
     assert.doesNotMatch(source, /insertedIds\.slice|DELETE FROM topics|UPDATE topics/);
     assert.match(source, /matchesActiveSeason\(/);
-    assert.match(source, /volume\.monthlyTotal < 10/);
+    assert.match(source, /volume\.monthlyTotal < MIN_VOLUME_ANY/);
+    assert.match(source, /const MIN_VOLUME_ANY = 30;/);
     assert.match(source, /volume\.monthlyTotal < 500/);
     assert.match(source, /competition\.opportunityScore < 40/);
   } },

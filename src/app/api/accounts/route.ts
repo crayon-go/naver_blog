@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { addAccount, listAccounts, updateAccount, type Account } from "@/lib/account-context";
+import { rejectCrossSite } from "@/lib/account-route";
 
 // 블로그 계정 목록·추가·수정. 계정 자체를 다루므로 계정 컨텍스트(withAccount) 밖에서 돈다.
 // 기본 계정은 .env.local이 원본이라 여기서 바꾸지 않는다.
@@ -26,6 +27,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const crossSite = rejectCrossSite(req);
+  if (crossSite) return crossSite;
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   if (typeof body.blogId !== "string") return NextResponse.json({ error: "blogId가 필요합니다." }, { status: 400 });
   try {
@@ -42,6 +45,8 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
+  const crossSite = rejectCrossSite(req);
+  if (crossSite) return crossSite;
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   if (typeof body.key !== "string") return NextResponse.json({ error: "key가 필요합니다." }, { status: 400 });
   const text = (value: unknown) => (typeof value === "string" ? value : undefined);

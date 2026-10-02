@@ -29,6 +29,7 @@ import { readSessionStateWithoutAuth } from "../src/lib/naver-session";
 import { blogIdOrNull } from "../src/lib/blog-identity";
 import { maskBlogId, matchNaverAccount } from "../src/lib/naver-account-identity";
 import { sessionPath } from "../src/lib/data-path";
+import { classifyNaverSessionScreen } from "../src/lib/naver-protection";
 
 // 계정마다 세션 폴더가 따로다 — 추가 계정은 --account <key>로 고른다(_account-arg.ts).
 const SESSION_DIR = sessionPath();
@@ -87,16 +88,16 @@ async function main() {
   await page.goto(VERIFY_URL, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1500);
 
-  // 검증: 글쓰기 페이지 접근 후 nidlogin으로 튕기면 실패. 그 외(글쓰기 폼 또는
-  // 블로그 메인 등 blog.naver.com 도메인 안)이면 성공으로 간주.
+  // 검증: 자동 로그인·세션 확인과 같은 기준. 보호조치 화면이면 세션을 저장하지 않는다.
   const finalUrl = page.url();
-  const ok =
-    !/nid\.naver\.com\/nidlogin/.test(finalUrl) &&
-    /naver\.com/.test(finalUrl);
+  const finalBody = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
+  const screen = classifyNaverSessionScreen(finalUrl, finalBody);
 
-  if (!ok) {
+  if (screen !== "alive") {
     console.error(
-      `[naver-login] 검증 실패: 최종 URL = ${finalUrl}. 다시 시도해주세요.`
+      screen === "protected"
+        ? `[naver-login] 네이버 보호조치/이용 제한 화면입니다(${finalUrl}). 고객센터에서 해제한 뒤 다시 실행해주세요.`
+        : `[naver-login] 검증 실패: 최종 URL = ${finalUrl}. 다시 시도해주세요.`
     );
     await browser.close();
     process.exit(1);

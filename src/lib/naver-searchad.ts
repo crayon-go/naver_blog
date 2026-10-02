@@ -39,9 +39,10 @@ function signature(secret: string, timestamp: string, method: string, path: stri
   return crypto.createHmac("sha256", secret).update(`${timestamp}.${method}.${path}`).digest("base64");
 }
 
-// 검색광고 키워드 도구는 공백 없는 키워드만 받는다.
+// 검색광고 키워드 도구는 공백 없는 키워드만 받고, 영문은 대문자로 돌려준다("MCT오일").
+// 대문자로 맞추지 않으면 소문자 hint가 응답과 안 맞아 검색량 0으로 7일간 캐시된다.
 export function normalizeAdKeyword(keyword: string): string {
-  return keyword.replace(/\s+/g, "").trim();
+  return keyword.replace(/\s+/g, "").trim().toUpperCase();
 }
 
 function readCache(keywords: string[]): Map<string, KeywordVolume> {

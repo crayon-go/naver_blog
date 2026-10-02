@@ -96,7 +96,7 @@ export function buildTitleCandidates(input: {
   const candidates = unique([
     cleanTitle(input.title),
     intent === "benefit" ? `${base} 효능 부작용, 중년이 먹기 전 확인` : "",
-    intent === "cause" ? `${base} 원인 5가지, 그냥 넘기면 안 되는 신호` : "",
+    intent === "cause" ? `${base} 원인 5가지, 그냥 넘기면 안 되는 경우` : "",
     intent === "how_to" ? methodTitle : "",
     intent === "storage" ? `${base} 보관방법, 오래 두고 먹는 요령` : "",
     intent === "side_effect" ? `${base} 부작용과 주의할 사람 정리` : "",

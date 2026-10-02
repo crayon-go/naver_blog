@@ -5,7 +5,11 @@ import { migrateDatabase } from "@/lib/migrations";
 import { backfillTopicUniverse } from "@/lib/topic-universe-backfill";
 
 // 계정마다 DB 파일이 다르다 — 연결은 파일 경로별로 하나씩 열어 둔다.
-const connections = new Map<string, Database.Database>();
+// globalThis에 두는 이유: dev 핫리로드·라우트 번들마다 모듈이 다시 평가되면 연결이 계속 새로 열린다.
+declare global {
+  var __studioDbConnections__: Map<string, Database.Database> | undefined;
+}
+const connections = (globalThis.__studioDbConnections__ ??= new Map<string, Database.Database>());
 
 export function db(): Database.Database {
   if (process.env.NODE_ENV === "test" && !process.env.NAVER_BLOG_DATA_DIR) {
