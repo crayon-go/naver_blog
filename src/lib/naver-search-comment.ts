@@ -1,6 +1,6 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import {
   CommentBlockedError,
@@ -13,6 +13,7 @@ import {
 } from "./naver-neighbor-comment";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
+import { bindPageToDeadline, throwIfDeadlinePassed, withItemDeadline } from "./item-deadline";
 import { db } from "./db";
 import {
   SEARCH_COMMENT_BLOG_COOLDOWN_DAYS,
@@ -84,7 +85,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     browserGone = true;
   });
   // 데스크톱 단일 지문(2026-09-03) — browser-ua.ts 참고.
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await newContextOrClose(browser, {
     storageState: naverSessionPath(),
     ...desktopContextOptions(browser),
   });
@@ -154,10 +155,10 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       let result: { status: SearchCommentStatus; message: string; comment?: string; aiFailed?: boolean };
       let accountBlocked = false;
       try {
-        result = await withTimeout(
-          commentOnPost(context, postUrl, input.onEvent, post.blogId, post.logNo, keyword),
+        result = await withItemDeadline(
           90_000,
-          "댓글 처리 시간 초과"
+          () => new Error("댓글 처리 시간 초과"),
+          (deadline) => commentOnPost(context, postUrl, input.onEvent, post.blogId, post.logNo, keyword, deadline)
         );
       } catch (err) {
         result = { status: "failed", message: err instanceof Error ? err.message : String(err) };
@@ -241,9 +242,11 @@ async function commentOnPost(
   onEvent: ((event: SearchCommentEvent) => void) | undefined,
   blogId: string,
   logNo: string,
-  keyword: string
+  keyword: string,
+  deadline?: AbortSignal
 ): Promise<{ status: SearchCommentStatus; message: string; comment?: string; aiFailed?: boolean }> {
   const page = await context.newPage();
+  bindPageToDeadline(page, deadline);
   try {
     onEvent?.({ type: "step", message: `${blogId ?? ""}: 글 진입 및 댓글 작성` });
     await page.goto(postUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -266,6 +269,7 @@ async function commentOnPost(
     if (ai.note) onEvent?.({ type: "step", message: `${blogId ?? ""}: ${ai.note}` });
     onEvent?.({ type: "step", message: `${blogId ?? ""}: 선택 댓글(AI${ai.attempts > 1 ? `, 문구 겹쳐 ${ai.attempts}번째 생성` : ""}) - ${comment}` });
 
+    throwIfDeadlinePassed(deadline);
     try {
       await writeComment(page, comment, { source: "search", blogId, logNo, postUrl, keyword });
     } catch (err) {
@@ -277,20 +281,6 @@ async function commentOnPost(
     return { status: "commented", message: "댓글 등록 완료", comment };
   } finally {
     await page.close().catch(() => {});
-  }
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 

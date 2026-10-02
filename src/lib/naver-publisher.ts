@@ -25,7 +25,7 @@
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import fs from "node:fs/promises";
 import { normalizeNaverTags } from "./tags";
 import { sessionPath } from "./data-path";
@@ -80,6 +80,9 @@ export interface NaverPublishResult {
   // 디버그용 — 마지막 도달 단계
   lastStep: string;
   error?: string;
+  // 최종 '발행' 버튼을 누른 뒤에 오류가 났다 — 네이버에 이미 반영됐을 수 있어 실패로 돌리지 않는다.
+  // worker가 '확인 필요'(submitted_unverified)로 기록하고, 사용자가 네이버에서 확인한다.
+  unverified?: boolean;
 }
 
 export async function publishToNaver(input: NaverPublishInput): Promise<NaverPublishResult> {
@@ -93,21 +96,22 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
   }
 
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await newContextOrClose(browser, {
     storageState: sessionPath("naver.json"),
     // 공통 데스크톱 지문(1440×1100 — 날짜 캘린더 팝오버가 하단으로 잘리지 않을 높이).
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "publisher" });
 
-  const page = await context.newPage();
   let lastStep = "navigate";
+  let clickedFinal = false;
   const step = (value: string) => {
     lastStep = value;
     input.onStep?.(value);
   };
 
   try {
+    const page = await context.newPage();
     step("navigate");
     await page.goto(
       `https://blog.naver.com/PostWriteForm.naver?blogId=${input.blogId}`,
@@ -217,6 +221,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
 
     step("click-final-publish");
     await page.click("button[class*='confirm_btn__']", { timeout: 8000 });
+    clickedFinal = true;
 
     // 발행 후 URL 변경 또는 alert 대기.
     // 예약 발행은 글 URL로 이동하지 않는 경우가 많아 30초 URL 대기가 거의 순수 지연이 된다.
@@ -236,7 +241,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       }
     }
 
-    await context.storageState({ path: sessionPath("naver.json") });
+    await context.storageState({ path: sessionPath("naver.json") }).catch(() => {});
     await browser.close();
     return { ok: true, lastStep, url: resultUrl };
   } catch (err) {
@@ -246,6 +251,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     } catch {
       // ignore
     }
+    if (clickedFinal) return { ok: true, unverified: true, lastStep, error: `발행 버튼을 누른 뒤 오류: ${msg}` };
     return { ok: false, lastStep, error: msg };
   }
 }
@@ -1201,13 +1207,12 @@ export async function appendToExistingPost(
   }
 
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await newContextOrClose(browser, {
     storageState: sessionPath("naver.json"),
     ...desktopContextOptions(browser),
   });
   attachNaverActivityLog(context, { module: "publisher" });
 
-  const page = await context.newPage();
   let lastStep = "navigate";
   const step = (value: string) => {
     lastStep = value;
@@ -1215,6 +1220,7 @@ export async function appendToExistingPost(
   };
 
   try {
+    const page = await context.newPage();
     step("navigate");
     await page.goto(
       `https://blog.naver.com/PostWriteForm.naver?blogId=${input.blogId}&logNo=${encodeURIComponent(input.logNo)}`,

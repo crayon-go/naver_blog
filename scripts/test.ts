@@ -3640,6 +3640,16 @@ function testNeighborLikeHistory() {
   conn.prepare("DELETE FROM neighbor_like_history WHERE blog_id = ? AND log_no = ?").run("test_blog", "123456789");
   assert.equal(hasRecentLikeHistory("test_blog", "123456789"), false);
   recordLikeHistory({
+    source: "feed",
+    blogId: "test_blog",
+    logNo: "123456789",
+    postUrl: "https://blog.naver.com/test_blog/123456789",
+    status: "failed",
+    message: "공감 버튼 상태 확인 실패",
+  });
+  // 실패만 있으면 다음 실행에서 다시 시도할 수 있어야 한다.
+  assert.equal(hasRecentLikeHistory("test_blog", "123456789"), false);
+  recordLikeHistory({
     source: "search",
     blogId: "test_blog",
     logNo: "123456789",
@@ -6294,7 +6304,7 @@ function testDescribeSchedule() {
   assert.equal(rest.today.plannedAt, null);
 
   const late = describeSchedule({ ...base, hour: 23, minute: 45, dayPlanOffsetMin: 20 }, now);
-  assert.equal(late.today.plannedAt, "00:05", "자정을 넘기면 시각만 감는다");
+  assert.equal(late.today.plannedAt, "23:59", "자정을 넘기면 그날 23:59에 돈다(넘기면 영영 안 돌던 문제)");
 
   assert.equal(effectiveIntervalSeconds("neighbor-feed-like", 5), 5, "하한 없음 — 설정값 그대로(랜덤 0~10초는 러너가 얹는다)");
   assert.equal(effectiveIntervalSeconds("neighbor-request", 10), 10);

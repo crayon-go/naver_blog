@@ -1,10 +1,11 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { ourBlogIds, requireBlogId } from "./blog-identity";
 import { db } from "./db";
 import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
+import { bindPageToDeadline, throwIfDeadlinePassed, withItemDeadline } from "./item-deadline";
 import { CommentSkippedError, hasCommentedOnPost, recordCommentAttempt, writeCommentOnce, type CommentPostInput } from "./neighbor-comment-attempt-history";
 import {
   DEFAULT_FRESH_SHARE,
@@ -86,7 +87,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     browserGone = true;
   });
   // 데스크톱 단일 지문(2026-09-03) — 모든 자동화가 같은 UA·뷰포트를 쓴다. 자세한 배경은 browser-ua.ts.
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await newContextOrClose(browser, {
     storageState: naverSessionPath(),
     ...desktopContextOptions(browser),
   });
@@ -136,10 +137,10 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
 
       let posted = false;
       try {
-        const result = await withTimeout(
-          processBuddyLatestPost(context, buddy.blogId, buddy.url, input.onEvent),
+        const result = await withItemDeadline(
           90_000,
-          "댓글 처리 시간 초과"
+          () => new CommentTimeoutError("댓글 처리 시간 초과"),
+          (deadline) => processBuddyLatestPost(context, buddy.blogId, buddy.url, input.onEvent, deadline)
         );
         if (result.status === "commented") {
           summary.commented++;
@@ -164,10 +165,10 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         }
       } catch (err) {
         summary.failed++;
-        // 시간 초과는 processBuddyLatestPost 내부 기록을 타지 못한다. 여기서 남기지 않으면
-        // 그 이웃은 '미방문'으로 남아 순회 큐 맨 앞에 영구히 머문다.
-        if (err instanceof CommentTimeoutError) {
-          recordCommentAttempt({ source: "neighbor", blogId: buddy.blogId, status: "failed", message: err.message });
+        // 시간 초과·글 탐색 중 예외는 processBuddyLatestPost 내부 기록을 타지 못한다. 여기서 남기지
+        // 않으면 그 이웃은 '미방문'으로 남아 순회 큐 맨 앞에 영구히 머문다.
+        if (!(err instanceof Error && attemptRecordedErrors.has(err))) {
+          recordCommentAttempt({ source: "neighbor", blogId: buddy.blogId, status: "failed", message: err instanceof Error ? err.message : String(err) });
         }
         input.onEvent?.({
           type: "result",
@@ -404,11 +405,13 @@ async function processBuddyLatestPost(
   context: BrowserContext,
   blogId: string,
   buddyUrl: string,
-  onEvent?: (event: NeighborCommentEvent) => void
+  onEvent?: (event: NeighborCommentEvent) => void,
+  deadline?: AbortSignal
 ): Promise<{ status: NeighborCommentStatus; message: string; postUrl?: string; aiFailed?: boolean }> {
-  // 과거 headed 모드에서 페이지를 60초 열어두는 동작은 withTimeout(60초)과 충돌해
+  // 과거 headed 모드에서 페이지를 60초 열어두는 동작은 시간 제한(60초)과 충돌해
   // '건너뜀'이 전부 '시간 초과 실패'로 보고되는 버그가 있어 제거했다.
   const page = await context.newPage();
+  bindPageToDeadline(page, deadline);
   try {
     onEvent?.({ type: "step", message: `${blogId}: 모바일 블로그 접속 및 최신글 탐색` });
     const latest = await findLatestPost(page, blogId, buddyUrl);
@@ -459,6 +462,7 @@ async function processBuddyLatestPost(
     if (ai.note) onEvent?.({ type: "step", message: `${blogId}: ${ai.note}` });
     onEvent?.({ type: "step", message: `${blogId}: 선택 댓글(AI${ai.attempts > 1 ? `, 문구 겹쳐 ${ai.attempts}번째 생성` : ""}) - ${comment}` });
     onEvent?.({ type: "step", message: `${blogId}: 댓글 등록` });
+    throwIfDeadlinePassed(deadline);
     try {
       await writeComment(page, comment, { source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url });
     } catch (err) {
@@ -467,6 +471,7 @@ async function processBuddyLatestPost(
         return { status: "skipped", message: err.message, postUrl: post.url };
       }
       recordCommentAttempt({ source: "neighbor", blogId, logNo: post.logNo, postUrl: post.url, status: "failed", message: err instanceof Error ? err.message : String(err) });
+      if (err instanceof Error) attemptRecordedErrors.add(err);
       // CommentBlockedError도 이력을 남긴 뒤 그대로 전파 — 메인 루프가 즉시 중단한다.
       throw err;
     }
@@ -646,6 +651,9 @@ export class CommentBlockedError extends Error {}
 // 이웃 1명 처리가 제한 시간을 넘긴 경우 — 내부 이력 기록을 타지 못하므로 호출부가 대신 남긴다.
 export class CommentTimeoutError extends Error {}
 
+// 등록 단계에서 이미 시도 이력을 남긴 예외 — 메인 루프가 같은 실패를 한 번 더 기록하지 않게 한다.
+const attemptRecordedErrors = new WeakSet<Error>();
+
 // 네이버 다이얼로그 문구 분류.
 // - 계정 한도/차단(중단): "이미 제한된 개수의 글을 등록하여 더이상 등록할 수 없습니다",
 //   로그인 만료, 스팸 필터에 의한 계정 차단.
@@ -784,20 +792,6 @@ function saveCommentHistory(blogId: string, postUrl: string, postLogNo: string |
          commented_at = datetime('now')`
     )
     .run(blogId, postLogNo, postUrl, postPublishedAt, commentText);
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new CommentTimeoutError(message)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 function throwIfAborted(signal?: AbortSignal) {

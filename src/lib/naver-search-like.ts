@@ -1,6 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Frame } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
-import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
 import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
@@ -62,7 +62,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
   const summary: SearchLikeSummary = { visited: 0, liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 };
   const intervalSeconds = input.intervalSeconds ?? DEFAULT_LIKE_INTERVAL_SECONDS;
   const browser: Browser = await chromium.launch(chromiumLaunchOptions(!input.headed));
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await newContextOrClose(browser, {
     storageState: naverSessionPath(),
     ...desktopContextOptions(browser),
   });

@@ -107,6 +107,11 @@ export async function runScheduledRegistrations(
      SET status='submitted', naver_post_url=?, error_message=NULL, submitted_at=datetime('now')
      WHERE id=?`
   );
+  const updateUnverified = conn.prepare(
+    `UPDATE publish_schedules
+     SET status='submitted_unverified', naver_post_url=?, error_message=?, submitted_at=datetime('now')
+     WHERE id=?`
+  );
   const updateFail = conn.prepare(
     `UPDATE publish_schedules
      SET status='failed', error_message=?
@@ -250,7 +255,29 @@ export async function runScheduledRegistrations(
         }),
       });
 
-      if (result.ok) {
+      if (result.ok && result.unverified) {
+        // 최종 버튼은 눌렸다 — 다시 등록하면 중복 글이 생길 수 있어 '확인 필요'로 남긴다.
+        // 주제는 예약 상태를 유지하고, 사용자가 네이버 예약 목록에서 확인 후 정리한다.
+        updateUnverified.run(result.url ?? null, result.error ?? null, it.schedule_id);
+        logOperation({
+          kind: "publish",
+          status: "warn",
+          message: `네이버 예약 등록 확인 필요: ${it.draft_title} — 발행 버튼은 눌렸지만 결과를 확인하지 못했습니다.`,
+          topicId: it.topic_id,
+          draftId: it.draft_id,
+          scheduleId: it.schedule_id,
+          detail: { error: result.error, lastStep: result.lastStep },
+        });
+        summary.failed++;
+        hooks.onItemDone?.({
+          schedule_id: it.schedule_id,
+          draft_id: it.draft_id,
+          ok: false,
+          error: `확인 필요: ${result.error ?? "결과 미확인"}`,
+        });
+        // 세션 오류 문구가 섞여도 재로그인은 하지 않는다 — 버튼을 누른 뒤의 브라우저 종료 등은 세션 문제가 아니다.
+        if (await shouldStopBatch("", ++consecutiveFailures)) break;
+      } else if (result.ok) {
         updateOk.run(result.url ?? null, it.schedule_id);
         // 관련글로 노출된 글들의 분배 카운트 +1 (다음 발행 때 적게 쓰인 글이 우선됨).
         recordRelatedLinkUsage(usedDraftIds);

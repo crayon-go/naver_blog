@@ -58,20 +58,22 @@ export function recoverStaleStateOnBoot(): { recoveredTopics: number; recoveredS
     )
     .all() as ProcessingScheduleRow[];
 
+  // 등록 중에 서버가 꺼졌다면 최종 버튼까지 눌렸는지 알 수 없다. 'pending'으로 되돌리면 다음 실행에서
+  // 같은 글이 한 번 더 예약될 수 있어 '확인 필요'로 남긴다(10-03 점검) — 사용자가 네이버 예약 목록을 보고 정리한다.
   const updateSchedule = conn.prepare(
     `UPDATE publish_schedules
-     SET status = 'pending', error_message = NULL
+     SET status = 'submitted_unverified', error_message = ?
      WHERE id = ? AND status = 'processing'`
   );
   for (const item of schedules) {
-    updateSchedule.run(item.id);
+    updateSchedule.run("등록 중 서버가 재시작되어 결과를 확인하지 못했습니다.", item.id);
     logOperation({
       kind: "publish",
       status: "warn",
-      message: `서버 기동: stale 발행 processing 상태 자동 복구: ${item.title}`,
+      message: `서버 기동: 등록 중이던 예약을 '확인 필요'로 표시 — 네이버 예약 목록에서 확인해주세요: ${item.title}`,
       draftId: item.draft_id,
       scheduleId: item.id,
-      detail: { from: "processing", to: "pending", scheduledAt: item.scheduled_at },
+      detail: { from: "processing", to: "submitted_unverified", scheduledAt: item.scheduled_at },
     });
   }
 

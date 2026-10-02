@@ -10,8 +10,10 @@ import { reviewCompletionIssues } from "@/lib/topic-state";
 import { startImageGeneration } from "@/lib/image-generation";
 import {
   naverConflictLabel,
+  releaseNaverOperation,
   runWithNaverOperation,
   tryAcquireNaverOperation,
+  type NaverOperationLease,
 } from "@/lib/naver-operation-lock";
 
 type CheckStatus = "ok" | "warn" | "down";
@@ -53,6 +55,17 @@ async function handleGET() {
       { status: 409 }
     );
   }
+  // 아래 DB 조회·자동 조치에서 예외가 나면 잠금이 2시간 동안 남아 모든 네이버 작업이 막힌다.
+  // runWithNaverOperation에 넘기기 전까지는 여기서 직접 풀어 준다.
+  try {
+    return await runPreflight(lease);
+  } catch (err) {
+    releaseNaverOperation(lease);
+    throw err;
+  }
+}
+
+async function runPreflight(lease: NaverOperationLease) {
   const conn = db();
   const reviewDoneDrafts = conn
     .prepare(
@@ -63,6 +76,7 @@ async function handleGET() {
        JOIN topics t ON t.id = d.topic_id
        LEFT JOIN draft_body_images dbi ON dbi.draft_id = d.id
        WHERE t.status = 'review_done'
+         AND d.id = (SELECT MAX(id) FROM drafts WHERE topic_id = d.topic_id)
        ORDER BY d.id ASC`
     )
     .all() as DraftCheckRow[];

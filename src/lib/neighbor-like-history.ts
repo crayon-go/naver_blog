@@ -30,12 +30,15 @@ export function normalizePostIdentity(rawUrl: string): { blogId: string; logNo: 
   };
 }
 
+// 실패한 시도는 이력으로 치지 않는다 — 일시적인 로딩 실패로 그 글을 30일간 막고, 새로고침 뒤
+// 재시도에서도 방금 남긴 실패 이력 때문에 건너뛰던 문제(10-03 점검). liked_at은 localtime으로 저장된다.
 export function hasRecentLikeHistory(blogId: string, logNo: string, days = 30): boolean {
   const row = db()
     .prepare(
       `SELECT 1 FROM neighbor_like_history
        WHERE blog_id = ? AND log_no = ?
-         AND liked_at >= datetime('now', ?)
+         AND status <> 'failed'
+         AND liked_at >= datetime('now', 'localtime', ?)
        LIMIT 1`
     )
     .get(blogId, logNo, `-${days} days`);

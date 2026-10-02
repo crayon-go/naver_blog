@@ -236,7 +236,7 @@ export interface AutomationScheduleView extends AutomationSchedule {
 export function describeSchedule(schedule: AutomationSchedule, now: Date = new Date()): AutomationScheduleView {
   const today = todayLocal(now);
   const planned = schedule.dayPlanDate === today;
-  const plannedMinutes = (schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin) % (24 * 60);
+  const plannedMinutes = plannedStartMinutes(schedule);
   const countBase = baseTargetCount(schedule.kind, schedule.params);
   const intervalConfigured = effectiveIntervalSeconds(schedule.kind, schedule.params.intervalSeconds);
   return {
@@ -295,6 +295,11 @@ function hhmm(minutesOfDay: number): string {
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 }
 
+// 설정 시각 + 오늘 지연. 23:40 이후 설정에 지연이 붙어 자정을 넘기면 그날 끝내 돌지 않으므로 23:59에서 멈춘다.
+function plannedStartMinutes(schedule: AutomationSchedule): number {
+  return Math.min(schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin, 24 * 60 - 1);
+}
+
 function todayLocal(now: Date = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
@@ -309,7 +314,8 @@ async function tickSchedules() {
   // 로그만 쌓이고 키워드만 소진된다. 그쪽이 끝난 뒤 tick에서 시작한다(예정 시각은 지났으니 곧바로).
   if (inFlightEntries().size > 0) return;
   if (SCHEDULE_KINDS.some((k) => getJob(neighborJobKey(k))?.status === "running")) return;
-  if (currentNaverBlocker()?.account) return;
+  // 같은 계정의 발행·자동 운전(배타 락)도 마찬가지 — 계정을 가리지 않고 끝날 때까지 미룬다.
+  if (currentNaverBlocker()) return;
   const account = currentAccountKey();
 
   for (const kind of SCHEDULE_KINDS) {
@@ -323,7 +329,7 @@ async function tickSchedules() {
       if (schedule.dayPlanRest) continue;
     }
     if (schedule.dayPlanRest) continue;
-    const plannedMinutes = schedule.hour * 60 + schedule.minute + schedule.dayPlanOffsetMin;
+    const plannedMinutes = plannedStartMinutes(schedule);
     if (nowMinutes < plannedMinutes) continue;
 
     // 예정 시각에 서버가 꺼져 있었으면 뒤늦게 돌리지 않고 오늘은 소진 처리한다.
@@ -431,11 +437,13 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
   try {
     await runScheduleJob(kind, params, today, targetBase);
   } catch (err) {
-    logOperation({
-      kind: "neighbor",
-      status: "failed",
-      message: `자동실행(${kindLabel(kind)}) 실패: ${err instanceof Error ? err.message : String(err)}`,
-    });
+    if (!(err instanceof JobEndedUnsuccessfullyError)) {
+      logOperation({
+        kind: "neighbor",
+        status: "failed",
+        message: `자동실행(${kindLabel(kind)}) 실패: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
     return;
   }
 
@@ -563,6 +571,11 @@ function runScheduleJob(
     });
 
     // job 종료를 감지하되 실패/취소는 자동실행 실패로 기록한다.
-    waitForJobFinal(result.job!).then(() => resolve()).catch(reject);
+    waitForJobFinal(result.job!)
+      .then(() => resolve())
+      .catch((err) => reject(new JobEndedUnsuccessfullyError(err instanceof Error ? err.message : String(err))));
   });
 }
+
+// job이 시작된 뒤 실패·취소로 끝난 경우 — 실패 로그는 neighbor-job이 이미 남겼다.
+class JobEndedUnsuccessfullyError extends Error {}

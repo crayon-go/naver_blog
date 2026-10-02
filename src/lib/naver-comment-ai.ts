@@ -80,7 +80,11 @@ export async function generateAiComment(snippet: PostSnippet, avoid: string[] = 
               : ""),
         },
       ],
-    });
+    },
+      // 댓글 1건은 항목 제한(90초) 안에서 최대 5번 다시 만든다. SDK 기본값(10분·재시도 2회)이면
+      // 한 번만 걸려도 항목 제한을 넘기므로 호출마다 짧게 끊는다(10-03 점검).
+      { timeout: 25_000, maxRetries: 1 }
+    );
     const text = res.content
       .filter((block) => block.type === "text")
       .map((block) => (block as { text: string }).text)

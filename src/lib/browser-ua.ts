@@ -17,7 +17,7 @@
 //
 // 배경(2026-07 감사): "Chrome/130.0.0.0" 하드코딩이 9곳에 있었는데 sec-ch-ua는 실버전이
 // 나가 UA(130) ↔ 힌트(148) 불일치가 봇 시그니처로 남았다. 실제 버전으로 UA를 만들면 자동 일치.
-import type { Browser, LaunchOptions } from "playwright";
+import type { Browser, BrowserContext, BrowserContextOptions, LaunchOptions } from "playwright";
 
 // 모든 자동화 컨텍스트가 공유하는 단일 데스크톱 지문(2026-09-03).
 //
@@ -48,6 +48,17 @@ export function desktopContextOptions(browser: Browser) {
     viewport: { ...DESKTOP_VIEWPORT },
     userAgent: desktopUserAgent(browser),
   };
+}
+
+// launch 직후 newContext가 실패하면(깨진 세션 파일 등) 호출부 try/finally에 들어가기 전이라
+// Chrome 프로세스가 남는다. 컨텍스트를 못 만들면 브라우저를 닫고 다시 던진다.
+export async function newContextOrClose(browser: Browser, options: BrowserContextOptions): Promise<BrowserContext> {
+  try {
+    return await browser.newContext(options);
+  } catch (err) {
+    await browser.close().catch(() => {});
+    throw err;
+  }
 }
 
 export function desktopUserAgent(browser: Browser): string {

@@ -1,7 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { checkNaverSessionAfterJob } from "./naver-session";
-import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
+import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import fs from "node:fs/promises";
 import { createSearchFeeder, fetchLatestPostDate, gotoMobileSearch } from "./naver-search-feeder";
@@ -12,6 +12,7 @@ import {
   todayRequestCount,
 } from "./neighbor-job";
 import { isSafeCommentText } from "./neighbor-template-quality";
+import { bindPageToDeadline, throwIfDeadlinePassed, withItemDeadline } from "./item-deadline";
 import { INTERVAL_JITTER_MS, pickIntervalMs, waitEvent, waitInterval, type WaitEvent } from "./automation-interval";
 import { sessionPath } from "./data-path";
 
@@ -100,7 +101,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
   // 데스크톱 단일 지문(2026-09-03). m.blog 페이지는 데스크톱 UA로도 그대로 렌더된다 — 검색 하트가 이미
   // 이 조합(1440 데스크톱 + m.blog 검색)으로 동작해 왔다. iPhone UA·isMobile 조합은 sec-ch-ua와
   // 어긋나는 가짜 지문이었다.
-  const context: BrowserContext = await browser.newContext({
+  const context: BrowserContext = await newContextOrClose(browser, {
     storageState: sessionPath("naver.json"),
     ...desktopContextOptions(browser),
   });
@@ -209,10 +210,10 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
 
       try {
         const messageText = messages[Math.floor(Math.random() * messages.length)];
-        const handled = await withTimeout(
-          processMobileBuddyAdd(context, blogId, effectiveGroup, messageText),
+        const handled = await withItemDeadline(
           45_000,
-          "서로이웃 신청 처리 시간 초과"
+          () => new Error("서로이웃 신청 처리 시간 초과"),
+          (deadline) => processMobileBuddyAdd(context, blogId, effectiveGroup, messageText, deadline)
         );
         result = handled.status;
         message = handled.message;
@@ -279,20 +280,6 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     // 작업 직후 같은 브라우저로 세션 상태 1회 기록 — 보호조치 시점 좁히기(naver-session.ts).
     await checkNaverSessionAfterJob(context, "neighbor-request");
     await browser.close().catch(() => {});
-  }
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -418,9 +405,11 @@ async function processMobileBuddyAdd(
   context: BrowserContext,
   blogId: string,
   groupName: string,
-  message: string
+  message: string,
+  deadline?: AbortSignal
 ): Promise<{ status: NeighborResultStatus; message: string }> {
   const page = await context.newPage();
+  bindPageToDeadline(page, deadline);
   // 안내("이미 추가한 이웃" 등)는 probe 실측상 본문 레이어로 뜨지만,
   // 혹시 native alert/confirm으로 뜨는 경우도 메시지를 수집해 분류에 활용한다.
   const dialogMessages: string[] = [];
@@ -466,6 +455,7 @@ async function processMobileBuddyAdd(
     await selectMutualNeighbor(page);
     await selectGroup(page, groupName);
     await fillRequestMessage(page, message);
+    throwIfDeadlinePassed(deadline);
     await clickConfirmButton(page);
     await page.waitForTimeout(1800);
 
