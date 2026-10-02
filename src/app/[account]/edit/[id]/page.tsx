@@ -223,7 +223,10 @@ export default function EditPage({ params }: { params: Promise<{ account: string
           tistory_category: draft.tistory_category,
         }),
       });
-      if (!res.ok) throw new Error(`저장 실패: HTTP ${res.status}`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `저장 실패: HTTP ${res.status}`);
+      }
       const data = (await res.json().catch(() => ({}))) as Partial<DraftFull>;
       if (data.quality_report || data.title_candidates || "experience_metadata" in data) {
         setDraft((prev) => prev ? {
@@ -272,7 +275,11 @@ export default function EditPage({ params }: { params: Promise<{ account: string
     setCompleteError(null);
     try {
       const saved = await save(true);
-      if (!saved) throw new Error("저장 실패로 검토 완료를 중단했습니다.");
+      if (!saved) {
+        // 실제 사유는 save()가 saveError로 보여준다 — 여기서 덮으면 무엇이 문제인지 안 보인다.
+        setCompleting(false);
+        return;
+      }
       const res = await apiFetch(`/api/topics/${draft.topic_id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -299,6 +306,9 @@ export default function EditPage({ params }: { params: Promise<{ account: string
     return <div className="p-8 text-zinc-500">불러오는 중...</div>;
   }
 
+  // 네이버에 예약 등록됐거나 발행된 글은 서버가 수정을 거부한다(409). 검토 완료는 이미 지난 단계라 버튼을 숨기고 이유를 보여준다.
+  const locked = draft.topic_status === "scheduled" || draft.topic_status === "published";
+
   return (
     <div className="flex min-h-screen flex-col bg-zinc-50 pb-24 dark:bg-zinc-950 sm:pb-0">
       <header className="sticky top-0 z-30 border-b bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95">
@@ -316,7 +326,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
               <div className="hidden truncate text-[11px] text-zinc-400 sm:block">초안 {draft.id} · {draft.keyword ?? "키워드 없음"}</div>
             </div>
           </div>
-          <div className="hidden items-center gap-2 sm:flex">
+          <div className={`hidden items-center gap-2 ${locked ? "" : "sm:flex"}`}>
             {savedAt && (
               <span className="text-[11px] text-zinc-400">
                 저장됨 {savedAt.toLocaleTimeString()}
@@ -344,6 +354,15 @@ export default function EditPage({ params }: { params: Promise<{ account: string
           <div className="mx-auto max-w-[1600px] px-4 pb-3">
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200" role="alert">
               {completeError ?? saveError ?? imageError}
+            </div>
+          </div>
+        )}
+        {locked && (
+          <div className="mx-auto max-w-[1600px] px-4 pb-3">
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200" role="status">
+              {draft.topic_status === "scheduled"
+                ? "네이버에 예약 등록된 글이라 검토 완료·저장할 필요가 없습니다. 예약 시각에 자동 발행됩니다. 내용을 고치려면 네이버 블로그 글 관리의 예약 글에서 직접 수정하세요."
+                : "이미 발행된 글이라 여기서는 수정할 수 없습니다. 내용을 고치려면 네이버 블로그에서 직접 수정하세요."}
             </div>
           </div>
         )}
@@ -402,13 +421,13 @@ export default function EditPage({ params }: { params: Promise<{ account: string
           />
         </section>
       </main>
-      <MobileActionBar
+      {!locked && <MobileActionBar
         saving={saving}
         completing={completing}
         savedAt={savedAt}
         onSave={() => save()}
         onComplete={markReviewDone}
-      />
+      />}
     </div>
   );
 }
