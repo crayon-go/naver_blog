@@ -36,6 +36,7 @@ import { ExternalLink, Users } from "lucide-react";
 import { TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE } from "./home/toolbar-button";
 
 const COLLAPSE_KEY = "studio.collapsedGroups";
+const PUBLISHED_GROUP_PREFIX = "published::";
 
 function nowMs(): number {
   return Date.now();
@@ -59,7 +60,6 @@ export default function HomeClient({
 }) {
   const account = useAccount();
   const collapseKey = accountStorageKey(account, COLLAPSE_KEY);
-  const collapseInitKey = accountStorageKey(account, "studio.collapseInit");
   const [topics, setTopics] = useState<TopicRow[]>(initialTopics);
   // topicId → CreatingState. 여러 토픽 초안을 동시에 생성할 수 있도록 Map으로 관리.
   const [creatingMap, setCreatingMap] = useState<Map<number, CreatingState>>(
@@ -69,6 +69,8 @@ export default function HomeClient({
   // 진척도/elapsed 표시를 위한 현재 시각. 렌더 중 Date.now() 호출을 피한다.
   const [progressNow, setProgressNow] = useState(() => nowMs());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // 발행 완료 카테고리는 화면을 열 때마다 접힌 채로 시작한다 — 펼친 것만 이 화면 동안 기억하고 저장하지 않는다.
+  const [expandedPublished, setExpandedPublished] = useState<Set<string>>(new Set());
   // 서버 글 준비(또는 자동 운전)가 초안·이미지를 만드는 중 — 카드 단위 생성은 잠근다.
   const [pipelineRunning, setPipelineRunning] = useState(false);
   const [topicQuery, setTopicQuery] = useState("");
@@ -194,24 +196,16 @@ export default function HomeClient({
     }
   }
 
-  // 발행 완료 섹션은 기본 접기 — 한 번만 적용 (사용자가 명시적으로 펼치면 그 결정 존중)
-  useEffect(() => {
-    if (topics.length === 0) return;
-    const initialized = sessionStorage.getItem(collapseInitKey);
-    if (initialized) return;
-    queueMicrotask(() => {
-      setCollapsed((prev) => {
+  function toggleGroup(key: string) {
+    if (key.startsWith(PUBLISHED_GROUP_PREFIX)) {
+      setExpandedPublished((prev) => {
         const next = new Set(prev);
-        const publishedGroups = collectGroupKeys(topics, "published", "published");
-        publishedGroups.forEach((k) => next.add(k));
-        saveCollapsed(collapseKey, next);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
         return next;
       });
-    });
-    sessionStorage.setItem(collapseInitKey, "1");
-  }, [topics, collapseKey, collapseInitKey]);
-
-  function toggleGroup(key: string) {
+      return;
+    }
     setCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -500,6 +494,13 @@ export default function HomeClient({
     [topics, topicQuery, statusFilter, categoryFilter]
   );
   const grouped = useMemo(() => groupBySection(filteredTopics), [filteredTopics]);
+  const effectiveCollapsed = useMemo(() => {
+    const next = new Set([...collapsed].filter((key) => !key.startsWith(PUBLISHED_GROUP_PREFIX)));
+    for (const key of collectGroupKeys(topics, "published", "published")) {
+      if (!expandedPublished.has(key)) next.add(key);
+    }
+    return next;
+  }, [collapsed, expandedPublished, topics]);
   const visibleReviewCount = filteredTopics.filter((t) => t.status === "review").length;
   const hasActiveFilters = topicQuery.trim() !== "" || statusFilter !== "all" || categoryFilter !== "all";
   const dashboardStats = useMemo(() => buildDashboardStats(topics), [topics]);
@@ -590,7 +591,7 @@ export default function HomeClient({
         <TopicSections
           filteredTopics={filteredTopics}
           grouped={grouped}
-          collapsed={collapsed}
+          collapsed={effectiveCollapsed}
           creatingMap={creatingMap}
           progressNow={progressNow}
           publishProgressMap={publishProgressMap}
