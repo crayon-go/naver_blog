@@ -30,8 +30,8 @@ const STRATEGY_LABELS: Record<string, string> = {
 
 function sourceLabel(source: string | null): string {
   if (!source) return "추천";
-  if (source.includes("creator")) return "Creator";
-  if (source.includes("performance")) return "성과확장";
+  if (source.includes("creator")) return "크리에이터";
+  if (source.includes("performance")) return "성과 확장";
   if (source.includes("autocomplete")) return "자동완성";
   if (source.includes("trend") || source.includes("datalab") || source.includes("google")) return "트렌드";
   return "추천";
@@ -265,7 +265,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
               {creating.outputTokens.toLocaleString()}토큰
               {tokensPerSecond > 0 && (
                 <span className="ml-1 text-zinc-400">
-                  ({tokensPerSecond.toFixed(0)} tps)
+                  (초당 {tokensPerSecond.toFixed(0)}토큰)
                 </span>
               )}
             </>
@@ -290,8 +290,8 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
           )}
         >
           {stalled
-            ? `응답이 ${sinceLastToken.toFixed(0)}초간 멈췄어요. Bedrock 부하 가능성. 취소 후 재시도하거나 좀 더 기다려보세요.`
-            : "Bedrock 응답이 평소보다 느립니다 (정상 30~50 tps). 그대로 기다려도 되고 취소 후 재시도해도 됩니다."}
+            ? `응답이 ${sinceLastToken.toFixed(0)}초간 멈췄습니다. AI 서버가 바쁜 것 같습니다 — 조금 더 기다리거나 취소 후 다시 시도하세요.`
+            : "AI 응답이 평소보다 느립니다(평소 초당 30~50토큰). 기다려도 되고 취소 후 다시 시도해도 됩니다."}
         </p>
       )}
     </div>

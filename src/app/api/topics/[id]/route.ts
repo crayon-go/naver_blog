@@ -11,7 +11,10 @@ async function handlePATCH(req: Request, { params }: { params: Promise<{ id: str
   if (!Number.isSafeInteger(topicId) || topicId < 1) {
     return NextResponse.json({ error: "잘못된 topic ID입니다." }, { status: 400 });
   }
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "요청 본문이 올바른 JSON이 아닙니다." }, { status: 400 });
+  }
   const conn = db();
   return conn.transaction(() => {
     const current = conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId) as

@@ -265,7 +265,7 @@ export function PublishButton({
             ? "'검토 완료' 상태 초안이나 재개할 예약 작업이 없습니다"
             : reviewDoneCount === 0
               ? "미처리 예약 등록 작업 재개"
-            : "검토 완료된 초안을 일괄 예약등록"
+            : "검토 완료된 초안을 한 번에 예약 등록"
         }
       >
         <Send className={cn("h-3.5 w-3.5", (running || checking) && "animate-pulse")} />
@@ -378,7 +378,7 @@ function PublishProgressPanel({ progress }: { progress: PublishProgress }) {
           <div>예약 시각 {formatScheduledAt(progress.current.scheduled_at)}</div>
         </div>
       ) : (
-        <div className="mt-2 text-zinc-500">다음 글 준비 중...</div>
+        <div className="mt-2 text-zinc-500">다음 글 등록 중...</div>
       )}
       {progress.failed > 0 && (
         <div className="mt-2 text-zinc-500">

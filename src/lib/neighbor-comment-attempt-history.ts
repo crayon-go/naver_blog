@@ -79,7 +79,7 @@ export function hasRecentSearchCommentForBlog(blogId: string, days = SEARCH_COMM
        WHERE source = 'search'
          AND blog_id = ?
          AND status = 'commented'
-         AND attempted_at >= datetime('now', ?)
+         AND attempted_at >= datetime('now', 'localtime', ?)
        LIMIT 1`
     )
     .get(blogId, `-${days} days`);

@@ -164,13 +164,18 @@ export function NaverSessionControl() {
     setNotice(null);
     try {
       const res = await apiFetch("/api/naver-login", { method: "POST" });
-      const data = (await res.json()) as LoginResult;
-      // 캡차/2FA는 봇이 못 푸므로 눈에 띄게 경고(주황)하고 수동 로그인을 안내.
-      const tone: Tone = data.ok ? "ok" : data.code === "captcha" ? "warn" : "warn";
+      // 409(다른 작업 중)·500 응답은 본문이 LoginResult가 아닐 수 있다 — 상태 코드부터 본다.
+      const data = (await res.json().catch(() => ({}))) as Partial<LoginResult> & { error?: string };
+      if (!res.ok && typeof data.message !== "string") {
+        setNotice({ tone: "warn", text: data.error ?? `재로그인 요청 실패(HTTP ${res.status})` });
+        return;
+      }
+      // 캡차/2FA는 봇이 못 푸므로 수동 로그인을 안내한다.
+      const tone: Tone = data.ok ? "ok" : "warn";
       const text =
         data.code === "captcha"
           ? `${data.message} (수동 로그인 필요: npm run naver:login)`
-          : data.message;
+          : data.message ?? "";
       setNotice({ tone, text });
       await refresh();
     } catch (err) {

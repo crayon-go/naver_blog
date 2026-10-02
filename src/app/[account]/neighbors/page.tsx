@@ -686,7 +686,7 @@ export default function NeighborsPage() {
       <main className="mx-auto max-w-7xl px-6 py-6">
         <section className="space-y-6">
           <NeighborTabNav active={activeTab} onChange={setActiveTab} />
-          <p className="text-sm text-zinc-600 dark:text-zinc-300">공유 키워드·댓글 문구는 수동 실행에 바로 적용됩니다. 자동실행에 반영하려면 각 패널에서 ‘설정 저장’을 눌러주세요.</p>
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">패널의 키워드·목표 수·간격·문구는 지금 실행과 매일 자동실행에 함께 쓰이며, 바꾸면 자동으로 저장됩니다.</p>
           {scheduleLoadError && (
             <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
               {scheduleLoadError}
@@ -855,7 +855,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 신청 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 그룹 `{selectedGroup}` · 신청 성공 {targetRangeLabel(requestCount)}명 중 랜덤 목표 도달까지 반복 · 메시지 {requestMessages.length}종 랜덤
+                      키워드 ‘{selectedKeyword}’ · 그룹 ‘{selectedGroup}’ · 신청 성공 {targetRangeLabel(requestCount)}명 중 랜덤 목표 도달까지 반복 · 메시지 {requestMessages.length}종 랜덤
                       {status && ` · 오늘 잔여 한도 ${Math.max(0, status.dailyLimit - status.todayRequested)}명`}
                     </div>
                   </div>
@@ -1018,7 +1018,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 검색 하트 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 목표 {targetRangeLabel(searchLikeTargetCount)}개 중 랜덤 · 글 사이 {intervalRangeLabel(searchLikeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
+                      키워드 ‘{selectedKeyword}’ · 목표 {targetRangeLabel(searchLikeTargetCount)}개 중 랜덤 · 글 사이 {intervalRangeLabel(searchLikeInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                   </div>
                   <RunButton
@@ -1051,7 +1051,7 @@ export default function NeighborsPage() {
                       stats={[
                         { label: "확인", value: searchLikeHandled },
                         { label: "하트", value: searchLikeProgress.liked, tone: "emerald" },
-                        { label: "이미하트", value: searchLikeProgress.alreadyLiked, tone: "amber" },
+                        { label: "이미 하트", value: searchLikeProgress.alreadyLiked, tone: "amber" },
                         { label: "건너뜀", value: searchLikeProgress.skipped },
                         { label: "실패", value: searchLikeProgress.failed, tone: "red" },
                       ]}
@@ -1267,7 +1267,7 @@ export default function NeighborsPage() {
                   <div className="text-sm">
                     <div className="font-semibold">수동 검색 댓글 계획</div>
                     <div className="mt-1 text-xs text-zinc-500">
-                      키워드 `{selectedKeyword}` · 댓글 {targetRangeLabel(searchCommentVisitCount)}개 중 랜덤 목표 도달까지 · AI 맞춤 댓글 · 글 사이{" "}
+                      키워드 ‘{selectedKeyword}’ · 댓글 {targetRangeLabel(searchCommentVisitCount)}개 중 랜덤 목표 도달까지 · AI 맞춤 댓글 · 글 사이{" "}
                       {intervalRangeLabel(searchCommentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
                   </div>
@@ -1406,7 +1406,7 @@ function NeighborOverview({
       {status?.activitySummary && (status.activitySummary.failedComments7d > 0 || status.activitySummary.skippedComments7d > 0 || status.activitySummary.recentSkips.length > 0) && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
           <div className="font-bold">최근 7일 댓글 제외/실패 요약</div>
-          <div className="mt-1 text-xs opacity-80">스킵 {status.activitySummary.skippedComments7d}건 · 실패 {status.activitySummary.failedComments7d}건</div>
+          <div className="mt-1 text-xs opacity-80">건너뜀 {status.activitySummary.skippedComments7d}건 · 실패 {status.activitySummary.failedComments7d}건</div>
           {status.activitySummary.recentSkips.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {status.activitySummary.recentSkips.map((item) => (

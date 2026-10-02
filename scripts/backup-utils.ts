@@ -51,7 +51,8 @@ async function createBackupSnapshot(options: BackupOptions, requireDatabase: boo
   if (requireDatabase && !hasDatabase) throw new Error(`백업할 DB가 없습니다: ${sourceDb}`);
   if (await exists(backupDir)) throw new Error(`백업 폴더가 이미 존재합니다: ${backupDir}`);
   await fs.mkdir(path.dirname(backupDir), { recursive: true });
-  await fs.mkdir(backupDir);
+  // 백업에는 네이버 세션(로그인 쿠키)이 들어간다 — 이 사용자만 열 수 있게 둔다.
+  await fs.mkdir(backupDir, { mode: 0o700 });
   const skipped: string[] = [];
 
   try {

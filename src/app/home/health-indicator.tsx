@@ -60,7 +60,7 @@ export function HealthIndicator() {
   }
 
   const summary = (() => {
-    if (!loadedOnce) return { color: "bg-zinc-300", label: "헬스체크" };
+    if (!loadedOnce) return { color: "bg-zinc-300", label: "연결 상태" };
     if (loading) return { color: "bg-zinc-300", label: "확인 중" };
     const downs = services.filter((s) => s.status === "down").length;
     const warns = services.filter((s) => s.status === "warn").length;

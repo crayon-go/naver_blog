@@ -897,7 +897,7 @@ function MobileActionBar({
   return (
     <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-4 py-3 shadow-2xl backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95 sm:hidden">
       <div className="mb-2 min-h-4 text-center text-[11px] text-zinc-400" role="status" aria-live="polite">
-        {savedAt ? `저장됨 ${savedAt.toLocaleTimeString()}` : "저장 후 검토 완료할 수 있습니다."}
+        {savedAt ? `저장됨 ${savedAt.toLocaleTimeString()}` : "검토 완료를 누르면 저장도 함께 됩니다."}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <button

@@ -177,7 +177,10 @@ export async function runScheduledRegistrations(
   // 대상이 0개면 브라우저를 안 띄우므로 비용이 없다. 실패해도 발행은 계속 진행.
   if (registrable.length > 0) {
     // AUTO enriches elapsed posts only, under the enclosing publish operation lock.
-    await services.backfillPostUrls(scope ? { publishedOnly: true } : undefined).catch(() => {});
+    // 주소 보강은 부가 작업이라 발행 결과를 바꾸지 않는다. 다만 실패는 남긴다.
+    await services.backfillPostUrls(scope ? { publishedOnly: true } : undefined).catch((err) => {
+      console.warn(`[publish] 글 주소 보강 실패: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   for (const it of registrable) {

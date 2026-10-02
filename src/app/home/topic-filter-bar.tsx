@@ -27,6 +27,7 @@ export function TopicFilterBar({
   onCategoryChange,
   onClear,
   onCompleteReviews,
+  completingReviews = false,
 }: {
   query: string;
   status: Status | "all";
@@ -41,6 +42,7 @@ export function TopicFilterBar({
   onCategoryChange: (value: string) => void;
   onClear: () => void;
   onCompleteReviews: () => void;
+  completingReviews?: boolean;
 }) {
   return (
     <div className="rounded-lg border bg-white p-3 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
@@ -77,10 +79,11 @@ export function TopicFilterBar({
         {visibleReviewCount > 0 && (
           <button
             onClick={onCompleteReviews}
-            className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
+            disabled={completingReviews}
+            className="rounded-md border border-emerald-300 disabled:opacity-50 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
             title="현재 필터 결과의 검토 필요 카드를 모두 검토 완료로 변경 (이미지가 빠진 글은 보류)"
           >
-            검토 필요 {visibleReviewCount}건 완료 처리
+            {completingReviews ? "완료 처리 중..." : `검토 필요 ${visibleReviewCount}건 완료 처리`}
           </button>
         )}
         {hasActiveFilters && (

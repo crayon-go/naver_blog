@@ -308,7 +308,7 @@ function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
   if (boot.staleModules.length === 0) {
     return (
       <p className="text-[10px] leading-snug text-zinc-400">
-        백그라운드 스케줄러 기동 {logTime(boot.bootedAt)} · ticker {boot.tickers.length}개 · 최신 코드
+        백그라운드 작업 {boot.tickers.length}개 · {logTime(boot.bootedAt)} 시작 · 최신 코드 반영됨
       </p>
     );
   }
@@ -346,7 +346,7 @@ function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; st
             <div key={step.type} className={`rounded-md p-2 text-[10px] leading-relaxed ${step.enabled ? "bg-white text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300" : "bg-zinc-100 text-zinc-400 dark:bg-zinc-900/60"}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold">{step.label}</span>
-                <span>{step.enabled ? `${step.count}건` : "스킵"}</span>
+                <span>{step.enabled ? `${step.count}건` : "건너뜀"}</span>
               </div>
               <div className="mt-0.5">{step.detail}</div>
               {step.warnings.map((warning) => <div key={warning} className="mt-0.5 text-amber-600 dark:text-amber-300">주의: {warning}</div>)}

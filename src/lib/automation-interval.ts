@@ -87,6 +87,12 @@ export function parseIntervalSeconds(value: unknown, fallback: number): number {
   return parsed;
 }
 
+// 화면이 보낸 목표 수 — 숫자가 아니면 기본값(NaN이 들어가면 목표 NaN으로 아무것도 안 하고 끝난다).
+export function parseTargetCount(value: unknown, fallback: number): number {
+  const parsed = Number(value ?? fallback);
+  return Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : fallback;
+}
+
 // 목표 수(신청 수·하트 수·댓글 수) 랜덤화 — 매번 정확히 같은 수로 도는 것 자체가 봇 시그니처라
 // 실행마다 ±5 범위에서 실제 목표를 새로 뽑는다 (50 설정 → 45~55 중 하나, 최소 1).
 // 자동실행(2026-08-30)에 이어 2026-09-25 사용자 결정으로 수동 실행에도 적용. 수동·자동실행 공통.

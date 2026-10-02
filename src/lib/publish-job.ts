@@ -58,7 +58,7 @@ const PUBLISH_JOB_KEY = "publish:run";
 export interface StartPublishJobResult {
   job?: Job;
   created: boolean; // true면 새로 시작, false면 기존 job에 재접속
-  conflict?: string; // (예약) 다른 발행이 이미 도는 경우 라벨 — 현재는 재접속으로 처리하므로 미사용
+  conflict?: string; // 다른 네이버 작업(예약 발행·이웃 등)이 락을 쥐고 있어 시작하지 못한 경우 그 라벨
 }
 
 // 실행 중인 발행 job (있으면). 동시 실행 가드의 판단 근거.

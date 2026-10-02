@@ -79,6 +79,7 @@ export default function HomeClient({
   const [publishProgressMap, setPublishProgressMap] = useState<Map<number, PublishCardProgress>>(
     () => new Map()
   );
+  const [completingReviews, setCompletingReviews] = useState(false);
   const [confirmingUnpublishedIds, setConfirmingUnpublishedIds] = useState<Set<number>>(new Set());
   const topicsRead = useRef(0);
 
@@ -171,28 +172,39 @@ export default function HomeClient({
   }
 
   async function completeVisibleReviews() {
+    // 두 번 누르면 같은 글에 PATCH가 두 번 나간다 — 끝날 때까지 버튼을 잠근다.
+    if (completingReviews) return;
     const targets = filteredTopics.filter((t) => t.status === "review");
     if (targets.length === 0) return;
-    const results = await Promise.all(
-      targets.map(async (t) => {
-        const res = await apiFetch(`/api/topics/${t.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "review_done" }),
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string; reasons?: string[] };
-        return { title: t.title, ok: res.ok, reason: data.reasons?.join(" ") ?? data.error };
-      })
-    );
-    await fetchTopics();
-    const failed = results.filter((result) => !result.ok);
-    if (failed.length > 0) {
-      const details = failed.slice(0, 5).map((result) => `- ${result.title}: ${result.reason ?? "조건 미충족"}`);
-      alert([
-        `검토 완료 ${results.length - failed.length}건, 보류 ${failed.length}건`,
-        ...details,
-        ...(failed.length > details.length ? [`- 그 외 ${failed.length - details.length}건`] : []),
-      ].join("\n"));
+    setCompletingReviews(true);
+    try {
+      const results = await Promise.all(
+        targets.map(async (t) => {
+          try {
+            const res = await apiFetch(`/api/topics/${t.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "review_done" }),
+            });
+            const data = (await res.json().catch(() => ({}))) as { error?: string; reasons?: string[] };
+            return { title: t.title, ok: res.ok, reason: data.reasons?.join(" ") ?? data.error };
+          } catch (err) {
+            return { title: t.title, ok: false, reason: err instanceof Error ? err.message : String(err) };
+          }
+        })
+      );
+      await fetchTopics();
+      const failed = results.filter((result) => !result.ok);
+      if (failed.length > 0) {
+        const details = failed.slice(0, 5).map((result) => `- ${result.title}: ${result.reason ?? "조건 미충족"}`);
+        alert([
+          `검토 완료 ${results.length - failed.length}건, 보류 ${failed.length}건`,
+          ...details,
+          ...(failed.length > details.length ? [`- 그 외 ${failed.length - details.length}건`] : []),
+        ].join("\n"));
+      }
+    } finally {
+      setCompletingReviews(false);
     }
   }
 
@@ -587,6 +599,7 @@ export default function HomeClient({
           onCategoryChange={setCategoryFilter}
           onClear={clearTopicFilters}
           onCompleteReviews={completeVisibleReviews}
+          completingReviews={completingReviews}
         />
         <TopicSections
           filteredTopics={filteredTopics}

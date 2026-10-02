@@ -1,5 +1,5 @@
 import { runNeighborComments, type NeighborCommentInput } from "@/lib/naver-neighbor-comment";
-import { DEFAULT_COMMENT_INTERVAL_SECONDS, parseIntervalSeconds, randomizedTargetCount } from "@/lib/automation-interval";
+import { DEFAULT_COMMENT_INTERVAL_SECONDS, parseIntervalSeconds, randomizedTargetCount, parseTargetCount } from "@/lib/automation-interval";
 import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "@/lib/neighbor-comment-rotation";
 import { emitProgress, emitTargetPlan, neighborRouteHandlers } from "../_lib/route-factory";
 
@@ -24,7 +24,7 @@ const handlers = neighborRouteHandlers<Omit<NeighborCommentInput, "signal" | "on
     // 전체 방문은 목록 모드 전용 — 순회 모드에서 켜지면 명부 전체(수천 건)가 나간다.
     const visitAll = targetOrder === "list" && Boolean(body.visitAll);
     // 목표 댓글 수는 설정값 ±5 랜덤(수동·자동실행 공통). 전체 방문은 목표 수를 쓰지 않는다.
-    const visitBase = Math.max(1, Number(body.visitCount ?? 20));
+    const visitBase = parseTargetCount(body.visitCount, 20);
     const visitCount = visitAll ? visitBase : randomizedTargetCount(visitBase);
     return {
       input: {

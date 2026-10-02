@@ -7,10 +7,13 @@ async function handleGET() {
 }
 
 async function handlePATCH(req: Request) {
-  const body = (await req.json()) as Partial<{
+  const body = (await req.json().catch(() => null)) as Partial<{
     daily_publish_count: number;
     publish_headed: boolean;
-  }>;
+  }> | null;
+  if (!body || typeof body !== "object") {
+    return NextResponse.json({ error: "요청 본문이 올바른 JSON이 아닙니다." }, { status: 400 });
+  }
 
   const count = body.daily_publish_count;
 
