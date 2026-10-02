@@ -119,7 +119,7 @@ export function planAndPersistSchedules(now: Date = new Date(), scope?: PublishS
          AND d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
          AND NOT EXISTS (
            SELECT 1 FROM publish_schedules ps JOIN drafts previous ON previous.id = ps.draft_id
-           WHERE previous.topic_id = t.id AND (? = 1 OR ps.status <> 'pending')
+           WHERE previous.topic_id = t.id AND ps.status <> 'failed' AND (? = 1 OR ps.status <> 'pending')
          )
        ORDER BY d.id ASC`
     )
@@ -151,6 +151,13 @@ export function planAndPersistSchedules(now: Date = new Date(), scope?: PublishS
      WHERE draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)
        AND status = 'pending'`
   );
+  // 'failed'는 발행 버튼을 누르기 전에 멈춘 기록(네이버에 없음)이라 배정을 막지 않고, 새로 배정할 때 지운다.
+  // draft_id가 UNIQUE라 남겨 두면 같은 초안을 다시 넣을 수 없다. 실패 내역은 operation_logs에 남아 있다.
+  const deleteFailed = conn.prepare(
+    `DELETE FROM publish_schedules
+     WHERE draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)
+       AND status = 'failed'`
+  );
   const insertSchedule = conn.prepare(
     `INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status)
      VALUES (?, ?, ?, 'pending')`
@@ -163,7 +170,7 @@ export function planAndPersistSchedules(now: Date = new Date(), scope?: PublishS
      AND ? = (SELECT MAX(d.id) FROM drafts d WHERE d.topic_id = t.id)
      AND NOT EXISTS (
        SELECT 1 FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id
-       WHERE d.topic_id = t.id AND (? = 1 OR ps.status <> 'pending')
+       WHERE d.topic_id = t.id AND ps.status <> 'failed' AND (? = 1 OR ps.status <> 'pending')
      )`
   );
 
@@ -173,6 +180,7 @@ export function planAndPersistSchedules(now: Date = new Date(), scope?: PublishS
       if (scope && publishDayBudget(scope).newRemaining === 0) break;
       if (!canSchedule.get(draft.topic_id, draft.draft_id, scope ? 1 : 0)) continue;
       if (!scope) deleteOldPending.run(draft.topic_id);
+      deleteFailed.run(draft.topic_id);
       insertSchedule.run(
         draft.draft_id,
         slot.scheduledAt.toISOString(),
@@ -209,7 +217,7 @@ export function previewSchedules(now: Date = new Date()): SchedulePreviewResult 
          AND d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
          AND NOT EXISTS (
            SELECT 1 FROM publish_schedules ps JOIN drafts previous ON previous.id = ps.draft_id
-           WHERE previous.topic_id = t.id AND ps.status <> 'pending'
+           WHERE previous.topic_id = t.id AND ps.status NOT IN ('pending', 'failed')
          )
        ORDER BY d.id ASC`
     )

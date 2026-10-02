@@ -24,8 +24,6 @@ export function TopicSections({
   onCancel,
   onRevertScheduled,
   onDelete,
-  onConfirmUnpublished,
-  confirmingUnpublishedIds,
 }: {
   filteredTopics: TopicRow[];
   grouped: Record<Section, { category: string; items: TopicRow[] }[]>;
@@ -39,8 +37,6 @@ export function TopicSections({
   onCancel: (topicId: number) => void;
   onRevertScheduled: (topicId: number) => void;
   onDelete: (topicId: number, status: TopicStatus) => void;
-  onConfirmUnpublished: (topicId: number) => void;
-  confirmingUnpublishedIds: ReadonlySet<number>;
 }) {
   return SECTIONS.map((sec) => {
     const items = filteredTopics.filter((t) => sectionOf(t.status) === sec.key);
@@ -121,8 +117,6 @@ export function TopicSections({
                           onGenerate={() => onGenerate(t.id)}
                           onCancel={() => onCancel(t.id)}
                           onRevertScheduled={() => onRevertScheduled(t.id)}
-                          onConfirmUnpublished={() => onConfirmUnpublished(t.id)}
-                          confirmingUnpublished={confirmingUnpublishedIds.has(t.id)}
                           onDelete={
                             t.status === "queued" ||
                             t.status === "review" ||

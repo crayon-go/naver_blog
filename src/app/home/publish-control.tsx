@@ -208,6 +208,13 @@ export function PublishButton({
     }
     if (shown.length > 0) setPreflightIssues({ blocked: false, checks: shown });
 
+    // 버튼의 N은 대상 수일 뿐이라, 실제로 몇 개가 등록되는지 점검 결과로 먼저 보여 준다.
+    const registering = check.preview.scheduled.length + (check.pendingCount ?? 0);
+    const unassigned = check.preview.remaining;
+    const summary = `${publishTargetCount}개 중 ${registering}개를 예약 등록합니다.` +
+      (unassigned > 0 ? `\n${unassigned}개는 빈 예약 시간이 없어 이번에 등록하지 않습니다.` : "");
+    if (!confirm(summary)) return;
+
     setRunning(true);
     setError(null);
     setProgress({ total: publishTargetCount, done: 0, failed: 0 });

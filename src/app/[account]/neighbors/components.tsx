@@ -323,21 +323,28 @@ export function RunButton({
   disabled?: boolean;
   disabledReason?: string | null;
 }) {
+  // 진행 중에는 상태 표시와 취소 버튼을 따로 둔다 — 마우스만 올려도 '진행 취소'로 바뀌어 잘못 누르기 쉬웠다.
+  if (running) {
+    return (
+      <span className="inline-flex items-center gap-2">
+        <span className={`rounded-md px-4 py-2 text-sm font-semibold text-white opacity-80 ${colorClass}`}>{runningText}</span>
+        <button
+          onClick={onCancel}
+          className="rounded-md border border-red-300 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950"
+        >
+          취소
+        </button>
+      </span>
+    );
+  }
   return (
     <button
-      onClick={running ? onCancel : onStart}
-      disabled={!running && disabled}
-      title={running ? "진행 취소" : disabled ? disabledReason ?? "" : idleText}
-      className={`group rounded-md px-4 py-2 text-sm font-semibold text-white hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-40 ${colorClass}`}
+      onClick={onStart}
+      disabled={disabled}
+      title={disabled ? disabledReason ?? "" : idleText}
+      className={`rounded-md px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40 ${colorClass}`}
     >
-      {running ? (
-        <>
-          <span className="group-hover:hidden">{runningText}</span>
-          <span className="hidden group-hover:inline">진행 취소</span>
-        </>
-      ) : (
-        idleText
-      )}
+      {idleText}
     </button>
   );
 }

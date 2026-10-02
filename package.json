@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "studio": "next dev --port 3200",
-    "dev": "next dev --port 3200",
+    "studio": "next dev --hostname 127.0.0.1 --port 3200",
+    "dev": "next dev --hostname 127.0.0.1 --port 3200",
     "build": "next build",
-    "start": "next start --port 3200",
+    "start": "next start --hostname 127.0.0.1 --port 3200",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "NODE_ENV=test tsx scripts/test.ts",

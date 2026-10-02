@@ -228,8 +228,10 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     }
 
     step("click-final-publish");
-    await page.click("button[class*='confirm_btn__']", { timeout: 8000 });
+    // 클릭 직전에 세운다 — 클릭 도중 예외(전달은 됐는데 대기에서 시간 초과 등)도 '확인 필요'로 보내야
+    // 'failed'를 "네이버에 없음"으로 믿고 바로 다시 배정할 수 있다.
     clickedFinal = true;
+    await page.click("button[class*='confirm_btn__']", { timeout: 8000 });
 
     // 발행 후 URL 변경 또는 alert 대기.
     // 예약 발행은 글 URL로 이동하지 않는 경우가 많아 30초 URL 대기가 거의 순수 지연이 된다.

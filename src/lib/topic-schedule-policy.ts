@@ -9,23 +9,20 @@ export function topicScheduleBlockReason(
   }
   if (action === "edit") return null;
 
+  // 'failed'는 발행 버튼을 누르기 전에 멈춘 기록이라 네이버에 글이 없다(버튼 뒤 오류는 '확인 필요'로 간다).
+  // 그래서 잠그지 않는다 — 다음 예약 배정 때 지워지고 다시 등록된다(10-03).
+  const attempted = scheduleStatuses.filter((status) => status !== "failed");
   if ((topicStatus === "scheduled" && scheduleStatuses.length === 0) ||
-      (topicStatus === "published" && !scheduleStatuses.some((status) => status !== "pending"))) {
+      (topicStatus === "published" && !attempted.some((status) => status !== "pending"))) {
     return "네이버 등록 여부를 확인할 기록이 부족합니다. 네이버에서 먼저 확인해주세요. 이 화면에서는 되돌리거나 삭제할 수 없습니다.";
   }
   if (action === "archive") return null;
 
-  // Even a failed submission may have reached Naver. Only pending is known to be unsent.
-  if (canConfirmUnpublished(topicStatus, scheduleStatuses)) {
-    return "예약 등록 실패 이력이 있습니다. 네이버에 게시글과 예약이 없다면 '미발행 확인'으로 잠금을 해제할 수 있습니다.";
+  if (attempted.includes("submitted_unverified")) {
+    return "네이버 등록 결과를 확인하는 중입니다. 예약 시각이 지나면 글 목록과 대조해 자동으로 정리됩니다.";
   }
-  if (scheduleStatuses.some((status) => status !== "pending") || topicStatus === "published") {
-    return "예약 등록을 시도한 이력이 있어 되돌리기와 삭제를 막았습니다. 네이버에서 예약·발행 여부를 확인해주세요. 로컬 기록은 보존됩니다.";
+  if (attempted.some((status) => status !== "pending") || topicStatus === "published") {
+    return "네이버에 등록된 글이라 되돌리기와 삭제를 막았습니다. 로컬 기록은 보존됩니다.";
   }
   return null;
-}
-
-export function canConfirmUnpublished(topicStatus: string, scheduleStatuses: readonly string[]): boolean {
-  return (topicStatus === "review" || topicStatus === "review_done") &&
-    scheduleStatuses.length > 0 && scheduleStatuses.every((status) => status === "failed");
 }

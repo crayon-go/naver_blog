@@ -14,7 +14,7 @@ import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getJob, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
 import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topics/[id]/route";
-import { POST as confirmUnpublishedTopic } from "../src/app/api/topics/[id]/confirm-unpublished/route";
+import { reconcileUnverifiedSchedules } from "../src/lib/publish-reconcile";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AccountProvider } from "../src/lib/account-client";
@@ -22,6 +22,7 @@ import { TopicCard } from "../src/app/home/topic-card";
 import { PrepareButton } from "../src/app/home/prepare-button";
 import { AutoRunSettings, LogViewer, SelectedKeywordBadge, statusLabel } from "../src/app/[account]/neighbors/components";
 import { buildDashboardStats } from "../src/app/home/dashboard-panels";
+import { topicScheduleBlockReason } from "../src/lib/topic-schedule-policy";
 import HomeClient from "../src/app/home-client";
 import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from "../src/app/settings-request";
 import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/[account]/neighbors/schedule-settings";
@@ -262,10 +263,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: published patch preserves publish schedule", fn: testPublishedPatchPreservesSchedule },
   { name: "topics: guards reservation mutations and preserves archived history", fn: testReservationMutationSafety },
   { name: "topics: guards older drafts and missing reservation records", fn: testReservationHistorySafety },
-  { name: "topics: releases confirmed unpublished failures without losing history", fn: testConfirmUnpublished },
-  { name: "topics: unpublished confirmation cannot bypass protected registrations", fn: testConfirmUnpublishedGuards },
-  { name: "topics: unpublished release and history commit atomically", fn: testConfirmUnpublishedAtomicity },
-  { name: "topics: stale unpublished confirmation preserves newer failures", fn: testConfirmUnpublishedStale },
+  { name: "topics: failures before the final button do not lock the topic", fn: testFailedScheduleDoesNotLock },
+  { name: "publish: reconciles unverified reservations against the post list", fn: testReconcileUnverifiedSchedules },
   { name: "topics: rolls back a cancelled slot if removal fails", fn: testReservationCancellationRollback },
   { name: "scheduler: preserves attempted reservation history instead of retrying", fn: testReservationScheduleSafety },
   { name: "home: disables unsafe reservation controls in rendered cards", fn: testReservationCardControls },
@@ -1404,7 +1403,8 @@ async function testReservationMutationSafety() {
             method: "PATCH", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status: nextStatus, title: "changed" }),
           }), context);
-        const allowed = status === "pending" || (action === "archive" && status !== "processing");
+        const unsent = status === "pending" || status === "failed";
+        const allowed = unsent || (action === "archive" && status !== "processing");
         assert.equal(response.status, allowed ? 200 : 409, `${status}: ${action}`);
         const topic = conn.prepare("SELECT title, status FROM topics WHERE id = ?").get(topicId) as
           { title: string; status: string } | undefined;
@@ -1419,8 +1419,8 @@ async function testReservationMutationSafety() {
           assert.equal(conn.prepare("SELECT id FROM drafts WHERE id = ?").get(draftId), undefined);
         } else {
           assert.equal(topic?.status, nextStatus);
-          assert.deepEqual(schedule, status === "pending" ? undefined : scheduleBefore);
-          if (status !== "pending") {
+          assert.deepEqual(schedule, unsent ? undefined : scheduleBefore);
+          if (!unsent) {
             const requeue = await patchTopic(new Request(`http://localhost/api/topics/${topicId}`, {
               method: "PATCH", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ status: "queued" }),
@@ -1438,130 +1438,82 @@ async function testReservationMutationSafety() {
   }
 }
 
-function unpublishedFixture(status: string, scheduleStatuses: string[]) {
+function scheduleFixture(topicStatus: string, schedule: { status: string; scheduledAt: string; url?: string | null }) {
   const conn = db();
   const topicId = Number(conn.prepare(
-    "INSERT INTO topics (title, category, status) VALUES ('미발행 확인 테스트', '생활건강::몸 건강정보', ?)"
-  ).run(status).lastInsertRowid);
-  for (const scheduleStatus of scheduleStatuses) {
-    const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md) VALUES (?, '초안 보존', '본문 보존')").run(topicId).lastInsertRowid);
-    conn.prepare(
-      "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status, error_message) VALUES (?, '2099-01-01T01:00:00Z', 'morning', ?, '예약 시각 선택 실패')"
-    ).run(draftId, scheduleStatus);
-  }
-  const context = { params: Promise.resolve({ id: String(topicId) }) };
-  const scheduleIds = (conn.prepare("SELECT ps.id FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ? ORDER BY ps.id").all(topicId) as { id: number }[]).map((row) => row.id);
-  return {
-    topicId,
-    confirm: (confirmed: unknown = true) => confirmUnpublishedTopic(new Request(`http://localhost/api/topics/${topicId}/confirm-unpublished`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed, scheduleIds }),
-    }), context),
-  };
+    "INSERT INTO topics (title, category, status) VALUES ('예약 정리 테스트', '생활건강::몸 건강정보', ?)"
+  ).run(topicStatus).lastInsertRowid);
+  const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md) VALUES (?, ?, '본문 보존')").run(topicId, `예약 정리 ${topicId}`).lastInsertRowid);
+  const scheduleId = Number(conn.prepare(
+    "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status, naver_post_url, error_message) VALUES (?, ?, 'morning', ?, ?, '결과 미확인')"
+  ).run(draftId, schedule.scheduledAt, schedule.status, schedule.url ?? null).lastInsertRowid);
+  return { topicId, draftId, scheduleId };
 }
 
-async function testConfirmUnpublished() {
+async function testFailedScheduleDoesNotLock() {
   const conn = db();
-  for (const status of ["review", "review_done"]) {
-    const { topicId, confirm } = unpublishedFixture(status, ["failed"]);
-    const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
-    try {
-      const topicBefore = conn.prepare("SELECT * FROM topics WHERE id = ?").get(topicId);
-      const draftsBefore = conn.prepare("SELECT * FROM drafts WHERE topic_id = ?").all(topicId);
-      const before = conn.prepare("SELECT ps.* FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?").get(topicId);
-      const row = listTopics().find((topic) => topic.id === topicId) as TopicRow;
-      assert.equal(row.unpublished_schedule_ids.length, 1);
-      assert.equal(row.schedule_status, "failed", "review failures remain visible in cards and dashboard");
-      assert.equal(buildDashboardStats([row]).find((stat) => stat.label === "확인 필요")?.value, 1);
-      const html = renderInAccount(createElement(TopicCard, {
-        topic: row, creating: null, now: 0, publishProgress: null,
-        onGenerate() {}, onCancel() {}, onRevertScheduled() {}, onConfirmUnpublished() {},
-      }));
-      assert.match(html, />미발행 확인<\/button>/);
-      assert.equal((await confirm(false)).status, 400);
-      assert.equal((await confirm("true")).status, 400);
-      const result = await confirm();
-      assert.equal(result.status, 200);
-      assert.equal((await result.json()).released, 1);
-      assert.deepEqual(conn.prepare("SELECT * FROM topics WHERE id = ?").get(topicId), topicBefore);
-      assert.deepEqual(conn.prepare("SELECT * FROM drafts WHERE topic_id = ?").all(topicId), draftsBefore);
-      const log = conn.prepare("SELECT detail FROM operation_logs WHERE id > ?").get(logStart) as { detail: string };
-      assert.deepEqual(JSON.parse(log.detail).schedule, before);
-      assert.equal(JSON.parse(log.detail).confirmedByUser, true);
-      assert.equal(listTopics().find((topic) => topic.id === topicId)?.reservation_block_reason, null);
-      assert.deepEqual(listTopics().find((topic) => topic.id === topicId)?.unpublished_schedule_ids, []);
-      assert.equal((await (await confirm()).json()).released, 0, "repeating a confirmed request must not duplicate history");
-      assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM operation_logs WHERE id > ?").get(logStart) as { count: number }).count, 1);
-      const deleted = await deleteTopic(new Request(`http://localhost/api/topics/${topicId}`, { method: "DELETE" }), { params: Promise.resolve({ id: String(topicId) }) });
-      assert.equal(deleted.status, 200, "confirmed unpublished content is no longer locked");
-      assert.deepEqual(JSON.parse((conn.prepare("SELECT detail FROM operation_logs WHERE id > ?").get(logStart) as { detail: string }).detail).schedule, before);
-    } finally {
-      conn.prepare("DELETE FROM operation_logs WHERE id > ?").run(logStart);
-      conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
-    }
-  }
-}
-
-async function testConfirmUnpublishedGuards() {
-  const conn = db();
-  for (const [topicStatus, statuses] of [
-    ["review_done", ["pending"]], ["review_done", ["processing"]], ["review_done", ["submitted"]],
-    ["review_done", ["submitted_unverified"]], ["review_done", ["submitted", "failed"]],
-    ["review_done", ["failed", "pending"]], ["review_done", ["failed", "processing"]],
-    ["published", ["failed"]], ["drafting", ["failed"]], ["archived", ["failed"]],
-  ] as [string, string[]][]) {
-    const { topicId, confirm } = unpublishedFixture(topicStatus, statuses);
-    try {
-      const before = conn.prepare("SELECT ps.* FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ? ORDER BY ps.id").all(topicId);
-      assert.deepEqual(listTopics().find((topic) => topic.id === topicId)?.unpublished_schedule_ids, []);
-      assert.equal((await confirm()).status, 409);
-      assert.deepEqual(conn.prepare("SELECT ps.* FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ? ORDER BY ps.id").all(topicId), before);
-    } finally {
-      conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
-    }
-  }
-}
-
-async function testConfirmUnpublishedStale() {
-  const conn = db();
-  const { topicId, confirm } = unpublishedFixture("review_done", ["failed", "failed"]);
-  const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
-  const draftId = (conn.prepare("SELECT id FROM drafts WHERE topic_id = ? ORDER BY id DESC LIMIT 1").get(topicId) as { id: number }).id;
-  const newestDraftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md) VALUES (?, '새 초안', '이미지 생성 중')").run(topicId).lastInsertRowid);
-  const lease = tryAcquireDraftImageLock(newestDraftId, "test unpublished confirmation");
-  assert.ok(lease);
+  const { topicId, draftId } = scheduleFixture("review_done", { status: "failed", scheduledAt: "2099-01-01T01:00:00Z" });
   try {
-    assert.equal((await confirm()).status, 409, "active images must not be unlocked");
-    releaseDraftImageLock(lease);
-    assert.equal((await (await confirm()).json()).released, 2, "all failed drafts are released together");
-    conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-02T01:00:00Z', 'morning', 'failed')").run(draftId);
-    assert.equal((await confirm()).status, 409, "an old confirmation must not release a new attempt");
-    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM publish_schedules WHERE draft_id = ?").get(draftId) as { count: number }).count, 1);
-    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM operation_logs WHERE id > ?").get(logStart) as { count: number }).count, 2);
+    const row = listTopics().find((topic) => topic.id === topicId) as TopicRow;
+    assert.equal(row.schedule_status, "failed", "failures stay visible until the topic is scheduled again");
+    assert.equal(row.reservation_block_reason, null, "a failure before the final button never reached Naver");
+    assert.equal(buildDashboardStats([row]).find((stat) => stat.label === "등록 실패·확인 중")?.value, 1);
+    const now = new Date("2098-12-01T00:00:00.000Z");
+    assert.ok(previewSchedules(now).scheduled.some((item) => item.topic_id === topicId));
+    planAndPersistSchedules(now);
+    assert.deepEqual(conn.prepare("SELECT status FROM publish_schedules WHERE draft_id = ?").all(draftId), [{ status: "pending" }]);
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicId), { status: "scheduled" });
   } finally {
-    releaseDraftImageLock(lease);
-    conn.prepare("DELETE FROM operation_logs WHERE id > ?").run(logStart);
     conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
   }
 }
 
-async function testConfirmUnpublishedAtomicity() {
+async function testReconcileUnverifiedSchedules() {
   const conn = db();
-  const { topicId, confirm } = unpublishedFixture("review_done", ["failed"]);
+  const nowMs = Date.parse("2099-03-01T12:00:00.000Z");
+  const overdue = "2099-03-01T08:00:00.000Z";
+  const withUrl = scheduleFixture("published", { status: "submitted_unverified", scheduledAt: overdue, url: "https://blog.naver.com/fixture/224000000001" });
+  const found = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: overdue });
+  const missing = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: overdue });
+  const recent = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: "2099-03-01T11:00:00.000Z" });
+  const ids = [withUrl, found, missing, recent];
   const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
+  const status = (scheduleId: number) => (conn.prepare("SELECT status FROM publish_schedules WHERE id = ?").get(scheduleId) as { status: string } | undefined)?.status;
   try {
-    for (const trigger of [
-      "BEFORE INSERT ON operation_logs", "BEFORE DELETE ON publish_schedules",
-    ]) {
-      conn.exec(`CREATE TEMP TRIGGER test_release_failure ${trigger} BEGIN SELECT RAISE(ABORT, 'release transaction failure'); END`);
-      await assert.rejects(confirm(), /release transaction failure/);
-      conn.exec("DROP TRIGGER test_release_failure");
-      assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?").get(topicId) as { count: number }).count, 1);
-      assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM operation_logs WHERE id > ?").get(logStart) as { count: number }).count, 0);
-    }
+    let listCalls = 0;
+    const failing = {
+      async backfillPostUrls() {
+        listCalls++;
+        throw new Error("다른 네이버 작업 진행 중");
+      },
+    };
+    await assert.rejects(reconcileUnverifiedSchedules(nowMs, failing), /다른 네이버 작업/);
+    assert.equal(status(withUrl.scheduleId), "submitted", "a known post URL is enough to confirm");
+    assert.equal(status(missing.scheduleId), "submitted_unverified", "a failed list check must not release anything");
+
+    const ok = {
+      async backfillPostUrls() {
+        listCalls++;
+        conn.prepare("UPDATE publish_schedules SET naver_post_url = 'https://blog.naver.com/fixture/224000000002' WHERE id = ?").run(found.scheduleId);
+        return { pending: 2, filled: 1, unmatched: 1, ran: true };
+      },
+    };
+    const throttled = await reconcileUnverifiedSchedules(nowMs + 60_000, ok);
+    assert.equal(throttled.checkedList, false, "the public list is checked at most every 30 minutes");
+    const result = await reconcileUnverifiedSchedules(nowMs + 31 * 60_000, ok);
+    assert.deepEqual(result, { confirmed: 1, released: 1, checkedList: true });
+    assert.equal(listCalls, 2);
+    assert.equal(status(found.scheduleId), "submitted");
+    assert.equal(status(missing.scheduleId), undefined, "a post missing from the list two hours later was never registered");
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(missing.topicId), { status: "review_done" });
+    assert.equal(status(recent.scheduleId), "submitted_unverified", "posts inside the grace window wait");
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(recent.topicId), { status: "scheduled" });
+    const release = conn.prepare("SELECT detail FROM operation_logs WHERE id > ? AND topic_id = ?").get(logStart, missing.topicId) as { detail: string };
+    assert.equal(JSON.parse(release.detail).action, "auto-release");
+    assert.equal(topicScheduleBlockReason("scheduled", ["submitted_unverified"], "delete")?.includes("자동으로 정리"), true);
   } finally {
-    conn.exec("DROP TRIGGER IF EXISTS test_release_failure");
     conn.prepare("DELETE FROM operation_logs WHERE id > ?").run(logStart);
-    conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
+    for (const { topicId } of ids) conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
   }
 }
 
@@ -1644,6 +1596,8 @@ function testReservationScheduleSafety() {
   const topicIds: number[] = [];
   const protectedDrafts: number[] = [];
   let latestSafeDraftId = 0;
+  let failedDraftId = 0;
+  let retryDraftId = 0;
   try {
     for (const status of ["processing", "submitted", "submitted_unverified", "failed", "pending", null]) {
       const topicId = Number(conn.prepare(
@@ -1652,7 +1606,8 @@ function testReservationScheduleSafety() {
       topicIds.push(topicId);
       const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
       if (status) {
-        if (status !== "pending") protectedDrafts.push(draftId);
+        if (status !== "pending" && status !== "failed") protectedDrafts.push(draftId);
+        if (status === "failed") failedDraftId = draftId;
         conn.prepare(
           "INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, '2099-01-01', 'morning', ?)"
         ).run(draftId, status);
@@ -1660,19 +1615,24 @@ function testReservationScheduleSafety() {
       // Only the latest draft may be scheduled, but older submission history must still block it.
       const latestDraftId = Number(conn.prepare("INSERT INTO drafts (topic_id) VALUES (?)").run(topicId).lastInsertRowid);
       if (status === "pending") latestSafeDraftId = latestDraftId;
+      if (status === "failed") retryDraftId = latestDraftId;
     }
     const before = protectedDrafts.map((id) => conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(id));
     const now = new Date("2098-12-01T00:00:00.000Z");
     const preview = previewSchedules(now);
-    assert.equal(preview.scheduled.length, 2);
+    assert.equal(preview.scheduled.length, 3);
     assert.ok(preview.scheduled.some((item) => item.draft_id === latestSafeDraftId));
-    assert.ok(!preview.scheduled.some((item) => topicIds.slice(0, 4).includes(item.topic_id)));
+    assert.ok(preview.scheduled.some((item) => item.draft_id === retryDraftId), "a failure before the final button is retried");
+    assert.ok(!preview.scheduled.some((item) => topicIds.slice(0, 3).includes(item.topic_id)));
     const plan = planAndPersistSchedules(now);
-    assert.equal(plan.scheduled, 2);
+    assert.equal(plan.scheduled, 3);
     assert.equal(plan.remaining, 0);
     assert.deepEqual(conn.prepare("SELECT status FROM publish_schedules WHERE draft_id = ?").get(latestSafeDraftId), { status: "pending" });
     assert.deepEqual(protectedDrafts.map((id) => conn.prepare("SELECT * FROM publish_schedules WHERE draft_id = ?").get(id)), before);
-    for (const id of topicIds.slice(0, 4)) {
+    assert.equal(conn.prepare("SELECT 1 FROM publish_schedules WHERE draft_id = ?").get(failedDraftId), undefined, "the failed row is replaced");
+    assert.deepEqual(conn.prepare("SELECT status FROM publish_schedules WHERE draft_id = ?").get(retryDraftId), { status: "pending" });
+    assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(topicIds[3]), { status: "scheduled" });
+    for (const id of topicIds.slice(0, 3)) {
       assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(id), { status: "review_done" });
       assert.equal((conn.prepare(
         "SELECT count(*) AS count FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = ?"
@@ -1692,12 +1652,13 @@ function testReservationCardControls() {
   const conn = db();
   const cases = [
     { topicStatus: "scheduled", statuses: ["pending"], blocked: false },
-    ...["processing", "submitted", "submitted_unverified", "failed"].map((status) => ({
+    ...["processing", "submitted", "submitted_unverified"].map((status) => ({
       topicStatus: "scheduled", statuses: [status], blocked: true,
     })),
+    { topicStatus: "scheduled", statuses: ["failed"], blocked: false },
     { topicStatus: "scheduled", statuses: [], blocked: true },
     { topicStatus: "scheduled", statuses: ["submitted", "pending"], blocked: true },
-    { topicStatus: "review_done", statuses: ["failed"], blocked: true },
+    { topicStatus: "review_done", statuses: ["failed"], blocked: false },
     { topicStatus: "published", statuses: ["submitted"], blocked: true },
   ];
   for (const { topicStatus, statuses, blocked } of cases) {
@@ -3090,7 +3051,6 @@ function testHomePureHelpers() {
     scheduled_at: null,
     schedule_status: null,
     reservation_block_reason: null,
-    unpublished_schedule_ids: [],
     naver_post_url: null,
     topic_source: null,
     topic_intent: null,
@@ -4479,6 +4439,25 @@ function testExperienceCompositionInspection() {
 주의사항을 요약합니다.`, experienceProfile);
   assert.equal(bad.status, "bad");
   assert.equal(bad.metrics.experienceMarkerCount, 0);
+
+  // 단독 "봤·보니·샀·당시"는 일반 서술이라 1인칭과 함께 있어도 경험으로 세지 않는다.
+  const narration = inspectExperienceComposition(`저는 TV에서 봤는데 당시 연구가 많았습니다.
+
+## 배경
+제가 알고 보니 많은 분들이 이미 샀다고 합니다.
+
+## 정리
+저는 기준만 요약합니다.`, experienceProfile);
+  assert.equal(narration.metrics.experienceMarkerCount, 0);
+  const attached = inspectExperienceComposition(`저는 아침에 마셔 보니 속이 편했습니다.
+
+## 고른 과정
+제가 두 제품을 사 봤고 성분표를 살펴봤어요.
+
+## 정리
+저는 이 조건을 유지하겠습니다.`, experienceProfile);
+  assert.equal(attached.metrics.introExperience, true);
+  assert.equal(attached.metrics.experiencedBodySections, 1);
 }
 
 function testTopicUniverseStore() {
@@ -5130,6 +5109,14 @@ function testContentStudioScoring() {
   assert.ok(scoredTitles.find((item) => item.id === "formula")!.reasons.some((reason) => reason.includes("recent formula")));
   assert.equal(scoredTitles.find((item) => item.id === "claim")!.rejected, true);
   assert.equal(formulaSignature(titleInputs[2].text), formulaSignature(titleInputs[3].text));
+  // 공식 표지가 없는 제목끼리는 '공식 반복'으로 감점하지 않는다.
+  const plainContext = contentStudioContext({
+    primaryQuery: "루테인 섭취 시간",
+    recentSnapshots: [{ ...context.recentSnapshots[0], title: "루테인 아침 식후 섭취 기록" }],
+  });
+  const [plain] = scoreTitleCandidates([{ id: "plain", text: "루테인 섭취 시간 아침과 저녁 정리", archetype: "경험고백형" }], plainContext);
+  assert.equal(formulaSignature("루테인 아침 식후 섭취 기록"), "PLAIN");
+  assert.ok(!plain.reasons.some((reason) => reason.includes("recent formula")));
   assert.ok(textSimilarity(titleInputs[2].text, titleInputs[3].text) > 0.5);
   const englishIntent = scoreTitleCandidates([
     { id: "review", text: "루테인을 직접 먹어본 후기와 아쉬웠던 점", archetype: "경험고백형" },

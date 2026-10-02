@@ -90,8 +90,6 @@ export function TopicCard({
   onCancel,
   onRevertScheduled,
   onDelete,
-  onConfirmUnpublished,
-  confirmingUnpublished = false,
 }: {
   topic: TopicRow;
   creating: CreatingState | null;
@@ -103,8 +101,6 @@ export function TopicCard({
   onCancel: () => void;
   onRevertScheduled: () => void;
   onDelete?: () => void;
-  onConfirmUnpublished?: () => void;
-  confirmingUnpublished?: boolean;
 }) {
   const style = categoryStyle(topic.category);
   const deleteBlockReason = topic.reservation_block_reason;
@@ -168,8 +164,8 @@ export function TopicCard({
             {topic.schedule_status === "pending" && " · 네이버 미등록(재개 필요)"}
             {topic.schedule_status === "processing" && " · 등록 중"}
             {topic.schedule_status === "submitted" && " · 등록됨"}
-            {topic.schedule_status === "submitted_unverified" && " · 확인 필요"}
-            {topic.schedule_status === "failed" && " · 실패"}
+            {topic.schedule_status === "submitted_unverified" && " · 등록 결과 확인 중"}
+            {topic.schedule_status === "failed" && " · 등록 실패(다음 배정 때 다시 등록)"}
           </span>
         </div>
       )}
@@ -179,16 +175,6 @@ export function TopicCard({
         <p id={`topic-${topic.id}-reservation-notice`} className={topic.status === "published" ? "sr-only" : "mt-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300"}>
           {deleteBlockReason}
         </p>
-      )}
-      {topic.unpublished_schedule_ids.length > 0 && onConfirmUnpublished && (
-        <button
-          onClick={onConfirmUnpublished}
-          disabled={confirmingUnpublished || Boolean(creating) || Boolean(publishProgress)}
-          title="네이버에 게시글과 예약이 없는 것을 직접 확인한 뒤 예약 잠금만 해제합니다."
-          className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
-        >
-          {confirmingUnpublished ? "잠금 해제 중..." : "미발행 확인"}
-        </button>
       )}
       <div className="mt-3 flex items-center justify-end">
         <CardAction
@@ -348,7 +334,6 @@ function CardAction({
       phase === "thumbnailing"
         ? "bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
         : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
-    const colorClass = cn(baseColor, "hover:bg-red-100 hover:text-red-800 dark:hover:bg-red-900/40 dark:hover:text-red-200");
     // 서버(글 준비·자동 운전)가 만드는 중인 카드 — 이 화면이 연 작업이 아니라 취소 버튼 대신 상태만.
     // 중지는 '자동실행 현황'의 중지 버튼으로 한다.
     if (!creating) {
@@ -361,21 +346,21 @@ function CardAction({
         </span>
       );
     }
+    // 진행 표시와 취소 버튼을 따로 둔다 — 마우스만 올려도 표시가 '취소'로 바뀌어 잘못 누르기 쉬웠다.
     return (
-      <button
-        onClick={onCancel}
-        className={cn(
-          "group/cancel inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition",
-          colorClass
-        )}
-        // 이미지 생성은 서버에서 멈출 방법이 없어 끝까지 간다 — 이 화면의 진행 표시만 닫는다고 사실대로 알린다.
-        title={phase === "thumbnailing" ? "이미지 생성은 서버에서 계속됩니다. 클릭하면 이 화면의 진행 표시만 닫습니다." : "클릭하면 초안 작성을 취소합니다."}
-      >
-        <Sparkles className="h-3 w-3 animate-pulse group-hover/cancel:hidden" />
-        <Square className="hidden h-3 w-3 group-hover/cancel:block" />
-        <span className="group-hover/cancel:hidden">{label}</span>
-        <span className="hidden group-hover/cancel:inline">{phase === "thumbnailing" ? "표시 닫기" : "취소"}</span>
-      </button>
+      <span className="inline-flex items-center gap-1.5">
+        <span className={cn("inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium", baseColor)}>
+          <Sparkles className="h-3 w-3 animate-pulse" /> {label}
+        </span>
+        <button
+          onClick={onCancel}
+          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-red-800 dark:hover:bg-red-950 dark:hover:text-red-300"
+          // 이미지 생성은 서버에서 멈출 방법이 없어 끝까지 간다 — 이 화면의 진행 표시만 닫는다고 사실대로 알린다.
+          title={phase === "thumbnailing" ? "이미지 생성은 서버에서 계속됩니다. 이 화면의 진행 표시만 닫습니다." : "초안 작성을 취소합니다."}
+        >
+          <Square className="h-3 w-3" /> {phase === "thumbnailing" ? "표시 닫기" : "취소"}
+        </button>
+      </span>
     );
   }
 

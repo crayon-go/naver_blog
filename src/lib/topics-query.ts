@@ -3,7 +3,7 @@
 // 부수효과: scheduled_at이 지난 확인 완료 항목은 'published'로 자동 전환.
 
 import { db } from "./db";
-import { canConfirmUnpublished, topicScheduleBlockReason } from "./topic-schedule-policy";
+import { topicScheduleBlockReason } from "./topic-schedule-policy";
 
 export interface TopicListRow {
   id: number;
@@ -27,7 +27,6 @@ export interface TopicListRow {
   competition_score: number | null;
   competition_summary: string | null;
   reservation_block_reason: string | null;
-  unpublished_schedule_ids: number[];
 }
 
 // 발행 시각 지난 submitted 항목 → published 자동 전환.
@@ -98,14 +97,12 @@ export function listTopics(): TopicListRow[] {
          ps.scheduled_at ASC,
          t.sort_order, t.id`
     )
-    .all() as Omit<TopicListRow, "reservation_block_reason" | "unpublished_schedule_ids">[];
+    .all() as Omit<TopicListRow, "reservation_block_reason">[];
   return topics.map((topic) => {
-    const rows = topicSchedules.get(topic.id) ?? [];
-    const statuses = rows.map((row) => row.status);
+    const statuses = (topicSchedules.get(topic.id) ?? []).map((row) => row.status);
     return {
       ...topic,
       reservation_block_reason: topicScheduleBlockReason(topic.status, statuses, "delete"),
-      unpublished_schedule_ids: canConfirmUnpublished(topic.status, statuses) ? rows.map((row) => row.id) : [],
     };
   });
 }

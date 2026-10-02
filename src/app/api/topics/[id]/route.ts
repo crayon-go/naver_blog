@@ -82,12 +82,13 @@ async function handlePATCH(req: Request, { params }: { params: Promise<{ id: str
       });
     }
 
-    // Only unsent slots can be removed. Archiving must preserve submission history.
+    // Only unsent slots (pending, or failed before the final button) can be removed.
+    // Archiving must preserve submission history.
     if (body.status && body.status !== current.status && body.status !== "scheduled" && body.status !== "published") {
       conn
         .prepare(
           `DELETE FROM publish_schedules
-           WHERE status = 'pending' AND draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)`
+           WHERE status IN ('pending', 'failed') AND draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)`
         )
         .run(topicId);
     }

@@ -30,9 +30,9 @@ export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
       tone: "amber",
     },
     {
-      label: "확인 필요",
+      label: "등록 실패·확인 중",
       value: count((topic) => topic.schedule_status === "failed" || topic.schedule_status === "submitted_unverified"),
-      description: "예약 등록 결과를 확인할 글",
+      description: "실패는 다음 배정 때 다시 등록, 확인 중은 예약 시각 뒤 자동 정리",
       tone: "rose",
     },
     {

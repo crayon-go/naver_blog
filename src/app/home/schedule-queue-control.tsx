@@ -218,7 +218,7 @@ function dayLabel(day: string): string {
 
 function scheduleStatusBadge(status: ScheduleStatus): { label: string; className: string } {
   if (status === "failed") return { label: "실패", className: "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" };
-  if (status === "submitted_unverified") return { label: "확인 필요", className: "bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300" };
+  if (status === "submitted_unverified") return { label: "확인 중", className: "bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300" };
   if (status === "processing") return { label: "등록 중", className: "bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300" };
   if (status === "pending") return { label: "대기", className: "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" };
   return { label: "등록됨", className: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" };

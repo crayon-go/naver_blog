@@ -403,12 +403,14 @@ export function scoreTitleCandidates(
     }
     score += addReason(reasons, candidate.archetype === context.assignedTitleArchetype, 10, "assigned archetype");
     score += addReason(reasons, containsAny(candidate.text, INTENT_TERMS[context.intent] ?? [context.intent]), 5, "intent");
-    score += addReason(reasons, containsAny(candidate.text, tokens(context.angle)), 5, "angle");
+    // 한 글자 토큰("왜", "꼭" 등)은 거의 모든 제목에 들어 있어 가산이 무의미해진다 — 2자 이상만 본다.
+    score += addReason(reasons, containsAny(candidate.text, tokens(context.angle).filter((token) => [...token].length >= 2)), 5, "angle");
     score += addReason(reasons, length >= 18 && length <= 30, 6, "preferred length");
     if (similarity >= 0.72) { score -= 26; reasons.push("recent similarity -26"); }
     else if (similarity >= 0.5) { score -= 14; reasons.push("recent similarity -14"); }
     const signature = formulaSignature(candidate.text);
-    const formulaRepeated = context.recentSnapshots.some((item) => formulaSignature(item.title) === signature);
+    // 공식 표지가 하나도 없는 제목(PLAIN)은 반복할 공식이 없다 — 최근 30건 중 하나만 PLAIN이어도 감점되던 것을 뺀다.
+    const formulaRepeated = signature !== "PLAIN" && context.recentSnapshots.some((item) => formulaSignature(item.title) === signature);
     if (formulaRepeated) { score -= 12; reasons.push("recent formula -12"); }
     if (/왜\s*좋을까.*찾는\s*이유|\d+대\s*\d+대.*찾는\s*이유/.test(candidate.text)) {
       score -= 14;
