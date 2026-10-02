@@ -2,7 +2,7 @@ import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import { naverSessionPath, verifyNaverLogin } from "@/lib/naver-session";
-import { autoLoginLockReason } from "@/lib/naver-auto-login";
+import { autoLoginLockReason, stripUnlockHint } from "@/lib/naver-auto-login";
 import { naverConflictLabel, runWithNaverOperation, tryAcquireNaverOperation } from "@/lib/naver-operation-lock";
 
 // 저장된 네이버 세션(storageState) 상태.
@@ -12,6 +12,12 @@ import { naverConflictLabel, runWithNaverOperation, tryAcquireNaverOperation } f
 //          들어가 보는 접촉 1회. 재로그인은 하지 않는다(그건 /api/naver-login POST). 사용자가
 //          "지금 세션이 살아 있나"만 보고 싶을 때 쓴다 — 2026-09-09까지는 예약 등록의 사전 점검
 //          안에만 있어 확인만 하려 해도 발행까지 가야 했다.
+// 대시보드는 자체 해제 버튼을 띄우므로 사유에 붙은 옛 해제 안내는 뗀다.
+function lockReasonForUi() {
+  const reason = autoLoginLockReason();
+  return reason ? stripUnlockHint(reason) : null;
+}
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -26,7 +32,7 @@ export interface SessionFileStatus {
 
 function readSessionFileStatus(): SessionFileStatus {
   if (!fs.existsSync(naverSessionPath())) {
-    return { exists: false, savedAt: null, nidAutExpires: null, lockReason: autoLoginLockReason() };
+    return { exists: false, savedAt: null, nidAutExpires: null, lockReason: lockReasonForUi() };
   }
   const savedAt = fs.statSync(naverSessionPath()).mtime.toISOString();
   let nidAutExpires: SessionFileStatus["nidAutExpires"] = null;
@@ -39,7 +45,7 @@ function readSessionFileStatus(): SessionFileStatus {
   } catch {
     // 손상된 파일 — 만기 미상으로 둔다.
   }
-  return { exists: true, savedAt, nidAutExpires, lockReason: autoLoginLockReason() };
+  return { exists: true, savedAt, nidAutExpires, lockReason: lockReasonForUi() };
 }
 
 async function handleGET() {

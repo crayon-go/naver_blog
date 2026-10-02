@@ -10,7 +10,6 @@ import { publishStepPercent } from "./publish-progress";
 import { formatScheduledAt } from "./topic-utils";
 import { publishReport, type PublishSummaryInput } from "@/lib/publish-summary";
 import { TOOLBAR_BUTTON } from "./toolbar-button";
-import { useManualNaverLogin } from "./use-manual-naver-login";
 
 // =================================
 // '발행' 버튼 — review_done 초안을 분배 + 네이버 예약등록까지 한 흐름으로.
@@ -30,7 +29,8 @@ interface PreflightCheck {
   detail: string;
   posts?: { draft_id: number; title: string; reason?: string }[];
   action?: string;
-  fix?: "naver-login";
+  fix?: "unlock-login";
+  confirm?: string;
 }
 
 interface PublishPreflight {
@@ -60,12 +60,6 @@ export function PublishButton({
   const [error, setError] = useState<string | null>(null);
   // 점검 결과 중 보여줄 것(실패·자동 조치). 전엔 결과를 받아 놓고 "점검 실패 항목을 해결해주세요"만 띄웠다(2026-10-02).
   const [preflightIssues, setPreflightIssues] = useState<{ blocked: boolean; checks: PreflightCheck[] } | null>(null);
-  // 로그인 창에서 로그인이 끝나면 사람 손 없이 예약 등록을 이어 간다.
-  const manualLogin = useManualNaverLogin(() => {
-    setPreflightIssues(null);
-    // 훅이 콜백을 매 렌더 최신으로 들고 있어 여기서 부르는 publish도 최신 상태를 본다.
-    void publish();
-  });
   // onPublished/onItemProgress는 렌더마다 새 함수일 수 있어 ref로 고정 — 마운트 effect deps 안정화.
   const cbRef = useRef({ onPublished, onItemProgress });
   useEffect(() => {
@@ -205,6 +199,11 @@ export function PublishButton({
     const shown = check.checks.filter((c) => c.status === "down" || (c.status === "warn" && c.posts?.length));
     if (!check.canPublish) {
       setPreflightIssues({ blocked: true, checks: shown });
+      // 자동 로그인 잠금(보호조치 등)이면 사유와 함께 바로 묻는다 — 확인 = "네이버에서 이미 풀었다".
+      // 취소하면 패널이 남고, 나중에 패널 버튼으로 같은 확인을 다시 띄울 수 있다.
+      const lock = shown.find((c) => c.fix === "unlock-login");
+      // 패널이 먼저 그려진 뒤 묻도록 한 틱 미룬다(confirm은 렌더를 멈춘다).
+      if (lock) window.setTimeout(() => void unlockAndRetry(lock), 50);
       return;
     }
     if (shown.length > 0) setPreflightIssues({ blocked: false, checks: shown });
@@ -227,6 +226,21 @@ export function PublishButton({
       setProgress(null);
       onPublished();
     }
+  }
+
+  // 보호조치 해제는 네이버 고객센터에서 사람이 한다. 여기선 사용자의 확인을 받아 우리 쪽 잠금만 지우고,
+  // 예약 등록을 처음부터 다시 돌린다(점검이 자동 로그인부터 다시 시도). 아직 안 풀렸으면 점검이 다시 잠근다.
+  async function unlockAndRetry(lock: PreflightCheck) {
+    if (!window.confirm(`${lock.detail}\n\n${lock.confirm ?? "자동 로그인 잠금을 해제하겠습니까?"}`)) return;
+    try {
+      const res = await apiFetch("/api/naver-login", { method: "DELETE" });
+      if (!res.ok) throw new Error(`잠금 해제 실패: HTTP ${res.status}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    setPreflightIssues(null);
+    await publish();
   }
 
   const label = (() => {
@@ -263,7 +277,7 @@ export function PublishButton({
       {preflightIssues && !running && (
         <PreflightIssuesPanel
           issues={preflightIssues}
-          manualLogin={manualLogin}
+          onUnlock={(lock) => void unlockAndRetry(lock)}
           onClose={() => setPreflightIssues(null)}
         />
       )}
@@ -278,11 +292,11 @@ export function PublishButton({
 
 function PreflightIssuesPanel({
   issues,
-  manualLogin,
+  onUnlock,
   onClose,
 }: {
   issues: { blocked: boolean; checks: PreflightCheck[] };
-  manualLogin: ReturnType<typeof useManualNaverLogin>;
+  onUnlock: (lock: PreflightCheck) => void;
   onClose: () => void;
 }) {
   const account = useAccount();
@@ -327,22 +341,14 @@ function PreflightIssuesPanel({
                 <span className="font-semibold">해결 방법:</span> {check.action}
               </p>
             )}
-            {check.fix === "naver-login" && (
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  onClick={manualLogin.start}
-                  disabled={manualLogin.view.status === "running"}
-                  className="w-full rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  {manualLogin.view.status === "running" ? "Chrome 창에서 로그인 진행 중..." : "로그인 창 열기"}
-                </button>
-                {manualLogin.view.message && (
-                  <p className={cn("leading-relaxed", manualLogin.view.status === "failed" ? "text-red-700 dark:text-red-300" : "text-zinc-500")}>
-                    {manualLogin.view.message}
-                  </p>
-                )}
-              </div>
+            {check.fix === "unlock-login" && (
+              <button
+                type="button"
+                onClick={() => onUnlock(check)}
+                className="w-full rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                {/보호조치/.test(check.confirm ?? "") ? "보호조치 해제됨 — 잠금 풀고 다시 시도" : "잠금 해제하고 다시 시도"}
+              </button>
             )}
           </li>
         ))}

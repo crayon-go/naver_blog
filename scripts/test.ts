@@ -294,6 +294,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "images: resume generates only missing or invalid slots", fn: testImageResumeSlots },
   { name: "images: resume preserves partial progress after errors", fn: testImageResumeProgress },
   { name: "images: preflight auto-fix restores review_done once missing images are filled", fn: testImageRestoreReviewDone },
+  { name: "naver-login: lock reason shown without stale unlock hints", fn: testStripUnlockHint },
   { name: "autopilot: recovers images before replenishing failed stock", fn: testAutopilotImageRecovery },
   { name: "generation: rejects invalid draft generation state", fn: testDraftGenerationStateGuard },
   { name: "autopilot: calls generation services without draft/image HTTP", fn: testAutopilotGenerationBoundary },
@@ -2701,6 +2702,19 @@ async function testImageResumeSlots() {
     removeJob(jobKey("thumbnails", draftId));
     conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
   }
+}
+
+async function testStripUnlockHint() {
+  const { stripUnlockHint } = await import("../src/lib/naver-auto-login");
+  const base = "네이버 아이디 보호조치/이용 제한이 걸렸습니다. 자동 로그인을 잠급니다.";
+  for (const hint of [
+    "네이버에 직접 로그인해 보호조치·인증을 해제한 뒤 npm run naver:login 으로 세션을 다시 저장하세요.",
+    "대시보드의 '로그인 창 열기'(또는 npm run naver:login)로 직접 로그인해 보호조치·인증을 해제하면 세션이 다시 저장됩니다.",
+    "네이버 고객센터를 통해 보호조치를 해제한 뒤 대시보드에서 '보호조치 해제됨'을 확인하면 자동 로그인이 다시 시도됩니다.",
+  ]) {
+    assert.equal(stripUnlockHint(`${base} ${hint}`), base);
+  }
+  assert.equal(stripUnlockHint("자동 로그인 연속 실패 3회"), "자동 로그인 연속 실패 3회");
 }
 
 async function testImageRestoreReviewDone() {
@@ -6153,7 +6167,7 @@ async function testNaverAccountIdentity() {
   assert.match(autoLogin, /readSessionStateWithoutAuth\(\)/);
   assert.match(autoLogin, /code: "account-mismatch"/);
   assert.doesNotMatch(autoLogin, /storageState: NAVER_SESSION_PATH/);
-  const manualLogin = await fs.readFile("src/lib/naver-manual-login.ts", "utf8");
+  const manualLogin = await fs.readFile("scripts/naver-login.ts", "utf8");
   assert.match(manualLogin, /matchNaverAccount\(finalUrl/);
   for (const source of [ensure, autoLogin, manualLogin]) {
     assert.doesNotMatch(source, /nidlogin\.logout/, "다른 프로젝트의 서버 세션까지 끊지 않는다");

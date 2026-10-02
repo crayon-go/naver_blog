@@ -1,6 +1,6 @@
 import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
-import { runAutoLogin, autoLoginCooldownMs } from "@/lib/naver-auto-login";
+import { autoLoginLockReason, clearLoginBackoff, runAutoLogin, autoLoginCooldownMs } from "@/lib/naver-auto-login";
 import { getCredentialStatus } from "@/lib/naver-credentials";
 import {
   currentNaverBlocker,
@@ -13,6 +13,8 @@ import {
 //   POST — 저장된 자격증명으로 자동 로그인 실행(Playwright). 동시 1개만 — 같은 계정에 로그인이
 //          겹치면 봇 판정·세션 충돌 위험이 커서 중복 실행을 막는다(이미 실행 중이면 409).
 //   GET  — 버튼 활성/비활성 판단용 상태(자격증명 유무·쿨다운·실행 여부) 조회.
+//   DELETE — 자동 로그인 잠금 해제. 사용자가 '보호조치가 해제됐다'고 확인했을 때만 부른다
+//          (보호조치는 네이버 고객센터로 풀고, 여기선 우리 쪽 잠금 파일만 지운다 — 2026-10-02).
 // 보안: 비밀번호는 어떤 응답에도 노출하지 않는다(runAutoLogin 결과는 ok/code/message만).
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -57,5 +59,12 @@ async function handlePOST() {
   });
 }
 
+async function handleDELETE() {
+  const reason = autoLoginLockReason();
+  clearLoginBackoff();
+  return NextResponse.json({ ok: true, cleared: reason });
+}
+
 export const GET = withAccount(handleGET);
 export const POST = withAccount(handlePOST);
+export const DELETE = withAccount(handleDELETE);

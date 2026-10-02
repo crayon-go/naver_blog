@@ -110,13 +110,27 @@ export function autoLoginLockReason(): string | null {
   return null;
 }
 
-// 재시도해도 결과가 같은 실패 — 즉시 잠금. 수동 로그인(npm run naver:login) 성공 시에만 풀린다.
+// 재시도해도 결과가 같은 실패 — 즉시 잠금. 수동 로그인(npm run naver:login) 성공이나
+// 대시보드의 '보호조치 해제됨' 확인(DELETE /api/naver-login)으로만 풀린다.
 function lockAutoLogin(reason: string, nowMs: number) {
   const state = readBackoff();
   writeBackoff({ failures: Math.max(state.failures + 1, MAX_CONSECUTIVE_FAILURES), lastAttempt: nowMs, lockedReason: reason });
 }
 
-const MANUAL_UNLOCK_HINT = "대시보드의 '로그인 창 열기'(또는 npm run naver:login)로 직접 로그인해 보호조치·인증을 해제하면 세션이 다시 저장됩니다.";
+// 보호조치는 네이버 고객센터를 통해서만 풀린다(2026-10-02 사용자 확인) — 코드·로그인 창으로는 못 푼다.
+// 풀린 뒤 사용자가 대시보드에서 '해제됨'을 확인하면 잠금만 지우고 자동 로그인을 다시 시도한다.
+const MANUAL_UNLOCK_HINT = "네이버 고객센터를 통해 보호조치를 해제한 뒤 대시보드에서 '보호조치 해제됨'을 확인하면 자동 로그인이 다시 시도됩니다.";
+
+// 잠금 사유에 저장 당시의 해제 안내가 붙어 있다(예전 문구 포함) — 대시보드는 자체 안내·버튼을 띄우므로
+// 사유만 보이게 떼어 낸다. 옛 안내("npm run naver:login으로…")가 새 해제 흐름과 엇갈리지 않게.
+const UNLOCK_HINT_PATTERNS = [
+  /\s*네이버에 직접 로그인해 보호조치[^.]*\./g,
+  /\s*대시보드의 '로그인 창 열기'[^.]*\./g,
+  /\s*네이버 고객센터를 통해 보호조치를 해제한 뒤[^.]*\./g,
+];
+export function stripUnlockHint(reason: string): string {
+  return UNLOCK_HINT_PATTERNS.reduce((text, pattern) => text.replace(pattern, ""), reason).trim();
+}
 
 // 사람처럼 한 글자씩 입력(고정 간격 + 약간의 흔들림). page.type의 delay와 유사하나 명시적으로.
 async function humanType(page: import("playwright").Page, selector: string, text: string, nowMs: number) {

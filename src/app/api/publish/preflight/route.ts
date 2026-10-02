@@ -5,6 +5,7 @@ import { extractBodyHeadings } from "@/lib/markdown";
 import { previewSchedules } from "@/lib/scheduler";
 import { resolveNaverCategoryNo } from "@/lib/naver-categories";
 import { ensureNaverSession } from "@/lib/ensure-naver-session";
+import { autoLoginLockReason, stripUnlockHint } from "@/lib/naver-auto-login";
 import { reviewCompletionIssues } from "@/lib/topic-state";
 import { startImageGeneration } from "@/lib/image-generation";
 import {
@@ -30,7 +31,9 @@ interface CheckItem {
   // 전엔 checks를 받아 놓고 '점검 실패 항목을 해결해주세요'만 띄워 무엇이 막혔는지 알 수 없었다.
   posts?: CheckPost[];
   action?: string;
-  fix?: "naver-login";
+  // unlock-login: 자동 로그인 잠금 — 화면이 "해제됐습니까?" 확인을 받아 잠금을 풀고 다시 시도한다.
+  fix?: "unlock-login";
+  confirm?: string;
 }
 
 interface DraftCheckRow {
@@ -111,19 +114,27 @@ async function handleGET() {
   // (실제 발행 job도 ensureNaverSession을 쓰므로 사전 점검 기준을 동일하게 맞춘다.
   //  verifyNaverLogin만 쓰면 재로그인 가능한 상황인데도 점검이 실패로 막혔다.)
   const login = await runWithNaverOperation(lease, () => ensureNaverSession());
-  const protectedLock = !login.ok && /보호조치|이용 제한/.test(login.message);
+  const lockReason = login.ok ? null : autoLoginLockReason();
+  const protectedLock = Boolean(lockReason && /보호조치|이용 제한|세션이 회수/.test(lockReason));
   checks.push({
     id: "naver-session",
     label: "네이버 로그인",
     status: login.ok ? "ok" : "down",
-    detail: login.reloggedIn ? `자동 재로그인 완료 — ${login.message}` : login.message,
-    ...(login.ok ? {} : {
-      fix: "naver-login" as const,
+    detail: login.reloggedIn
+      ? `자동 재로그인 완료 — ${login.message}`
+      : lockReason ? `자동 로그인 잠김 — ${stripUnlockHint(lockReason)}` : login.message,
+    // 보호조치는 네이버 고객센터로만 풀린다 — 여기선 사유를 보여 주고, 사용자가 해제됐다고 확인하면
+    // 우리 쪽 잠금만 지우고 다시 시도한다(2026-10-02 사용자 지시).
+    ...(login.ok ? {} : lockReason ? {
+      fix: "unlock-login" as const,
+      confirm: protectedLock
+        ? "네이버 보호조치가 해제되었습니까?\n확인을 누르면 자동 로그인 잠금을 풀고 예약 등록을 다시 시도합니다."
+        : "자동 로그인 잠금을 해제하겠습니까?\n확인을 누르면 잠금을 풀고 예약 등록을 다시 시도합니다.",
       action: protectedLock
-        ? "네이버가 이 계정에 보호조치를 걸어 본인 확인 전까지는 자동 로그인이 막혀 있습니다(코드로 풀 수 없는 단계). " +
-          "'로그인 창 열기'를 누르면 이 컴퓨터에 Chrome 창이 뜹니다 — 거기서 로그인하고 네이버가 안내하는 보호조치 해제(본인 인증)를 마치면 " +
-          "세션이 저장되고 예약 등록이 자동으로 이어집니다."
-        : "'로그인 창 열기'를 눌러 뜨는 Chrome 창에서 직접 로그인하면 세션이 저장되고 예약 등록이 자동으로 이어집니다.",
+        ? "네이버 고객센터를 통해 보호조치를 해제한 뒤 '보호조치 해제됨'을 눌러주세요. 잠금을 풀고 자동 로그인부터 다시 이어 갑니다."
+        : "원인을 해결한 뒤 '잠금 해제'를 눌러주세요. 잠금을 풀고 자동 로그인부터 다시 이어 갑니다.",
+    } : {
+      action: "상단 '네이버 세션' 메뉴에서 자격증명을 확인하고 '지금 재로그인'을 눌러주세요.",
     }),
   });
 

@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 import { KeyRound, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TOOLBAR_BUTTON } from "./home/toolbar-button";
-import { useManualNaverLogin } from "./home/use-manual-naver-login";
 
 // GET /api/naver-credentials 응답 — 저장여부 + 아이디만(비밀번호는 절대 반환 안 됨).
 interface CredentialStatus {
@@ -89,7 +88,6 @@ export function NaverSessionControl() {
   const [sessionFile, setSessionFile] = useState<SessionFileStatus | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
-  const manual = useManualNaverLogin(() => void refresh());
 
   // 상태 두 가지를 한 번에 갱신. 무거운 세션 verify는 일부러 생략(GET 두 개로 가벼운 표시만).
   async function refresh() {
@@ -171,7 +169,7 @@ export function NaverSessionControl() {
       const tone: Tone = data.ok ? "ok" : data.code === "captcha" ? "warn" : "warn";
       const text =
         data.code === "captcha"
-          ? `${data.message} (아래 '로그인 창 열기'로 직접 로그인하세요)`
+          ? `${data.message} (수동 로그인 필요: npm run naver:login)`
           : data.message;
       setNotice({ tone, text });
       await refresh();
@@ -179,6 +177,25 @@ export function NaverSessionControl() {
       setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
     } finally {
       setRelogging(false);
+    }
+  }
+
+  // 보호조치는 네이버 고객센터로 풀린다 — 풀렸다는 사용자 확인을 받아 우리 쪽 자동 로그인 잠금만 지운다(2026-10-02).
+  async function unlockLogin() {
+    const isProtection = /보호조치|이용 제한|세션이 회수/.test(sessionFile?.lockReason ?? "");
+    const question = isProtection
+      ? "네이버 보호조치가 해제되었습니까?\n확인을 누르면 자동 로그인 잠금을 풉니다. 다음 예약 등록·작업부터 자동 로그인합니다."
+      : "자동 로그인 잠금을 해제하겠습니까?";
+    if (!confirm(question)) return;
+    setNotice(null);
+    try {
+      const res = await apiFetch("/api/naver-login", { method: "DELETE" });
+      setNotice(res.ok
+        ? { tone: "ok", text: "자동 로그인 잠금을 풀었습니다. '지금 재로그인'을 누르거나 예약 등록을 하면 자동 로그인합니다." }
+        : { tone: "warn", text: `잠금 해제 실패: HTTP ${res.status}` });
+      await refresh();
+    } catch (err) {
+      setNotice({ tone: "warn", text: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -350,7 +367,16 @@ export function NaverSessionControl() {
                 {verifying ? "확인 중..." : "세션 확인"}
               </button>
               {sessionFile?.lockReason && (
-                <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">자동 로그인 잠김: {sessionFile.lockReason}</p>
+                <>
+                  <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">자동 로그인 잠김: {sessionFile.lockReason}</p>
+                  <button
+                    onClick={unlockLogin}
+                    className="w-full rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                    title="네이버 고객센터로 보호조치를 해제한 뒤 누르세요. 우리 쪽 자동 로그인 잠금만 풉니다."
+                  >
+                    {/보호조치|이용 제한|세션이 회수/.test(sessionFile.lockReason) ? "보호조치 해제됨 — 잠금 풀기" : "자동 로그인 잠금 풀기"}
+                  </button>
+                </>
               )}
             </div>
 
@@ -365,20 +391,6 @@ export function NaverSessionControl() {
               </button>
               {reloginDisabled && reloginReason && (
                 <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">{reloginReason}</p>
-              )}
-              {/* 보호조치·캡차처럼 사람이 풀어야 하는 잠금 — 터미널 없이 여기서 로그인 창을 띄운다. */}
-              <button
-                onClick={manual.start}
-                disabled={manual.view.status === "running" || Boolean(blockedBy)}
-                className="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
-                title="이 컴퓨터에 Chrome 창을 띄웁니다. 직접 로그인·보호조치 해제를 마치면 세션이 저장되고 자동 로그인 잠금이 풀립니다."
-              >
-                {manual.view.status === "running" ? "로그인 창에서 진행 중..." : "로그인 창 열기(직접 로그인)"}
-              </button>
-              {manual.view.message && (
-                <p className={cn("text-[10px] leading-snug", manual.view.status === "failed" ? "text-amber-600 dark:text-amber-400" : manual.view.status === "ok" ? "text-emerald-600 dark:text-emerald-400" : "text-zinc-500")}>
-                  {manual.view.message}
-                </p>
               )}
             </div>
 
