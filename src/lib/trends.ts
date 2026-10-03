@@ -185,15 +185,11 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
 
   const out: TrendItem[] = [];
   for (const r of data.results ?? []) {
-    // 주 단위 버킷의 마지막 주는 오늘까지만 집계돼 늘 작다 — 그대로 비교하면 매번 '급하락'이 된다.
-    // 7일이 다 찬 주끼리만 비교한다(period = 그 주의 시작일).
-    const complete = r.data.filter((d) => {
-      const weekEnd = new Date(`${d.period}T00:00:00Z`);
-      weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
-      return fmt(weekEnd) <= fmt(today);
-    });
-    if (complete.length === 0) continue;
-    const recent = complete.slice(-2);
+    // 덜 찬 이번 주도 그대로 쓴다. 주 단위 값은 일 평균이라 며칠만 지난 주도 작게 나오지 않는다
+    // (10-03 실측: 4일짜리 첫 주 70.7 ≈ 다음 주 70.5, 6일째인 이번 주 54.4 ≈ 지난주 56.4).
+    // 한때 덜 찬 주를 뺐더니 추이가 한 주씩 늦어지기만 해서 되돌렸다.
+    if (r.data.length === 0) continue;
+    const recent = r.data.slice(-2);
     const ratio = recent[recent.length - 1]?.ratio ?? 0;
     const prev = recent.length > 1 ? recent[0].ratio : ratio;
     const delta = ratio - prev;
