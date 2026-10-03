@@ -145,6 +145,7 @@ import {
   getExperienceProfile,
   inspectExperienceComposition,
   resolveExperiencePlan,
+  isExperienceArchetypeTopicFit,
 } from "../src/lib/experience-archetypes";
 import { backfillTopicUniverse } from "../src/lib/topic-universe-backfill";
 import {
@@ -167,6 +168,7 @@ import {
   replaceBodyIntro,
   scoreIntroCandidates,
   scoreTitleCandidates,
+  topicAngleStems,
   selectContentStudio,
   stripCanonicalGreeting,
   textSimilarity,
@@ -360,6 +362,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "content-studio: rescues best LLM pair when threshold is missed", fn: testContentStudioBelowThresholdRescue },
   { name: "content-studio: builds usable deterministic fallback choices", fn: testContentStudioFallback },
   { name: "content-studio: ranks a natural review above the generic formula", fn: testContentStudioGenericTitleRegression },
+  { name: "content-studio: prefers titles that keep the topic angle", fn: testContentStudioTopicAngleTitle },
+  { name: "experience: scene archetypes need the scene in the topic", fn: testExperienceTopicContextGate },
   { name: "content-studio: extracts and strips stored intros", fn: testContentStudioIntroExtraction },
   { name: "topic-universe-store: reads recent title and intro snapshots", fn: testRecentTitleIntroSnapshots },
   { name: "content-studio generation: builds the candidate-only prompt contract", fn: testContentStudioGenerationPrompt },
@@ -5275,6 +5279,63 @@ function testContentStudioGenericTitleRegression() {
     { id: "natural", text: "루테인을 직접 먹어본 뒤 달라진 점과 아쉬웠던 점", archetype: "경험고백형" },
   ], context);
   assert.ok(scored.find((item) => item.id === "bad")!.score < scored.find((item) => item.id === "natural")!.score);
+}
+
+function testContentStudioTopicAngleTitle() {
+  // 2026-10-03 실측: 주제의 '침구 세탁 온도와 주기'를 버리고 '출장 숙소' 제목이 뽑혔다.
+  const context = contentStudioContext({
+    primaryQuery: "집진드기",
+    entity: "집진드기",
+    intent: "general",
+    angle: "핵심 정보와 적용 기준",
+    topicTitle: "집진드기 없애는 법, 침구 세탁 온도와 주기",
+  });
+  assert.deepEqual(topicAngleStems("집진드기 없애는 법, 침구 세탁 온도와 주기", "집진드기"), ["없애", "침구", "세탁", "온도", "주기"]);
+  assert.deepEqual(topicAngleStems("건다시마 표면 흰 가루, 곰팡이와 구별하는 법", "건다시마"), ["표면", "가루", "곰팡이", "구별"]);
+  const scored = scoreTitleCandidates([
+    { id: "drift", text: "집진드기, 출장 숙소에서는 이 조건부터 확인했어요", archetype: "경험고백형" },
+    { id: "kept", text: "집진드기, 침구 세탁 온도부터 다시 확인했어요", archetype: "경험고백형" },
+  ], context);
+  const drift = scored.find((item) => item.id === "drift")!;
+  const kept = scored.find((item) => item.id === "kept")!;
+  assert.ok(drift.reasons.includes("topic angle missing -12"));
+  assert.ok(drift.reasons.includes("scene not in topic -15"));
+  assert.ok(kept.reasons.some((reason) => reason.startsWith("topic angle +")));
+  assert.ok(kept.score > drift.score + 20);
+  // 주제 제목이 없으면(구 호출부) 점수는 그대로다.
+  const legacy = scoreTitleCandidates([{ id: "drift", text: "집진드기, 출장 숙소에서는 이 조건부터 확인했어요", archetype: "경험고백형" }], { ...context, topicTitle: undefined });
+  assert.equal(legacy[0].score, drift.score + 27);
+  // 주제에 장면이 있으면 감점하지 않는다.
+  const trip = scoreTitleCandidates([{ id: "trip", text: "출장 숙소 집진드기, 침구부터 확인했어요", archetype: "경험고백형" }], { ...context, topicTitle: "출장 숙소 집진드기, 침구 확인하는 법" });
+  assert.ok(!trip[0].reasons.includes("scene not in topic -15"));
+  assert.match(buildContentStudioCandidatePrompt(context), /topic title: 집진드기 없애는 법, 침구 세탁 온도와 주기/);
+  assert.doesNotMatch(buildContentStudioCandidatePrompt({ ...context, topicTitle: undefined }), /topic title:/);
+}
+
+function testExperienceTopicContextGate() {
+  // 출장·사용량 장면이 주제에 없으면 배정하지 않는다 — 요청된 유형이어도 다른 유형으로 바꾼다.
+  const drifted = [
+    { requestedArchetype: "출장중사용", title: "집진드기 없애는 법, 침구 세탁 온도와 주기", keyword: "집진드기", intent: "general" },
+    { requestedArchetype: "출장중사용", title: "욕실 바닥 청소, 타일 줄눈 곰팡이 빨리 지우기", keyword: "욕실바닥청소", intent: "how_to" },
+    { requestedArchetype: "용량조절", title: "아침마다 콧물 재채기, 환절기 비염 원인과 관리", keyword: "환절기 비염", intent: "how_to" },
+  ];
+  for (const item of drifted) {
+    const plan = resolveExperiencePlan({ ...item, recentArchetypes: [] });
+    assert.notEqual(plan.archetype, item.requestedArchetype, item.title);
+  }
+  for (const id of ["출장중사용", "공복식후비교", "보관실수", "용량조절"] as const) {
+    assert.equal(isExperienceArchetypeTopicFit(id, { title: "집진드기 없애는 법, 침구 세탁 온도와 주기", keyword: "집진드기" }), false, id);
+  }
+  assert.equal(isExperienceArchetypeTopicFit("출장중사용", { title: "여행 갈 때 영양제 챙기는 법" }), true);
+  assert.equal(isExperienceArchetypeTopicFit("공복식후비교", { title: "마그네슘 먹는 시간, 공복이 나을까" }), true);
+  assert.equal(isExperienceArchetypeTopicFit("보관실수", { title: "건다시마 표면 흰 가루, 곰팡이와 구별하는 법" }), true);
+  assert.equal(isExperienceArchetypeTopicFit("계절변화", { title: "아침마다 콧물 재채기, 환절기 비염 원인과 관리" }), true);
+  assert.equal(isExperienceArchetypeTopicFit("첫시도", { title: "아무 주제" }), true);
+  // 순환 선택에서도 빠진다.
+  for (let index = 0; index < 40; index++) {
+    const plan = resolveExperiencePlan({ title: `집안 청소 요령 ${index}`, keyword: "청소", recentArchetypes: [] });
+    assert.ok(!["출장중사용", "공복식후비교", "보관실수", "용량조절", "시간대비교", "계절변화"].includes(plan.archetype), plan.archetype);
+  }
 }
 
 function testContentStudioIntroExtraction() {

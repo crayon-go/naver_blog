@@ -58,6 +58,8 @@ export interface RawContentStudioCandidates {
 
 export interface ContentStudioContext {
   primaryQuery: string;
+  // 추천 주제 제목. 키워드 밖의 핵심(대상·조건·질문)을 제목이 지키는지 보는 기준이다.
+  topicTitle?: string;
   entity: string | { canonicalName: string; aliases?: readonly string[] };
   intent: string;
   angle: string;
@@ -382,11 +384,33 @@ const INTENT_TERMS: Record<string, string[]> = {
   general: [],
 };
 
+// 추천 주제의 각도를 판단할 때 빼는 일반어 — 거의 모든 주제 제목에 들어가 구분력이 없다.
+const TOPIC_ANGLE_STOPWORDS = new Set([
+  "법", "방법", "원인", "관리", "이유", "정리", "핵심", "뭐가", "나을까", "이렇게", "빨리", "바로",
+  "확인", "될까", "하는", "좋은", "언제", "어떻게", "얼마나", "있을까", "할까",
+]);
+const TOPIC_ANGLE_SUFFIX = /(하는|하기|하게|해서|마다|으로|에서|와|과|의|을|를|이|가|은|는|도|로|에|기)$/;
+// 경험 프로필이 끌고 들어오는 장면어. 주제에 없는데 제목에 들어가면 주제가 바뀐 것이다
+// (2026-10-03 실측: '집진드기 침구 세탁 온도' 주제가 '출장 숙소에서는…' 제목으로 나감).
+const INJECTED_SCENE_WORDS = ["출장", "숙소", "여행", "캠핑", "사용량"];
+
+/** 추천 주제 제목에서 키워드를 뺀 핵심어 어간. 예: '집진드기 없애는 법, 침구 세탁 온도와 주기' → 없애·침구·세탁·온도·주기 */
+export function topicAngleStems(topicTitle: string, primaryQuery: string): string[] {
+  const query = normalizedDuplicateKey(primaryQuery);
+  const stems = tokens(topicTitle).map((token) => {
+    const stripped = token.replace(TOPIC_ANGLE_SUFFIX, "");
+    return [...stripped].length >= 2 ? stripped : token;
+  }).filter((stem) => [...stem].length >= 2 && !TOPIC_ANGLE_STOPWORDS.has(stem) && !query.includes(stem));
+  return [...new Set(stems)];
+}
+
 export function scoreTitleCandidates(
   candidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
   context: ContentStudioContext
 ): StudioTitleCandidate[] {
   const queryTokens = tokens(context.primaryQuery);
+  const angleStems = context.topicTitle ? topicAngleStems(context.topicTitle, context.primaryQuery) : [];
+  const topicKey = normalizedDuplicateKey(context.topicTitle ?? "");
   return candidates.map((candidate) => {
     const reasons: string[] = [];
     const rejectionReasons: string[] = [];
@@ -405,6 +429,21 @@ export function scoreTitleCandidates(
     score += addReason(reasons, containsAny(candidate.text, INTENT_TERMS[context.intent] ?? [context.intent]), 5, "intent");
     // 한 글자 토큰("왜", "꼭" 등)은 거의 모든 제목에 들어 있어 가산이 무의미해진다 — 2자 이상만 본다.
     score += addReason(reasons, containsAny(candidate.text, tokens(context.angle).filter((token) => [...token].length >= 2)), 5, "angle");
+    // 추천 주제의 핵심을 지킨 제목을 우선하고, 다 버린 제목은 깎는다.
+    const titleKey = normalizedDuplicateKey(candidate.text);
+    if (angleStems.length) {
+      const kept = angleStems.filter((stem) => titleKey.includes(stem)).length;
+      if (kept === 0) { score -= 12; reasons.push("topic angle missing -12"); }
+      else {
+        const angleScore = Math.round((kept / angleStems.length) * 10);
+        score += angleScore;
+        reasons.push(`topic angle +${angleScore}`);
+      }
+    }
+    if (context.topicTitle && INJECTED_SCENE_WORDS.some((word) => titleKey.includes(word) && !topicKey.includes(word))) {
+      score -= 15;
+      reasons.push("scene not in topic -15");
+    }
     score += addReason(reasons, length >= 18 && length <= 30, 6, "preferred length");
     if (similarity >= 0.72) { score -= 26; reasons.push("recent similarity -26"); }
     else if (similarity >= 0.5) { score -= 14; reasons.push("recent similarity -14"); }

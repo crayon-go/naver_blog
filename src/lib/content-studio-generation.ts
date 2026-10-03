@@ -54,7 +54,8 @@ export function buildContentStudioCandidatePrompt(context: ContentStudioContext)
 [편집 안전 우선 계약] 위 편집 브리프의 안전 규칙은 아래 경험 프로필, archetype, 1인칭 체험 요구보다 우선합니다. 실제 경험이 제공되지 않았다면 본인이나 가족의 만남, 대화, 건강 변화 등 사건을 지어내지 말고 일반적인 상황과 확인 기준으로 제목과 도입을 쓰세요.
 
 ` : ""}[현재 콘텐츠]
-primary query: ${context.primaryQuery}
+${context.topicTitle ? `topic title: ${context.topicTitle}
+` : ""}primary query: ${context.primaryQuery}
 entity: ${entityName(context)}
 intent: ${context.intent}
 angle: ${context.angle}
@@ -82,7 +83,9 @@ intro 13개: ${INTRO_ARCHETYPES.join(", ")}
 - hook은 홈피드 미리보기에 노출되는 유일한 문장입니다. 키워드를 되풀이하는 평서문("○○ 방법을 확인해봤습니다") 대신 반전·오해·궁금증을 만드는 한 줄을 쓰세요("~인 줄 알았는데", "~해서 당황했어요" 같은 결).
 - 제목에 '신호'·'신호들'은 증상·원인 글이 아니면 쓰지 마세요. 번역투·학술 용어("상실", "애도 반응") 대신 사람들이 검색창에 치는 일상어로 쓰세요.
 - 제목과 hook은 무겁고 우울한 쪽이 아니라 도움이 되는 쪽으로 여세요. 걱정을 키우는 문장보다 해결·요령을 예고하는 문장이 좋습니다.
-- 배정 archetype 후보를 반드시 포함하되 후보마다 표현과 공식을 분산하세요.
+${context.topicTitle ? `- 제목은 topic title의 핵심(키워드 말고 무엇을·어떤 조건에서·무엇이 궁금한지)을 지키세요. 예: "침구 세탁 온도와 주기"가 주제면 그 내용이 제목에 있어야 합니다.
+- 경험 프로필의 장면(출장·숙소·여행 등)이 topic title에 없으면 제목에 넣지 마세요. 경험은 본문 장면에서만 씁니다.
+` : ""}- 배정 archetype 후보를 반드시 포함하되 후보마다 표현과 공식을 분산하세요.
 - intro의 hook은 한 줄입니다.
 - lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다. 문장마다 실제 줄바꿈(\n)을 넣어 4~6줄이 되게 하고, 한 문단으로 이어 붙이지 마세요.
 - lead의 각 줄은 한 문장(25자 안팎)으로 짧게 끊고, 한 줄에 여러 문장을 쉼표로 길게 잇지 마세요.

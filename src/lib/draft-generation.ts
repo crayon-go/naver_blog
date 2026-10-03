@@ -264,6 +264,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
   try {
     const studioContext: ContentStudioContext = {
       primaryQuery: blueprint.primaryQuery,
+      topicTitle: topic.title,
       entity: blueprint.entity,
       intent: blueprint.intent,
       angle: blueprint.angle,

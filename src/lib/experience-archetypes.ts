@@ -38,6 +38,18 @@ const EXPERIENCE_INTENT_COMPATIBILITY: Partial<Record<ExperienceArchetypeId, rea
   재구매판단: ["comparison", "review", "benefit", "general"],
 };
 
+// 장면이 정해진 경험 유형은 주제(제목·키워드)에 그 상황이 있을 때만 배정한다.
+// 없으면 모델이 장면을 주제에 끼워 넣어 글의 주제가 바뀐다(2026-10-03 실측: 집진드기·욕실 청소 → '출장 숙소에서',
+// 환절기 비염 → '사용량을 바꿔보니').
+const EXPERIENCE_TOPIC_CONTEXT: Partial<Record<ExperienceArchetypeId, RegExp>> = {
+  출장중사용: /(출장|여행|숙소|캠핑|휴가|기내|이동 중)/,
+  공복식후비교: /(공복|식후|식전|먹는\s*시간|복용\s*시간|섭취\s*시간|언제\s*먹|흡수)/,
+  보관실수: /(보관|냉장|냉동|상온|유통기한|소비기한|변질|상한|곰팡이|습기|눅눅)/,
+  용량조절: /(용량|섭취량|복용량|적정량|권장량|하루\s*섭취|몇\s*알|몇\s*스푼|얼마나\s*먹|과다|많이\s*먹|먹는\s*양|사용량)/,
+  시간대비교: /(아침|저녁|밤|새벽|오전|오후|자기\s*전|잠들기|시간대|먹는\s*시간|언제)/,
+  계절변화: /(계절|환절기|봄|여름|가을|겨울|장마|폭염|한파|건조|습도|기온|추위|더위|제철)/,
+};
+
 export interface ExperienceMetadata {
   archetype: ExperienceArchetypeId;
   label: string;
@@ -112,6 +124,11 @@ export function isExperienceArchetypeCompatible(id: ExperienceArchetypeId, inten
   return !compatible || !intent || compatible.includes(intent);
 }
 
+export function isExperienceArchetypeTopicFit(id: ExperienceArchetypeId, topic: { title: string; keyword?: string | null }): boolean {
+  const pattern = EXPERIENCE_TOPIC_CONTEXT[id];
+  return !pattern || pattern.test(`${topic.title} ${topic.keyword ?? ""}`);
+}
+
 function stableHash(value: string): number {
   let hash = 0x811c9dc5;
   for (let index = 0; index < value.length; index++) {
@@ -129,10 +146,12 @@ export function resolveExperiencePlan(input: {
   intent?: string | null;
 }): ExperiencePlan {
   const requested = input.requestedArchetype ? getExperienceProfile(input.requestedArchetype) : null;
-  const compatibleRequested = requested && isExperienceArchetypeCompatible(requested.id, input.intent) ? requested : null;
+  const fits = (id: ExperienceArchetypeId) =>
+    isExperienceArchetypeCompatible(id, input.intent) && isExperienceArchetypeTopicFit(id, input);
+  const compatibleRequested = requested && fits(requested.id) ? requested : null;
   let selected = compatibleRequested?.id;
   if (!selected) {
-    const compatible = EXPERIENCE_ARCHETYPES.filter((id) => isExperienceArchetypeCompatible(id, input.intent));
+    const compatible = EXPERIENCE_ARCHETYPES.filter(fits);
     const available = compatible.filter((id) => !input.recentArchetypes.includes(id));
     let pool: readonly ExperienceArchetypeId[] = available;
     if (pool.length === 0) {
