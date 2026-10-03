@@ -224,10 +224,11 @@ export function analyzeDraftQuality(input: {
 
   const sectionPlan = input.blueprint?.structureArchetype.sectionPlan;
   if (sectionPlan) {
+    // 계획의 H2 제목은 역할 예시다 — 작성 모델이 주제에 맞게 새로 쓰므로 개수·마무리 위치·섹션별 인용구 배치만 맞춘다.
     const actualHeadings = markdownContract.h2.map((heading) => heading.title);
-    const expectedHeadings = sectionPlan.sections.map((section) => section.heading);
-    const headingsMatch = actualHeadings.length === expectedHeadings.length &&
-      actualHeadings.every((heading, index) => heading === expectedHeadings[index]);
+    const expectedCount = sectionPlan.sections.length;
+    const headingsMatch = actualHeadings.length === expectedCount &&
+      actualHeadings.at(-1) === sectionPlan.sections.at(-1)?.heading;
     const sectionQuotesMatch = headingsMatch && markdownContract.h2.every((heading, index) => {
       const section = body.slice(heading.index, markdownContract.h2[index + 1]?.index ?? body.length);
       return countMatches(section, /^:::quote$/m) === sectionPlan.sections[index].quoteCount;
@@ -236,8 +237,8 @@ export function analyzeDraftQuality(input: {
       label: "H2 청사진",
       status: headingsMatch && sectionQuotesMatch ? "good" : "bad",
       message: !headingsMatch
-        ? "확정된 H2 제목 또는 순서와 다름"
-        : sectionQuotesMatch ? `H2 ${expectedHeadings.length}개와 섹션별 인용구 배치 일치` : "섹션별 인용구 수와 다름",
+        ? "확정된 H2 개수 또는 마무리 위치와 다름"
+        : sectionQuotesMatch ? `H2 ${expectedCount}개와 섹션별 인용구 배치 일치` : "섹션별 인용구 수와 다름",
     });
   }
 

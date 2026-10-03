@@ -124,11 +124,19 @@ export function assembleSectionStructure(input: {
   };
 }
 
-export function buildSectionStructurePrompt(plan: SectionStructurePlan): string {
+// 계획의 H2 제목은 섹션 역할을 보여주는 예시다. 그대로 쓰면 글마다 같은 소제목이 반복되고 주제 핵심어가 빠진다.
+export function buildSectionStructurePrompt(plan: SectionStructurePlan, topicWords: readonly string[] = []): string {
+  const words = topicWords.length > 0 ? topicWords.join(", ") : plan.subject;
   return [
     "[H2 구조 조립 필수 계약]",
-    "아래 H2 제목과 순서를 글자 하나도 바꾸지 않는다. 각 H2 직후 첫 문장은 해당 섹션의 답부터 쓴다.",
+    "H2 개수·순서·섹션별 역할은 아래대로 지킨다. 각 H2 직후 첫 문장은 해당 섹션의 답부터 쓴다.",
+    "H2 제목은 '역할 예시'를 그대로 옮기지 말고 이 글에만 맞는 소제목으로 새로 쓴다. 소제목마다 그 섹션에서 다루는 구체적인 대상·조건·수치·행동을 넣는다.",
+    `비마무리 H2 중 2개 이상에는 주제 핵심어(${words})를 자연스럽게 넣는다.`,
+    "'직접 해보며 거친 과정', '막상 해보니 드러난 실수'처럼 어느 글에나 붙는 소제목과 H2끼리 같은 틀 반복은 쓰지 않는다.",
     ...plan.sections.map((section) => {
+      if (section.index === plan.sections.length - 1) {
+        return `${section.index + 1}. ## ${section.heading} (이 소제목은 글자 그대로)\n   목적: ${section.purpose} | 이미지 없음`;
+      }
       const contracts = [
         `목적: ${section.purpose}`,
         section.experienceMoment ? `경험 장면: ${section.experienceMoment}` : null,
@@ -136,8 +144,54 @@ export function buildSectionStructurePrompt(plan: SectionStructurePlan): string 
         section.checklist ? "섹션 마지막에 연속 목록 체크리스트 3~5개" : null,
         section.imageRole ? `자동 이미지 역할: ${section.imageRole}` : "이미지 없음",
       ].filter(Boolean).join(" | ");
-      return `${section.index + 1}. ## ${section.heading}\n   ${contracts}`;
+      return `${section.index + 1}. 역할 예시: ${section.heading}\n   ${contracts}`;
     }),
     "체크리스트는 지정된 섹션의 맨 끝에 두고, 그 뒤에는 정확히 ## 마무리만 이어 쓴다.",
   ].join("\n");
+}
+
+function headingKey(value: string): string {
+  return value.normalize("NFKC").replace(/[\s,.·:!?~'"“”‘’()\[\]-]/g, "");
+}
+
+// 작성 모델이 역할 예시를 그대로 쓰거나 주제 핵심어를 빠뜨려도 글을 멈추지 않고 소제목만 고친다:
+// 역할 예시 그대로인 소제목, 그리고 핵심어가 든 소제목이 2개가 안 될 때 모자란 만큼 앞에 주제를 붙인다.
+export function repairSectionHeadings(
+  bodyMd: string,
+  plan: SectionStructurePlan,
+  topicWords: readonly string[],
+): { bodyMd: string; repaired: Array<{ from: string; to: string }> } {
+  const templates = new Set([
+    ...Object.values(PHASE_HEADINGS).map((heading) => headingKey(heading(plan.subject))),
+    ...EXTRA_SECTIONS.map((extra) => headingKey(extra.heading)),
+    ...plan.sections.map((section) => headingKey(section.heading)),
+  ]);
+  const words = topicWords.map((word) => word.trim()).filter((word) => [...word].length >= 2);
+  const hasTopicWord = (heading: string) => words.some((word) => heading.includes(word)) || heading.includes(plan.subject);
+  const lines = bodyMd.split("\n");
+  const headingLines = lines
+    .map((line, index) => ({ index, match: line.startsWith("###") ? null : line.match(/^##\s+(.+)$/) }))
+    .filter((item): item is { index: number; match: RegExpMatchArray } => item.match != null)
+    .map((item) => ({ index: item.index, heading: item.match[1].trim() }))
+    .filter((item) => item.heading !== "마무리");
+  const prefix = (heading: string) => `${plan.subject}, ${heading}`;
+  const next = headingLines.map((item) => ({
+    ...item,
+    to: templates.has(headingKey(item.heading)) && !hasTopicWord(item.heading) ? prefix(item.heading) : item.heading,
+  }));
+  let topical = next.filter((item) => hasTopicWord(item.to)).length;
+  const required = Math.min(2, next.length);
+  for (const item of next) {
+    if (topical >= required) break;
+    if (hasTopicWord(item.to)) continue;
+    item.to = prefix(item.to);
+    topical++;
+  }
+  const repaired: Array<{ from: string; to: string }> = [];
+  for (const item of next) {
+    if (item.to === item.heading) continue;
+    lines[item.index] = `## ${item.to}`;
+    repaired.push({ from: item.heading, to: item.to });
+  }
+  return { bodyMd: lines.join("\n"), repaired };
 }

@@ -97,7 +97,7 @@ import {
   restoreProjectBackup,
   verifyProjectBackup,
 } from "./backup-utils";
-import { buildDraftUserPrompt, onTopicWriterTitle, startDraftGeneration } from "../src/lib/draft-generation";
+import { buildDraftUserPrompt, onTopicWriterTitle, sectionTopicWords, startDraftGeneration } from "../src/lib/draft-generation";
 import {
   CATEGORY_GUIDES,
   CATEGORY_OPTIONS,
@@ -178,7 +178,7 @@ import {
   buildContentStudioCandidatePrompt,
   generateContentStudioSelection,
 } from "../src/lib/content-studio-generation";
-import { assembleSectionStructure, buildSectionStructurePrompt } from "../src/lib/section-structure";
+import { assembleSectionStructure, buildSectionStructurePrompt, repairSectionHeadings } from "../src/lib/section-structure";
 import {
   compactKeyword,
   isOffTopicKeyword,
@@ -364,6 +364,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "content-studio: ranks a natural review above the generic formula", fn: testContentStudioGenericTitleRegression },
   { name: "content-studio: prefers titles that keep the topic angle", fn: testContentStudioTopicAngleTitle },
   { name: "experience: scene archetypes need the scene in the topic", fn: testExperienceTopicContextGate },
+  { name: "section structure: generic H2 headings are repaired with topic words", fn: testSectionHeadingRepair },
   { name: "content-studio: extracts and strips stored intros", fn: testContentStudioIntroExtraction },
   { name: "topic-universe-store: reads recent title and intro snapshots", fn: testRecentTitleIntroSnapshots },
   { name: "content-studio generation: builds the candidate-only prompt contract", fn: testContentStudioGenerationPrompt },
@@ -4116,7 +4117,10 @@ function testSectionStructureAssembler() {
     assert.equal(new Set(first.sections.map((section) => section.heading)).size, first.sections.length);
     const prompt = buildSectionStructurePrompt(first);
     assert.match(prompt, /H2 구조 조립 필수 계약/);
-    assert.ok(first.sections.every((section) => prompt.includes(`## ${section.heading}`)));
+    assert.doesNotMatch(prompt, /글자 하나도 바꾸지 않는다/);
+    assert.match(prompt, /주제 핵심어\(마그네슘 복용 시간\)/);
+    assert.ok(nonClosing.every((section) => prompt.includes(`역할 예시: ${section.heading}`)));
+    assert.match(prompt, /## 마무리 \(이 소제목은 글자 그대로\)/);
   }
 
   const structure = STRUCTURE_ARCHETYPES[1];
@@ -4144,13 +4148,77 @@ function testSectionStructureAssembler() {
   };
   const good = analyzeDraftQuality({ title: "장마철 보관 경험", keyword: "장마철 보관", bodyMd: body, blueprint });
   assert.equal(good.checks.find((check) => check.label === "H2 청사진")?.status, "good");
-  const changed = analyzeDraftQuality({
+  // 소제목을 주제에 맞게 새로 쓴 것은 계약 위반이 아니다 — 개수·마무리 위치·인용구 배치만 본다.
+  const renamed = analyzeDraftQuality({
     title: "장마철 보관 경험",
     keyword: "장마철 보관",
-    bodyMd: body.replace(`## ${plan.sections[0].heading}`, "## 바뀐 제목"),
+    bodyMd: body.replace(`## ${plan.sections[0].heading}`, "## 장마철 옷장 보관, 습기 먹은 첫 주"),
     blueprint,
   });
-  assert.equal(changed.checks.find((check) => check.label === "H2 청사진")?.status, "bad");
+  assert.equal(renamed.checks.find((check) => check.label === "H2 청사진")?.status, "good");
+  const closingChanged = analyzeDraftQuality({
+    title: "장마철 보관 경험",
+    keyword: "장마철 보관",
+    bodyMd: body.replace("## 마무리", "## 정리해 보면"),
+    blueprint,
+  });
+  assert.equal(closingChanged.checks.find((check) => check.label === "H2 청사진")?.status, "bad");
+  const sectionDropped = analyzeDraftQuality({
+    title: "장마철 보관 경험",
+    keyword: "장마철 보관",
+    bodyMd: body.replace(`## ${plan.sections[0].heading}\n`, ""),
+    blueprint,
+  });
+  assert.equal(sectionDropped.checks.find((check) => check.label === "H2 청사진")?.status, "bad");
+}
+
+function testSectionHeadingRepair() {
+  const plan = assembleSectionStructure({
+    structure: STRUCTURE_ARCHETYPES[1],
+    subject: "집진드기 침구 세탁",
+    sourceKey: "집진드기|리빙",
+    experienceArchetype: "한달관찰",
+    experienceMoments: EXPERIENCE_PROFILES.한달관찰.bodyMoments,
+    closingDirection: EXPERIENCE_PROFILES.한달관찰.closingDirection,
+    imageRoles: ["context"],
+  });
+  const words = sectionTopicWords({ title: "집진드기 침구 세탁, 60도 물과 2주 주기", keyword: "집진드기 침구 세탁" });
+  assert.ok(words.includes("집진드기") && words.includes("침구") && words.includes("세탁"));
+
+  // 역할 예시를 그대로 옮긴 소제목은 주제를 붙여 고친다. 마무리는 손대지 않는다.
+  const generic = [
+    "도입 문단입니다.",
+    ...plan.sections.map((section) => `## ${section.heading}\n본문입니다.`),
+    "### 세부 항목은 그대로",
+  ].join("\n");
+  const fixed = repairSectionHeadings(generic, plan, words);
+  const headings = extractBodyHeadings(fixed.bodyMd).map((item) => item.heading);
+  assert.equal(headings.length, plan.sections.length);
+  assert.equal(headings.at(-1), "마무리");
+  assert.ok(headings.slice(0, -1).every((heading) => words.some((word) => heading.includes(word))), headings.join(" / "));
+  assert.ok(fixed.repaired.length > 0);
+  assert.match(fixed.bodyMd, /^### 세부 항목은 그대로$/m);
+  assert.match(fixed.bodyMd, /^도입 문단입니다\.$/m);
+
+  // 주제에 맞게 새로 쓴 소제목은 핵심어가 2개 이상 들어 있으면 그대로 둔다.
+  const specific = [
+    "## 집진드기 때문에 침구를 다시 본 날",
+    "## 60도 물로 빨아 본 첫 주",
+    "## 세탁 주기를 2주로 줄여 본 결과",
+    "## 햇볕 건조만으로는 부족했던 이유",
+    "## 마무리",
+  ].join("\n");
+  assert.deepEqual(repairSectionHeadings(specific, plan, words), { bodyMd: specific, repaired: [] });
+
+  // 핵심어가 든 소제목이 2개가 안 되면 모자란 만큼만 앞에서부터 주제를 붙인다.
+  const vague = ["## 처음 알게 된 사실", "## 물 온도를 바꿔 본 첫 주", "## 침구를 줄여 본 결과", "## 마무리"].join("\n");
+  const vagueFixed = repairSectionHeadings(vague, plan, ["집진드기", "침구", "세탁"]);
+  assert.deepEqual(extractBodyHeadings(vagueFixed.bodyMd).map((item) => item.heading), [
+    "집진드기 침구 세탁, 처음 알게 된 사실",
+    "물 온도를 바꿔 본 첫 주",
+    "침구를 줄여 본 결과",
+    "마무리",
+  ]);
 }
 
 function testExperienceArchetypeProfiles() {
@@ -4284,7 +4352,8 @@ function testDraftUserPromptContract() {
   assert.match(prompt, /\[정보성 검색 의도 계약\]/);
   assert.match(prompt, /첫 번째 H2 섹션의 첫 문단에서 검색 질문의 답/);
   assert.match(prompt, /H2 구조 조립 필수 계약/);
-  assert.ok(sectionPlan.sections.every((section) => prompt.includes(`## ${section.heading}`)));
+  assert.ok(sectionPlan.sections.slice(0, -1).every((section) => prompt.includes(`역할 예시: ${section.heading}`)));
+  assert.match(prompt, /주제 핵심어\(장마철, 보관/);
   assert.match(prompt, /<title>\/<meta>\/<tags>\/<body>/);
 
   const studioSelection = createContentStudioSelection(null, contentStudioContext({

@@ -5,6 +5,7 @@ import { generateContentStudioSelection, readThinkingTokens, type ContentStudioG
 import {
   replaceBodyIntro,
   scoreTitleCandidates,
+  topicAngleStems,
   type ContentStudioContext,
   type ContentStudioSelection,
 } from "./content-studio";
@@ -24,7 +25,7 @@ import { normalizeGeneratedMarkdown } from "./markdown";
 import { logOperation } from "./operation-log";
 import { normalizeNaverTags } from "./tags";
 import { buildExperiencePrompt, getExperienceProfile, resolveExperiencePlan } from "./experience-archetypes";
-import { assembleSectionStructure, buildSectionStructurePrompt } from "./section-structure";
+import { assembleSectionStructure, buildSectionStructurePrompt, repairSectionHeadings } from "./section-structure";
 import { inferTopicIntent, isInformationalIntent } from "./topic-strategy";
 import { buildTopicBlueprint, type TopicBlueprintShadow } from "./topic-universe";
 import {
@@ -388,9 +389,14 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     const parsed = extractDraftJSON(textBlock.text);
     const normalizedBodyMd = normalizeGeneratedMarkdown(parsed.body_md);
     const finalTitle = studioSelection?.selectedTitle ?? onTopicWriterTitle(parsed.title, studioContext);
-    const bodyMd = studioSelection
+    const introBodyMd = studioSelection
       ? replaceBodyIntro(normalizedBodyMd, studioSelection.selectedIntro)
       : normalizedBodyMd;
+    const sectionPlan = blueprint.structureArchetype.sectionPlan;
+    const headingRepair = sectionPlan
+      ? repairSectionHeadings(introBodyMd, sectionPlan, sectionTopicWords(topic))
+      : { bodyMd: introBodyMd, repaired: [] };
+    const bodyMd = headingRepair.bodyMd;
     const quality = analyzeDraftQuality({
       title: finalTitle,
       keyword: topic.keyword,
@@ -447,6 +453,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
         studioTitleArchetype: studioSelection?.selectedTitleArchetype ?? null,
         studioIntroArchetype: studioSelection?.selectedIntroArchetype ?? null,
         writerTitleOverridden: studioSelection != null && parsed.title !== finalTitle,
+        sectionHeadingsRepaired: headingRepair.repaired.length,
       },
     });
     emitFinal(job, "done", "done", {
@@ -493,6 +500,13 @@ export function onTopicWriterTitle(writerTitle: string, context: ContentStudioCo
   return scored.offTopic && context.topicTitle?.trim() ? context.topicTitle.replace(/\s+/g, " ").trim() : writerTitle;
 }
 
+// 소제목에 넣을 주제 핵심어: 핵심 키워드 낱말 + 추천 주제 제목의 각도 어간.
+export function sectionTopicWords(topic: Pick<TopicRow, "title" | "keyword">): string[] {
+  const query = topic.keyword?.trim() || topic.title.trim();
+  return [...new Set([...query.split(/\s+/), ...topicAngleStems(topic.title, query)])]
+    .filter((word) => [...word].length >= 2);
+}
+
 export function buildDraftUserPrompt(
   topic: TopicRow,
   blueprint: TopicBlueprintShadow,
@@ -533,7 +547,7 @@ export function buildDraftUserPrompt(
       "이 글은 정보성 검색 질문에 답하는 글입니다. 첫 번째 H2 섹션의 첫 문단에서 검색 질문의 답(결론·기준)을 바로 제시하고, 배경 설명과 경험담은 그 뒤에 배치하세요.",
       "며칠 기록·일주일 실험 같은 체험 서사로 답을 미루지 마세요. 경험은 답을 뒷받침하는 한 토막씩만 씁니다.",
     ] : []),
-    ...(structure.sectionPlan ? ["", buildSectionStructurePrompt(structure.sectionPlan)] : []),
+    ...(structure.sectionPlan ? ["", buildSectionStructurePrompt(structure.sectionPlan, sectionTopicWords(topic))] : []),
     "",
     experiencePrompt,
     "",

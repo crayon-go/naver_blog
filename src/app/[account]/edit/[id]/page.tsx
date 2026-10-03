@@ -619,7 +619,8 @@ function ExperiencePlanPanel({ metadata }: { metadata: ExperienceMetadata | null
 function StructurePlanPanel({ plan, bodyMd }: { plan: SectionStructurePlan | undefined; bodyMd: string }) {
   if (!plan) return null;
   const actualHeadings = [...bodyMd.matchAll(/^##\s+(.+)$/gm)].map((match) => match[1].trim());
-  const edited = plan.sections.some((section, index) => actualHeadings[index] !== section.heading) || actualHeadings.length !== plan.sections.length;
+  // 계획의 H2 제목은 역할 예시라 본문 소제목은 주제에 맞게 달라진다 — 섹션 수나 마무리 위치가 바뀌었을 때만 편집으로 본다.
+  const edited = actualHeadings.length !== plan.sections.length || actualHeadings.at(-1) !== plan.sections.at(-1)?.heading;
   return (
     <aside className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
@@ -638,7 +639,10 @@ function StructurePlanPanel({ plan, bodyMd }: { plan: SectionStructurePlan | und
             <div className="flex items-start gap-2">
               <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[10px] font-black text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{section.index + 1}</span>
               <div className="min-w-0 flex-1">
-                <div className="font-bold text-zinc-800 dark:text-zinc-100">## {section.heading}</div>
+                <div className="font-bold text-zinc-800 dark:text-zinc-100">## {actualHeadings[section.index] ?? section.heading}</div>
+                {actualHeadings[section.index] && actualHeadings[section.index] !== section.heading && (
+                  <p className="mt-0.5 text-[11px] text-zinc-400">역할 예시: {section.heading}</p>
+                )}
                 <p className="mt-1 leading-relaxed text-zinc-500 dark:text-zinc-400">{section.purpose}</p>
               </div>
             </div>
