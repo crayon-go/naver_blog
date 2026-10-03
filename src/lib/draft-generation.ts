@@ -4,6 +4,7 @@ import { analyzeDraftQuality } from "./content-quality";
 import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
 import {
   replaceBodyIntro,
+  scoreTitleCandidates,
   type ContentStudioContext,
   type ContentStudioSelection,
 } from "./content-studio";
@@ -386,7 +387,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
 
     const parsed = extractDraftJSON(textBlock.text);
     const normalizedBodyMd = normalizeGeneratedMarkdown(parsed.body_md);
-    const finalTitle = studioSelection?.selectedTitle ?? parsed.title;
+    const finalTitle = studioSelection?.selectedTitle ?? onTopicWriterTitle(parsed.title, studioContext);
     const bodyMd = studioSelection
       ? replaceBodyIntro(normalizedBodyMd, studioSelection.selectedIntro)
       : normalizedBodyMd;
@@ -484,6 +485,12 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: failure.error });
     else emitFinal(job, "error", "error", { message: failure.error });
   }
+}
+
+// 제목·인트로 후보 생성이 실패해 본문 작성 모델의 제목을 그대로 쓸 때도 주제를 벗어난 제목은 내보내지 않는다.
+export function onTopicWriterTitle(writerTitle: string, context: ContentStudioContext): string {
+  const [scored] = scoreTitleCandidates([{ id: "writer", text: writerTitle, archetype: context.assignedTitleArchetype }], context);
+  return scored.offTopic && context.topicTitle?.trim() ? context.topicTitle.replace(/\s+/g, " ").trim() : writerTitle;
 }
 
 export function buildDraftUserPrompt(

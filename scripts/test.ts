@@ -97,7 +97,7 @@ import {
   restoreProjectBackup,
   verifyProjectBackup,
 } from "./backup-utils";
-import { buildDraftUserPrompt, startDraftGeneration } from "../src/lib/draft-generation";
+import { buildDraftUserPrompt, onTopicWriterTitle, startDraftGeneration } from "../src/lib/draft-generation";
 import {
   CATEGORY_GUIDES,
   CATEGORY_OPTIONS,
@@ -4330,7 +4330,7 @@ async function testDraftContentStudioSourceContract() {
   assert.match(source, /generateContentStudioSelection\(\{[\s\S]*?signal: abortController\.signal/);
   assert.match(source, /messages\.stream\([\s\S]*?\{ signal: abortController\.signal \}/);
   assert.match(source, /studioSelection = null/);
-  assert.match(source, /const finalTitle = studioSelection\?\.selectedTitle \?\? parsed\.title/);
+  assert.match(source, /const finalTitle = studioSelection\?\.selectedTitle \?\? onTopicWriterTitle\(parsed\.title, studioContext\)/);
   assert.match(source, /replaceBodyIntro\(normalizedBodyMd, studioSelection\.selectedIntro\)/);
   assert.ok(
     source.indexOf("replaceBodyIntro(normalizedBodyMd, studioSelection.selectedIntro)") < source.indexOf("const quality = analyzeDraftQuality"),
@@ -5308,6 +5308,37 @@ function testContentStudioTopicAngleTitle() {
   // 주제에 장면이 있으면 감점하지 않는다.
   const trip = scoreTitleCandidates([{ id: "trip", text: "출장 숙소 집진드기, 침구부터 확인했어요", archetype: "경험고백형" }], { ...context, topicTitle: "출장 숙소 집진드기, 침구 확인하는 법" });
   assert.ok(!trip[0].reasons.includes("scene not in topic -15"));
+  assert.ok(drift.offTopic);
+  assert.ok(!kept.offTopic);
+
+  // 감점만으로 끝나지 않는다: 후보가 전부 주제를 벗어나면 추천 주제 제목으로 고쳐서 고른다.
+  const intro = { id: "i1", hook: "집진드기, 세탁만 하면 끝인 줄 알았어요", lead: "침구 세탁 온도부터 다시 봤습니다.\n60도 이상이 기준입니다.\n주기는 1~2주가 적당했어요.\n건조까지 확인해야 합니다.", archetype: "구체적장면" };
+  const allDrifted = createContentStudioSelection({
+    titles: [
+      { id: "t1", text: "집진드기, 출장 숙소에서는 이 조건부터 확인했어요", archetype: "경험고백형" },
+      { id: "t2", text: "집진드기, 짐 줄인 출장길에 챙긴 방법만 담았어요", archetype: "경험고백형" },
+    ],
+    intros: [intro],
+  }, context, "test-model");
+  assert.equal(allDrifted.selectedTitleId, "topic-title");
+  assert.equal(allDrifted.selectedTitle, "집진드기 없애는 법, 침구 세탁 온도와 주기");
+  assert.equal(allDrifted.fallback, false);
+  // 주제를 지킨 후보가 문턱 아래여도, 문턱을 넘은 이탈 후보보다 먼저 뽑힌다.
+  const lowContext = { ...context, recentSnapshots: [{ title: "집진드기 침구, 그냥 빨면 되는 줄 알았어요", intro: "", titleArchetype: null, introArchetype: null }] };
+  const lowTitles = [
+    { id: "drift", text: "집진드기, 출장 숙소에서는 이 조건부터 확인했어요", archetype: "경험고백형" },
+    { id: "low", text: "집진드기 침구, 그냥 빨면 되는 줄 알았어요", archetype: "질문해결형" },
+  ];
+  const lowScored = scoreTitleCandidates(lowTitles, lowContext);
+  assert.ok(lowScored[1].score < 55 && lowScored[0].score > lowScored[1].score);
+  assert.equal(selectContentStudio(lowTitles, [intro], lowContext)?.title.id ?? null, null);
+  assert.equal(createContentStudioSelection({ titles: lowTitles, intros: [intro] }, lowContext, "test-model").selectedTitleId, "low");
+  // 후보 생성 자체가 실패해도(fallback 템플릿) 주제 제목으로 고친다.
+  const fallback = createContentStudioSelection(null, context, "test-model", "candidate unavailable");
+  assert.ok(!fallback.titles.find((title) => title.id === fallback.selectedTitleId)?.offTopic);
+  // 본문 작성 모델의 제목을 그대로 쓰는 경우도 같다.
+  assert.equal(onTopicWriterTitle("집진드기, 출장 숙소에서는 이 조건부터 확인했어요", context), "집진드기 없애는 법, 침구 세탁 온도와 주기");
+  assert.equal(onTopicWriterTitle("집진드기, 침구 세탁 온도부터 다시 확인했어요", context), "집진드기, 침구 세탁 온도부터 다시 확인했어요");
   assert.match(buildContentStudioCandidatePrompt(context), /topic title: 집진드기 없애는 법, 침구 세탁 온도와 주기/);
   assert.doesNotMatch(buildContentStudioCandidatePrompt({ ...context, topicTitle: undefined }), /topic title:/);
 }

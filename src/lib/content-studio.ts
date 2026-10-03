@@ -23,6 +23,8 @@ export interface StudioTitleCandidate {
   rejected: boolean;
   rejectionReasons: string[];
   similarity: number;
+  // 추천 주제의 핵심을 모두 버렸거나 주제에 없는 장면을 넣은 제목. 주제를 지킨 후보가 있으면 뽑지 않는다.
+  offTopic?: boolean;
 }
 
 export interface StudioIntroCandidate {
@@ -431,9 +433,10 @@ export function scoreTitleCandidates(
     score += addReason(reasons, containsAny(candidate.text, tokens(context.angle).filter((token) => [...token].length >= 2)), 5, "angle");
     // 추천 주제의 핵심을 지킨 제목을 우선하고, 다 버린 제목은 깎는다.
     const titleKey = normalizedDuplicateKey(candidate.text);
+    let offTopic = false;
     if (angleStems.length) {
       const kept = angleStems.filter((stem) => titleKey.includes(stem)).length;
-      if (kept === 0) { score -= 12; reasons.push("topic angle missing -12"); }
+      if (kept === 0) { score -= 12; reasons.push("topic angle missing -12"); offTopic = true; }
       else {
         const angleScore = Math.round((kept / angleStems.length) * 10);
         score += angleScore;
@@ -443,6 +446,7 @@ export function scoreTitleCandidates(
     if (context.topicTitle && INJECTED_SCENE_WORDS.some((word) => titleKey.includes(word) && !topicKey.includes(word))) {
       score -= 15;
       reasons.push("scene not in topic -15");
+      offTopic = true;
     }
     score += addReason(reasons, length >= 18 && length <= 30, 6, "preferred length");
     if (similarity >= 0.72) { score -= 26; reasons.push("recent similarity -26"); }
@@ -469,9 +473,24 @@ export function scoreTitleCandidates(
     return {
       id: candidate.id, text: candidate.text, archetype: candidate.archetype,
       score: Math.max(0, Math.min(100, score)), reasons, rejected: rejectionReasons.length > 0,
-      rejectionReasons, similarity,
+      rejectionReasons, similarity, ...(offTopic ? { offTopic } : {}),
     };
   });
+}
+
+// 주제를 지킨 후보가 하나도 없으면 추천 주제 제목 자체를 후보로 넣는다. 점수를 깎는 것만으로는
+// 주제에서 벗어난 제목 중 최고점이 그대로 발행되기 때문에, 사람이 손대지 않아도 주제에 맞는 제목이 남게 한다.
+function repairOffTopicTitles(titles: StudioTitleCandidate[], context: ContentStudioContext): StudioTitleCandidate[] {
+  const topicTitle = context.topicTitle?.replace(/\s+/g, " ").trim();
+  if (!topicTitle || titles.some((title) => !title.rejected && !title.offTopic)) return titles;
+  const [repair] = scoreTitleCandidates([{ id: "topic-title", text: topicTitle, archetype: context.assignedTitleArchetype }], context);
+  repair.reasons.push("topic title repair");
+  return [...titles, repair];
+}
+
+function preferOnTopic<T extends StudioTitleCandidate>(titles: T[]): T[] {
+  const onTopic = titles.filter((title) => !title.offTopic);
+  return onTopic.length > 0 ? onTopic : titles;
 }
 
 function experienceSignals(context: ContentStudioContext): string[] {
@@ -578,7 +597,9 @@ export function selectContentStudio(
   context: ContentStudioContext,
   minScore = 55
 ): SelectedStudioPair | null {
-  const titles = scoreTitleCandidates(titleCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= minScore);
+  // 주제를 지킨 후보가 있으면 점수 문턱보다 먼저 그쪽으로 좁힌다 — 문턱 아래면 아래 구제 단계가 그중 최고점을 고른다.
+  const titles = preferOnTopic(scoreTitleCandidates(titleCandidates, context).filter((candidate) => !candidate.rejected))
+    .filter((candidate) => candidate.score >= minScore);
   const intros = scoreIntroCandidates(introCandidates, context).filter((candidate) => !candidate.rejected && candidate.score >= minScore);
   const pairs: SelectedStudioPair[] = [];
   for (const title of titles) for (const intro of intros) {
@@ -680,7 +701,7 @@ export function createContentStudioSelection(
   let fallback = source == null || fallbackReason != null;
   let reason = fallbackReason;
   if (!source) source = buildFallbackStudioCandidates(context);
-  let titles = scoreTitleCandidates(source.titles, context);
+  let titles = repairOffTopicTitles(scoreTitleCandidates(source.titles, context), context);
   let intros = scoreIntroCandidates(source.intros, context);
   let selected = selectContentStudio(titles, intros, context);
   let preFallbackTitles: StudioTitleCandidate[] | undefined;
@@ -699,12 +720,12 @@ export function createContentStudioSelection(
     preFallbackTitles = titles;
     preFallbackIntros = intros;
     source = buildFallbackStudioCandidates(context);
-    titles = scoreTitleCandidates(source.titles, context);
+    titles = repairOffTopicTitles(scoreTitleCandidates(source.titles, context), context);
     intros = scoreIntroCandidates(source.intros, context);
     selected = selectContentStudio(titles, intros, context);
   }
   if (!selected && fallback) {
-    const title = titles.filter((candidate) => !candidate.rejected)
+    const title = preferOnTopic(titles.filter((candidate) => !candidate.rejected))
       .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0];
     const intro = intros.filter((candidate) => !candidate.rejected)
       .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0];
