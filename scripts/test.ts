@@ -5359,7 +5359,8 @@ function testExperienceTopicContextGate() {
   }
   assert.equal(isExperienceArchetypeTopicFit("출장중사용", { title: "여행 갈 때 영양제 챙기는 법" }), true);
   assert.equal(isExperienceArchetypeTopicFit("공복식후비교", { title: "마그네슘 먹는 시간, 공복이 나을까" }), true);
-  assert.equal(isExperienceArchetypeTopicFit("보관실수", { title: "건다시마 표면 흰 가루, 곰팡이와 구별하는 법" }), true);
+  assert.equal(isExperienceArchetypeTopicFit("보관실수", { title: "건다시마 보관법, 흰 가루와 곰팡이 구별" }), true);
+  assert.equal(isExperienceArchetypeTopicFit("보관실수", { title: "욕실 바닥 청소, 타일 줄눈 곰팡이 빨리 지우기", keyword: "욕실바닥청소" }), false);
   assert.equal(isExperienceArchetypeTopicFit("계절변화", { title: "아침마다 콧물 재채기, 환절기 비염 원인과 관리" }), true);
   assert.equal(isExperienceArchetypeTopicFit("첫시도", { title: "아무 주제" }), true);
   // 순환 선택에서도 빠진다.
