@@ -389,6 +389,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
   { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
   { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
+  { name: "automation-schedule: skips the enable day only after the set time", fn: testScheduleEnableDaySkip },
   { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
 
@@ -6086,6 +6087,26 @@ async function testRequestMessages() {
     });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+function testScheduleEnableDaySkip() {
+  const key = "automation_schedule_neighbor-comment";
+  const before = db().prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  const today = new Date();
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  try {
+    // 설정 시각이 지난 뒤에 켜면 밀린 몫으로 바로 돌지 않게 오늘은 건너뛴다.
+    saveSchedule("neighbor-comment", { enabled: false, hour: 0, minute: 0, lastRunDate: null });
+    assert.equal(saveSchedule("neighbor-comment", { enabled: true }).lastRunDate, todayStr);
+    // 설정 시각 전에 켜면 오늘 그대로 돈다(10-03: 새벽에 켜서 하루를 날림).
+    if (today.getHours() * 60 + today.getMinutes() < 23 * 60 + 59) {
+      saveSchedule("neighbor-comment", { enabled: false, hour: 23, minute: 59, lastRunDate: null });
+      assert.equal(saveSchedule("neighbor-comment", { enabled: true }).lastRunDate, null);
+    }
+  } finally {
+    if (before) db().prepare("UPDATE settings SET value = ? WHERE key = ?").run(before.value, key);
+    else db().prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 }
 

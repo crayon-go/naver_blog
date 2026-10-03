@@ -153,8 +153,10 @@ export function saveSchedule(
   // 켠 날은 건너뛴다 — tick 가드가 "설정 시각이 지났고 오늘 아직 안 돌았으면 실행"이라
   // 시각이 지난 뒤에 켜면 밀린 몫으로 보고 즉시 돌아버린다(2026-09-04 사용자 요청).
   // 켜는 순간 오늘을 소진 처리해 다음날 설정 시각부터 돌게 한다. 수동 '지금 실행'은 이 가드와 무관.
+  // 설정 시각 전에 켰으면 오늘 그대로 돈다 — 새벽에 켠 날 하루를 통째로 날리던 문제(10-03 사용자 지적).
   const justEnabled = patch.enabled === true && !current.enabled && patch.lastRunDate === undefined;
-  if (justEnabled) {
+  const now = new Date();
+  if (justEnabled && now.getHours() * 60 + now.getMinutes() >= next.hour * 60 + next.minute) {
     next.lastRunDate = todayLocal();
     logOperation({
       kind: "neighbor",

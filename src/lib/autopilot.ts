@@ -468,13 +468,14 @@ export function setAutopilotConfig(partial: Partial<AutopilotConfig>): Autopilot
     setSetting(KEYS.enabled, partial.enabled ? "true" : "false");
     // 켠 날은 건너뛴다 — tick 가드는 "설정 시각이 지났고 오늘 아직 안 돌았으면 실행"이라
     // 시각이 지난 뒤에 켜면 밀린 몫으로 보고 그 자리에서 즉시 돌아버린다(2026-09-04 사용자 요청).
-    // 켜는 순간 오늘을 소진 처리해 다음날 설정 시각부터 돌게 한다.
-    if (partial.enabled && !wasEnabled) {
+    // 켜는 순간 오늘을 소진 처리해 다음날 설정 시각부터 돌게 한다. 설정 시각 전에 켰으면 오늘 그대로 돈다(10-03).
+    const hour = clampHour(Number(partial.hour ?? getRaw(KEYS.hour) ?? DEFAULTS.hour));
+    if (partial.enabled && !wasEnabled && new Date().getHours() >= hour) {
       setSetting(KEYS.lastRunDate, todayLocal());
       logOperation({
         kind: "publish",
         status: "progress",
-        message: `자동 운전 켜짐 — 오늘은 건너뛰고 내일 ${clampHour(Number(getRaw(KEYS.hour) ?? DEFAULTS.hour))}시부터 돕니다. 지금 돌리려면 '지금 실행'을 누르세요.`,
+        message: `자동 운전 켜짐 — 오늘은 건너뛰고 내일 ${hour}시부터 돕니다. 지금 돌리려면 '지금 실행'을 누르세요.`,
         detail: { jobKind: "autopilot-enabled" },
       });
     }

@@ -509,7 +509,7 @@ export function AutoRunSettings({
           {`서버 저장값: ${confirmed.enabled ? "ON" : "OFF"} · 기준 시각 ${confirmed.hour}시 ${confirmed.minute}분`}
           {lastRunDate && ` · 마지막 처리일 ${lastRunDate}`}
         </div>
-        <div>켠 당일은 건너뜁니다. 꺼도 이미 시작된 실행은 멈추지 않습니다.</div>
+        <div>설정 시각이 지난 뒤에 켜면 그날은 건너뜁니다. 꺼도 이미 시작된 실행은 멈추지 않습니다.</div>
         {extraNote && <div>{extraNote}</div>}
         {autoKeyword && (
           <div>
