@@ -88,7 +88,6 @@ function writeCache(volumes: KeywordVolume[]): void {
 }
 
 // 연관키워드 전체를 캐시해 행이 계속 쌓인다(07~09월 5만 행) — 하루 한 번 오래된 행을 지운다.
-// 리라이트 백로그가 발행 글 키워드의 검색량을 이 표에서 읽으므로, 주제·글 제목과 같은 키워드는 남긴다.
 const PRUNE_AFTER_DAYS = 30;
 const PRUNE_EVERY_MS = 24 * 3_600_000;
 const lastPrunedAt = new Map<string, number>();
@@ -101,12 +100,7 @@ function pruneCache(): void {
     db()
       .prepare(
         `DELETE FROM keyword_volume_cache
-         WHERE fetched_at < datetime('now', '-${PRUNE_AFTER_DAYS} days')
-           AND keyword NOT IN (
-             SELECT UPPER(REPLACE(COALESCE(t.keyword, d.title), ' ', ''))
-             FROM topics t LEFT JOIN drafts d ON d.topic_id = t.id
-             WHERE COALESCE(t.keyword, d.title) IS NOT NULL
-           )`
+         WHERE fetched_at < datetime('now', '-${PRUNE_AFTER_DAYS} days')`
       )
       .run();
   } catch (err) {

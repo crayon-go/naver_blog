@@ -59,7 +59,7 @@ export function recoverStaleStateOnBoot(): { recoveredTopics: number; recoveredS
     .all() as ProcessingScheduleRow[];
 
   // 등록 중에 서버가 꺼졌다면 최종 버튼까지 눌렸는지 알 수 없다. 'pending'으로 되돌리면 다음 실행에서
-  // 같은 글이 한 번 더 예약될 수 있어 '확인 필요'로 남긴다(10-03 점검) — 예약 시각 뒤 publish-reconcile이 자동 정리한다.
+  // 같은 글이 한 번 더 예약될 수 있어 '확인 필요'로 남긴다(10-03 점검) — 예약 시각 뒤 글 목록 확인 때 자동 정리된다.
   const updateSchedule = conn.prepare(
     `UPDATE publish_schedules
      SET status = 'submitted_unverified', error_message = ?

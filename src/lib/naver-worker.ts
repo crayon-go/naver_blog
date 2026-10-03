@@ -6,7 +6,7 @@
 //   - 각 항목에 대해 publishToNaver({ mode: 'reserve' }) 호출
 //   - 성공 → publish_schedules.status='submitted', naver_post_url 저장
 //   - 실패(발행 버튼 전) → publish_schedules.status='failed', 주제는 review_done — 다음 배정 때 지우고 다시 등록
-//   - 버튼 뒤 결과 미확인 → 'submitted_unverified' — publish-reconcile이 글 목록과 대조해 자동 정리
+//   - 버튼 뒤 결과 미확인 → 'submitted_unverified' — 예약 시각 뒤 다음 발행 배치의 글 목록 확인 때 자동 정리(publish-reconcile)
 //   - 호출자는 onItemStart/onItemDone 콜백으로 진행 상황을 받을 수 있음
 
 import { db } from "./db";
@@ -261,7 +261,7 @@ export async function runScheduledRegistrations(
 
       if (result.ok && result.unverified) {
         // 최종 버튼은 눌렸다 — 다시 등록하면 중복 글이 생길 수 있어 '확인 필요'로 남긴다.
-        // 주제는 예약 상태를 유지하고, 예약 시각이 지나면 publish-reconcile이 글 목록과 대조해 정리한다.
+        // 주제는 예약 상태를 유지하고, 예약 시각이 지난 뒤 글 주소 보강(위 backfill) 때 글 목록과 대조해 정리한다.
         updateUnverified.run(result.url ?? null, result.error ?? null, it.schedule_id);
         logOperation({
           kind: "publish",

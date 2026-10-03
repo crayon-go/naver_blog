@@ -1155,7 +1155,10 @@ test("scoped worker enriches elapsed posts under the publish lock before selecti
   const after = schedules() as { id: number; naver_post_url: string | null }[];
   for (const row of before) {
     const url = row.id === published.scheduleId ? related[0] : row.id === elapsed.scheduleId ? related[1] : row.naver_post_url;
-    assert.deepEqual(after.find((item) => item.id === row.id), { ...row, naver_post_url: url }, "only eligible URL fields may change");
+    const actual = after.find((item) => item.id === row.id) as unknown as { status: string; submitted_at: string | null };
+    // 예약 시각이 지난 '확인 필요' 행은 같은 목록으로 '등록됨'까지 정리된다(10-03).
+    const expected = row.id === elapsed.scheduleId ? { ...row, naver_post_url: url, status: "submitted", submitted_at: actual.submitted_at } : { ...row, naver_post_url: url };
+    assert.deepEqual(actual, expected, "only eligible URL fields may change");
   }
   assert.deepEqual(db().prepare("SELECT * FROM topics WHERE id <> ? ORDER BY id").all(next.id), beforeTopics);
   assert.equal(after.find((row) => row.id === next.scheduleId)?.naver_post_url, null, "new reserve result still needs enrichment after publication");

@@ -14,7 +14,7 @@ import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getJob, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
 import { PATCH as patchTopic, DELETE as deleteTopic } from "../src/app/api/topics/[id]/route";
-import { reconcileUnverifiedSchedules } from "../src/lib/publish-reconcile";
+import { settleOverdueUnverified } from "../src/lib/publish-reconcile";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AccountProvider } from "../src/lib/account-client";
@@ -53,7 +53,6 @@ import {
 } from "../src/lib/automation-interval";
 import { getAutopilotPreview, listAutopilotRuns, runAutopilotOnce } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
-import { listRewriteCandidates, suggestReplacementTitles, summarizeRewriteBacklog } from "../src/lib/rewrite-backlog";
 import { scoreRelatedPost } from "../src/lib/related-posts";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
 import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
@@ -264,7 +263,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: guards reservation mutations and preserves archived history", fn: testReservationMutationSafety },
   { name: "topics: guards older drafts and missing reservation records", fn: testReservationHistorySafety },
   { name: "topics: failures before the final button do not lock the topic", fn: testFailedScheduleDoesNotLock },
-  { name: "publish: reconciles unverified reservations against the post list", fn: testReconcileUnverifiedSchedules },
+  { name: "publish: settles unverified reservations from the fetched post list", fn: testReconcileUnverifiedSchedules },
   { name: "topics: rolls back a cancelled slot if removal fails", fn: testReservationCancellationRollback },
   { name: "scheduler: preserves attempted reservation history instead of retrying", fn: testReservationScheduleSafety },
   { name: "home: disables unsafe reservation controls in rendered cards", fn: testReservationCardControls },
@@ -328,7 +327,6 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "autopilot: builds preview", fn: testAutopilotPreview },
   { name: "autopilot: always promotes review without a skip toggle", fn: testAutopilotAlwaysPromotes },
   { name: "ticker-boot: flags modules changed after boot", fn: testStaleTickerModules },
-  { name: "rewrite-backlog: classifies fallback and unexposed posts", fn: testRewriteBacklog },
   { name: "related-posts: scores internal link candidates", fn: testRelatedPostScoring },
   { name: "topic-dedupe: blocks near duplicates, allows adjacent topics", fn: testTopicDedupe },
   { name: "image-quality: scores image slots", fn: testImageQuality },
@@ -1471,39 +1469,33 @@ async function testFailedScheduleDoesNotLock() {
 async function testReconcileUnverifiedSchedules() {
   const conn = db();
   const nowMs = Date.parse("2099-03-01T12:00:00.000Z");
-  const overdue = "2099-03-01T08:00:00.000Z";
-  const withUrl = scheduleFixture("published", { status: "submitted_unverified", scheduledAt: overdue, url: "https://blog.naver.com/fixture/224000000001" });
-  const found = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: overdue });
-  const missing = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: overdue });
+  const slot = "2099-03-01T08:00:00.000Z";
+  const slotMs = Date.parse(slot);
+  const withUrl = scheduleFixture("published", { status: "submitted_unverified", scheduledAt: slot, url: "https://blog.naver.com/fixture/224000000001" });
+  const renamed = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: "2099-03-01T06:00:00.000Z" });
+  const missing = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: slot });
   const recent = scheduleFixture("scheduled", { status: "submitted_unverified", scheduledAt: "2099-03-01T11:00:00.000Z" });
-  const ids = [withUrl, found, missing, recent];
+  const ids = [withUrl, renamed, missing, recent];
   const logStart = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
   const status = (scheduleId: number) => (conn.prepare("SELECT status FROM publish_schedules WHERE id = ?").get(scheduleId) as { status: string } | undefined)?.status;
+  const settle = (posts: { logNo: string; title: string; addDate: number | null }[]) => settleOverdueUnverified({
+    posts, titled: new Set(posts.map((post) => post.title)), normalize: (title) => title, blogId: "fixture", nowMs,
+  });
+  const older = { logNo: "224000000000", title: "예전 글", addDate: slotMs - 86_400_000 };
   try {
-    let listCalls = 0;
-    const failing = {
-      async backfillPostUrls() {
-        listCalls++;
-        throw new Error("다른 네이버 작업 진행 중");
-      },
-    };
-    await assert.rejects(reconcileUnverifiedSchedules(nowMs, failing), /다른 네이버 작업/);
+    // 목록이 예약 시각 이전 글까지 내려오지 못했으면(중간에 끊김) '없음'을 믿지 않는다.
+    assert.deepEqual(settle([{ logNo: "224000000009", title: "최신 글", addDate: nowMs }]), { confirmed: 1, released: 0 });
     assert.equal(status(withUrl.scheduleId), "submitted", "a known post URL is enough to confirm");
-    assert.equal(status(missing.scheduleId), "submitted_unverified", "a failed list check must not release anything");
+    assert.equal(status(missing.scheduleId), "submitted_unverified");
+    // 같은 시각에 후보가 둘이면 고르지 않는다.
+    const twins = [{ logNo: "224000000003", title: "a", addDate: slotMs }, { logNo: "224000000004", title: "b", addDate: slotMs + 60_000 }];
+    assert.deepEqual(settle(twins), { confirmed: 0, released: 0 });
+    assert.equal(status(missing.scheduleId), "submitted_unverified");
 
-    const ok = {
-      async backfillPostUrls() {
-        listCalls++;
-        conn.prepare("UPDATE publish_schedules SET naver_post_url = 'https://blog.naver.com/fixture/224000000002' WHERE id = ?").run(found.scheduleId);
-        return { pending: 2, filled: 1, unmatched: 1, ran: true };
-      },
-    };
-    const throttled = await reconcileUnverifiedSchedules(nowMs + 60_000, ok);
-    assert.equal(throttled.checkedList, false, "the public list is checked at most every 30 minutes");
-    const result = await reconcileUnverifiedSchedules(nowMs + 31 * 60_000, ok);
-    assert.deepEqual(result, { confirmed: 1, released: 1, checkedList: true });
-    assert.equal(listCalls, 2);
-    assert.equal(status(found.scheduleId), "submitted");
+    const renamedPost = { logNo: "224000000002", title: "[제재] 다른 제목", addDate: Date.parse("2099-03-01T06:00:00.000Z") };
+    assert.deepEqual(settle([renamedPost, older]), { confirmed: 1, released: 1 });
+    assert.deepEqual(conn.prepare("SELECT status, naver_post_url FROM publish_schedules WHERE id = ?").get(renamed.scheduleId),
+      { status: "submitted", naver_post_url: "https://blog.naver.com/fixture/224000000002" }, "a post at the reserved time is ours even if renamed");
     assert.equal(status(missing.scheduleId), undefined, "a post missing from the list two hours later was never registered");
     assert.deepEqual(conn.prepare("SELECT status FROM topics WHERE id = ?").get(missing.topicId), { status: "review_done" });
     assert.equal(status(recent.scheduleId), "submitted_unverified", "posts inside the grace window wait");
@@ -6775,111 +6767,6 @@ function testStaleTickerModules() {
   assert.ok(stale.includes("instrumentation.ts"), "instrumentation.ts도 감시 대상이다");
   // 최신 수정 순 정렬 + limit 적용.
   assert.ok(staleTickerModules(long_ago, 2).length === 2, "limit을 넘겨서 반환하지 않는다");
-}
-
-function testRewriteBacklog() {
-  const conn = new Database(":memory:");
-  try {
-    conn.exec(`
-      CREATE TABLE topics (id INTEGER PRIMARY KEY, title TEXT, keyword TEXT, category TEXT);
-      CREATE TABLE drafts (
-        id INTEGER PRIMARY KEY, topic_id INTEGER, title TEXT,
-        generation_choices TEXT, title_candidates TEXT
-      );
-      CREATE TABLE publish_schedules (
-        id INTEGER PRIMARY KEY, draft_id INTEGER, scheduled_at TEXT, status TEXT, naver_post_url TEXT
-      );
-      CREATE TABLE keyword_volume_cache (keyword TEXT PRIMARY KEY, monthly_pc INTEGER, monthly_mobile INTEGER, comp_idx TEXT);
-      CREATE TABLE search_exposure_checks (draft_id INTEGER, exposed INTEGER, checked_date TEXT);
-    `);
-    const fallbackChoices = JSON.stringify({
-      fallback: true,
-      preFallbackTitles: [
-        { text: "사과식초 부작용 막는 5가지 안전 기준 체크", score: 52, rejected: false },
-        { text: "처음 사과식초 먹는법, 부작용 없이 시작하는 기준", score: 64, rejected: true },
-        { text: "사과식초 한 달 마셔보니 부작용이 먼저 왔어요", score: 47, rejected: false },
-      ],
-    });
-    const candidatesJson = JSON.stringify([
-      { title: "사과식초 먹는법, 위가 약해도 되는 기준", score: 70 },
-      { title: "사과식초먹는법, 직접 확인한 선택 기준", score: 40 },
-    ]);
-    conn.exec(`
-      INSERT INTO topics VALUES
-        (1, 't1', '사과식초 먹는법', 'A'), (2, 't2', '수건 냄새 제거', 'A'), (3, 't3', '무릎보호대 고르는법', 'A'),
-        (4, 't4', '새 글 키워드', 'A'), (5, 't5', '저수요 키워드', 'A'), (6, 't6', '건강한 글', 'A'),
-        (7, 't7', '검색량 미상', 'A'), (8, 't8', '검색량 미상 fallback', 'A');
-      INSERT INTO drafts VALUES
-        (1, 1, '사과식초먹는법, 직접 확인한 선택 기준', '${fallbackChoices.replaceAll("'", "''")}', '${candidatesJson.replaceAll("'", "''")}'),
-        (2, 2, '수건 냄새, 삶지 않고 잡는 법', NULL, '${candidatesJson.replaceAll("'", "''")}'),
-        (3, 3, '무릎보호대 고르는 기준', NULL, NULL),
-        (4, 4, '너무 어린 글', '${fallbackChoices.replaceAll("'", "''")}', NULL),
-        (5, 5, '저수요 fallback 글', '${fallbackChoices.replaceAll("'", "''")}', NULL),
-        (6, 6, '잘 되는 글', NULL, NULL),
-        (7, 7, '검색량 모르는 저조회 글', NULL, NULL),
-        (8, 8, '검색량 모르는 fallback 글', '${fallbackChoices.replaceAll("'", "''")}', NULL);
-      INSERT INTO publish_schedules VALUES
-        (1, 1, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/1'),
-        (2, 2, datetime('now', '-30 days'), 'submitted', 'https://blog.naver.com/x/2'),
-        (3, 3, datetime('now', '-40 days'), 'submitted', 'https://blog.naver.com/x/3'),
-        (4, 4, datetime('now', '-5 days'), 'submitted', 'https://blog.naver.com/x/4'),
-        (5, 5, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/5'),
-        (6, 6, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/6'),
-        (7, 7, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/7');
-      INSERT INTO publish_schedules VALUES
-        (8, 8, datetime('now', '-20 days'), 'submitted', 'https://blog.naver.com/x/8');
-      INSERT INTO keyword_volume_cache VALUES
-        ('사과식초먹는법', 1000, 2000, '높음'), ('수건냄새제거', 3000, 5000, '중간'),
-        ('무릎보호대고르는법', 2000, 3000, '낮음'), ('새글키워드', 4000, 4000, '중간'),
-        ('저수요키워드', 100, 100, '낮음'), ('건강한글', 4000, 4000, '중간');
-      INSERT INTO search_exposure_checks VALUES
-        (1, 1, '2026-08-20'), (2, 1, '2026-08-18'), (2, 0, '2026-08-19'),
-        (3, 0, '2026-08-10'), (3, 0, '2026-08-15'), (3, 0, '2026-08-20'),
-        (6, 1, '2026-08-20'), (7, 1, '2026-08-20');
-    `);
-
-    const candidates = listRewriteCandidates({}, conn);
-    // fallback 2건(검색량 있는 쪽 우선) → 미노출 순.
-    assert.deepEqual(
-      candidates.map((item) => [item.draftId, item.reason]),
-      [
-        [1, "fallback-title"],
-        [8, "fallback-title"],
-        [3, "never-exposed"],
-      ]
-    );
-    const fallback = candidates[0];
-    assert.equal(fallback.monthlyTotal, 3000);
-    // 대체 제목: rejected 후보 제외, preFallback 우선, 현재 제목 중복 제거, title_candidates로 보충.
-    assert.deepEqual(fallback.suggestedTitles, [
-      "사과식초 부작용 막는 5가지 안전 기준 체크",
-      "사과식초 한 달 마셔보니 부작용이 먼저 왔어요",
-      "사과식초 먹는법, 위가 약해도 되는 기준",
-    ]);
-    // 제외 확인: 노출된 글(2), 너무 어린 글(4), 저수요(5), 건강한 글(6), 검색량 미상(7).
-    const ids = new Set(candidates.map((item) => item.draftId));
-    for (const excluded of [2, 4, 5, 6, 7]) assert.ok(!ids.has(excluded), `draft ${excluded}는 제외돼야 한다`);
-
-    assert.deepEqual(summarizeRewriteBacklog(candidates), {
-      "fallback-title": 2, "never-exposed": 1,
-    });
-    assert.equal(listRewriteCandidates({ limit: 2 }, conn).length, 2);
-    // minAgeDays를 낮추면 어린 fallback 글도 잡힌다 — 나이 게이트가 실제로 동작한다는 확인.
-    assert.ok(listRewriteCandidates({ minAgeDays: 3 }, conn).some((item) => item.draftId === 4));
-
-    // 제안 유닛: preFallback이 없으면 title_candidates만으로 동작하고,
-    // 구세대 채점이 1위로 밀던 기계 공식("왜 좋을까, 40대 50대가 찾는 이유")은 거른다.
-    assert.deepEqual(
-      suggestReplacementTitles("수건 냄새, 삶지 않고 잡는 법", null, JSON.stringify([
-        { title: "수건냄새 왜 좋을까, 40대 50대가 찾는 이유", score: 95 },
-        { title: "수건 냄새, 삶지 않고 잡는 법", score: 90 },
-        { title: "수건 쉰내, 세탁조부터 확인하세요", score: 80 },
-      ])),
-      ["수건 쉰내, 세탁조부터 확인하세요"]
-    );
-  } finally {
-    conn.close();
-  }
 }
 
 main().catch((err) => {

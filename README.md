@@ -137,7 +137,8 @@ npm run restore -- --list   # 백업 목록 확인
 
 `post_metrics`·`creator_advisor_*` 테이블은 과거 데이터로만 남아 있다. 매일 아침 Creator Advisor 글별 API를
 120건씩 순회하던 수집이 3일 연속 보호조치 직전의 마지막 접촉이었고, 수집된 성과는 대시보드에서 보지 않아
-배치·패널·API·소비 코드를 모두 걷어냈다. 검색 노출 체크(`search_exposure_checks`)와 리라이트 백로그는 남아 있다.
+배치·패널·API·소비 코드를 모두 걷어냈다. 검색 노출 체크와 리라이트 백로그도 2026-10-03에 걷어냈다
+(`search_exposure_checks` 테이블은 과거 데이터로만 남는다).
 
 ## 이웃 자동화 데이터
 

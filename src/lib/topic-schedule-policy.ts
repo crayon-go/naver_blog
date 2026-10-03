@@ -19,7 +19,7 @@ export function topicScheduleBlockReason(
   if (action === "archive") return null;
 
   if (attempted.includes("submitted_unverified")) {
-    return "네이버 등록 결과를 확인하는 중입니다. 예약 시각이 지나면 글 목록과 대조해 자동으로 정리됩니다.";
+    return "네이버 등록 결과를 확인하는 중입니다. 예약 시각이 지난 뒤 다음 발행·새 글 준비 때 글 목록과 대조해 자동으로 정리됩니다.";
   }
   if (attempted.some((status) => status !== "pending") || topicStatus === "published") {
     return "네이버에 등록된 글이라 되돌리기와 삭제를 막았습니다. 로컬 기록은 보존됩니다.";

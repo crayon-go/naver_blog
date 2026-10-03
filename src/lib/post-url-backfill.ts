@@ -7,6 +7,8 @@
 // 해결: 모바일 목록 API로 "제목 → logNo" 맵을 만들고(blog-post-list.ts),
 //       url이 비어 있는 발행글의 제목과 매칭해 naver_post_url을 채운다.
 //
+// 같은 목록으로 '확인 필요' 예약도 정리한다(publish-reconcile, 2026-10-03).
+//
 // 호출 시점(주기적 ticker ❌ — 필요할 때만 on-demand):
 //   1) 주제 추천(/api/topics/suggest, "전체 새로고침" 포함) 시작 시
 //   2) 발행 워커가 관련글을 붙이기 직전
@@ -29,6 +31,7 @@ import { fetchAllBlogPosts, gotoBlogHome } from "./blog-post-list";
 import { db } from "./db";
 import { runNaverOperation } from "./naver-operation-lock";
 import { currentAccountKey } from "./account-context";
+import { settleOverdueUnverified } from "./publish-reconcile";
 
 
 // Coalesce only identical scopes; never let AUTO attach to an unrestricted run.
@@ -162,6 +165,16 @@ async function runBackfill(opts: BackfillOptions, services: { collectPosts: type
   }
 
   progress(`URL 백필 완료 — 채움 ${filled}개 / 매칭 실패 ${unmatched}개`);
+  // 같은 목록으로 '확인 필요' 예약도 정리한다 — 이것 때문에 네이버에 따로 접속하지 않는다(10-03).
+  const settled = settleOverdueUnverified({
+    posts: collected.values(),
+    titled: new Set(foundByTitle.keys()),
+    normalize: normalizeTitle,
+    blogId,
+  });
+  if (settled.confirmed > 0 || settled.released > 0) {
+    progress(`확인 필요 예약 정리 — 등록 확인 ${settled.confirmed}개 / 미등록 재배정 ${settled.released}개`);
+  }
   return { pending: pending.length, filled, unmatched, ran: true };
 }
 
