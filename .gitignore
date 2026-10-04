@@ -49,3 +49,6 @@ next-env.d.ts
 /.playwright-mcp/
 # 에디터/도구 로컬 설정
 /.claude/settings.local.json
+
+# 사용자 로컬 이미지 작업 폴더
+/blog3_img/
