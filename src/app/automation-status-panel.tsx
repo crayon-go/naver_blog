@@ -310,7 +310,7 @@ function AutomationRow({
           {stale ? (
             <Chip label="미확인" tone="zinc" title={lastRun ? `마지막 확인: ${runLabel(lastRun.status)}` : undefined} />
           ) : lastRun ? (
-            <Chip label={runLabel(lastRun.status)} tone={RUN_TONES[lastRun.status]} pulse={running} />
+            <RunResultChip run={lastRun} today={today} running={running} />
           ) : (
             <Dash />
           )}
@@ -334,7 +334,7 @@ function AutomationRow({
             <Dash />
           )}
         </td>
-        <td className={cn(cell, dim)}>{lastRun ? <ProgressCell run={lastRun} /> : <Dash />}</td>
+        <td className={cn(cell, dim)}>{lastRun ? <ProgressCell run={lastRun} past={pastSuccess(lastRun, today)} /> : <Dash />}</td>
         <td className={cn(cell, "w-full max-w-0", dim)}>
           {detail ? (
             <span title={detail.text} className={cn("block truncate", detail.tone)}>{detail.text}</span>
@@ -494,6 +494,17 @@ function Chip({ label, tone, title, pulse }: { label: string; tone: ChipTone; ti
   );
 }
 
+// '완료'는 오늘 끝난 실행에만 쓴다 — 며칠 전 완료가 초록으로 남아 오늘도 돈 것처럼 읽혔다(2026-10-04).
+// 지난 날 완료는 회색 '지난 실행'(막대도 회색)으로 낮추고, 실패·취소는 날짜와 상관없이 그대로 알린다.
+function pastSuccess(run: RunEntry, today: string): boolean {
+  return run.status === "success" && (!run.startedAt || todayKey(new Date(run.startedAt)) !== today);
+}
+
+function RunResultChip({ run, today, running }: { run: RunEntry; today: string; running: boolean }) {
+  if (pastSuccess(run, today)) return <Chip label="지난 실행" tone="zinc" title={run.startedAt ? `${md(run.startedAt)} 완료` : "완료"} />;
+  return <Chip label={runLabel(run.status)} tone={RUN_TONES[run.status]} pulse={running} />;
+}
+
 function Dash() {
   return <span className="text-zinc-400 dark:text-zinc-500">—</span>;
 }
@@ -547,7 +558,7 @@ function DayLabel({ iso, today }: { iso: string; today: string }) {
 }
 
 // 성공 수 / 목표 — 막대로 달성률을 보여준다. 목표는 설정값 ±5 랜덤이라 설정값을 옆에 적는다("60으로 뒀는데 62?" 오해 방지).
-function ProgressCell({ run }: { run: RunEntry }) {
+function ProgressCell({ run, past }: { run: RunEntry; past: boolean }) {
   if (run.target == null) {
     return run.done != null ? <span className="font-bold tabular-nums">{run.done}</span> : <Dash />;
   }
@@ -560,6 +571,7 @@ function ProgressCell({ run }: { run: RunEntry }) {
     run.status === "running" ? "bg-amber-500"
     : run.status === "failed" ? "bg-red-500"
     : run.status === "cancelled" ? "bg-zinc-500"
+    : past ? "bg-zinc-400 dark:bg-zinc-500"
     : ratio >= 1 ? "bg-emerald-500"
     : "bg-amber-400";
   return (
