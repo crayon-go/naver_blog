@@ -168,23 +168,25 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
         ) : (
           <>
             <div className="overflow-x-auto rounded-xl border border-zinc-300 dark:border-zinc-700">
+              {/* 칸 폭이 내용 길이로 정해지는 표라, 실행 이력이 없는 새 계정은 칸이 쪼그라들어 머리글이 한 글자씩 꺾였다.
+                  머리글은 줄바꿈을 막고 칸마다 내용이 찬 계정 수준의 최소 폭을 둬서 계정끼리 같은 모양으로 보이게 한다. */}
               <table className="w-full min-w-[1000px] border-collapse text-[14px]">
-                <thead className="bg-zinc-100 text-left text-xs font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
+                <thead className="whitespace-nowrap bg-zinc-100 text-left text-xs font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
                   <tr>
                     <th rowSpan={2} className="border-b-2 border-zinc-300 py-2 pr-3 pl-4 align-middle dark:border-zinc-600">자동화</th>
                     <th colSpan={2} className="border-b border-zinc-300 px-2 pt-2 pb-1.5 text-[14px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">오늘 자동실행</th>
                     <th colSpan={7} className="border-b border-l-2 border-zinc-300 px-2 pt-2 pb-1.5 pl-4 text-[14px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">마지막 실행</th>
-                    <th rowSpan={2} className="border-b-2 border-zinc-300 py-2 pr-4 pl-2 dark:border-zinc-600"><span className="sr-only">동작</span></th>
+                    <th rowSpan={2} className="min-w-[80px] border-b-2 border-zinc-300 py-2 pr-4 pl-2 dark:border-zinc-600"><span className="sr-only">동작</span></th>
                   </tr>
                   <tr className="border-b-2 border-zinc-300 dark:border-zinc-600">
-                    <th className="px-2 py-1.5">예약</th>
-                    <th className="px-2 py-1.5">상태</th>
-                    <th className="border-l-2 border-zinc-300 px-2 py-1.5 pl-4 dark:border-zinc-600">결과</th>
-                    <th className="px-2 py-1.5">날짜</th>
-                    <th className="px-2 py-1.5">시작</th>
-                    <th className="px-2 py-1.5">종료</th>
-                    <th className="px-2 py-1.5 text-right">소요</th>
-                    <th className="px-2 py-1.5">성공 / 목표</th>
+                    <th className="min-w-[88px] px-2 py-1.5">예약</th>
+                    <th className="min-w-[72px] px-2 py-1.5">상태</th>
+                    <th className="min-w-[92px] border-l-2 border-zinc-300 px-2 py-1.5 pl-4 dark:border-zinc-600">결과</th>
+                    <th className="min-w-[56px] px-2 py-1.5">날짜</th>
+                    <th className="min-w-[56px] px-2 py-1.5">시작</th>
+                    <th className="min-w-[56px] px-2 py-1.5">종료</th>
+                    <th className="min-w-[64px] px-2 py-1.5 text-right">소요</th>
+                    <th className="min-w-[212px] px-2 py-1.5">성공 / 목표</th>
                     <th className="px-2 py-1.5">상세</th>
                   </tr>
                 </thead>
