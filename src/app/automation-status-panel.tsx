@@ -167,25 +167,25 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
           !error && <div className="py-4 text-center text-sm text-zinc-400">불러오는 중...</div>
         ) : (
           <>
-            <div className="-mx-5 overflow-x-auto px-5">
-              <table className="w-full min-w-[1000px] border-collapse text-sm">
-                <thead className="text-left text-[11px] font-semibold text-zinc-500">
+            <div className="overflow-x-auto rounded-xl border border-zinc-300 dark:border-zinc-700">
+              <table className="w-full min-w-[1000px] border-collapse text-[13px]">
+                <thead className="bg-zinc-100 text-left text-xs font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
                   <tr>
-                    <th rowSpan={2} className="pb-2 pr-3 align-bottom font-semibold">자동화</th>
-                    <th colSpan={2} className="border-b border-zinc-200 px-2 pb-1 font-semibold text-zinc-700 dark:border-zinc-800 dark:text-zinc-200">오늘 자동실행</th>
-                    <th colSpan={7} className="border-b border-l border-zinc-200 px-2 pb-1 pl-4 font-semibold text-zinc-700 dark:border-zinc-800 dark:text-zinc-200">마지막 실행</th>
-                    <th rowSpan={2} className="pb-2 pl-2"><span className="sr-only">동작</span></th>
+                    <th rowSpan={2} className="border-b-2 border-zinc-300 py-2 pr-3 pl-4 align-middle dark:border-zinc-600">자동화</th>
+                    <th colSpan={2} className="border-b border-zinc-300 px-2 pt-2 pb-1.5 text-[13px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">오늘 자동실행</th>
+                    <th colSpan={7} className="border-b border-l-2 border-zinc-300 px-2 pt-2 pb-1.5 pl-4 text-[13px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">마지막 실행</th>
+                    <th rowSpan={2} className="border-b-2 border-zinc-300 py-2 pr-4 pl-2 dark:border-zinc-600"><span className="sr-only">동작</span></th>
                   </tr>
-                  <tr>
-                    <th className="px-2 py-1.5 font-semibold">예약</th>
-                    <th className="px-2 py-1.5 font-semibold">상태</th>
-                    <th className="border-l border-zinc-200 px-2 py-1.5 pl-4 font-semibold dark:border-zinc-800">결과</th>
-                    <th className="px-2 py-1.5 font-semibold">날짜</th>
-                    <th className="px-2 py-1.5 font-semibold">시작</th>
-                    <th className="px-2 py-1.5 font-semibold">종료</th>
-                    <th className="px-2 py-1.5 text-right font-semibold">소요</th>
-                    <th className="px-2 py-1.5 font-semibold">성공 / 목표</th>
-                    <th className="px-2 py-1.5 font-semibold">상세</th>
+                  <tr className="border-b-2 border-zinc-300 dark:border-zinc-600">
+                    <th className="px-2 py-1.5">예약</th>
+                    <th className="px-2 py-1.5">상태</th>
+                    <th className="border-l-2 border-zinc-300 px-2 py-1.5 pl-4 dark:border-zinc-600">결과</th>
+                    <th className="px-2 py-1.5">날짜</th>
+                    <th className="px-2 py-1.5">시작</th>
+                    <th className="px-2 py-1.5">종료</th>
+                    <th className="px-2 py-1.5 text-right">소요</th>
+                    <th className="px-2 py-1.5">성공 / 목표</th>
+                    <th className="px-2 py-1.5">상세</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -218,7 +218,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
                 </tbody>
               </table>
             </div>
-            <p className="mt-3 text-[11px] leading-snug text-zinc-400">
+            <p className="mt-3 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
               이웃 자동실행은 기준 시각 뒤 0~20분 랜덤으로 시작하고, 목표는 설정 ±5, 간격은 설정 +0~10초입니다. 하루 1/7 확률로 쉽니다.
               이미 시작된 실행은 &lsquo;중지&rsquo;로 멈추세요.
             </p>
@@ -273,7 +273,7 @@ function AutomationRow({
   }
 
   const today = todayKey(new Date());
-  const cell = "px-2 py-2.5 align-middle";
+  const cell = "px-2 py-3 align-middle";
   const dim = stale && "opacity-50";
   const detail = lastRun ? runDetail(lastRun) : null;
   const todayChip = todayState({ enabled, schedule, run: lastRun, running, stale, today });
@@ -282,32 +282,32 @@ function AutomationRow({
     <>
       <tr
         className={cn(
-          "border-t border-zinc-100 dark:border-zinc-800",
-          running && "bg-amber-50/70 dark:bg-amber-950/20"
+          "border-t border-zinc-200 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800/40",
+          running && "bg-amber-50 hover:bg-amber-50 dark:bg-amber-950/30"
         )}
       >
-        <td className="py-2.5 pr-3 pl-1 align-middle">
+        <td className="py-3 pr-3 pl-4 align-middle">
           <span className="flex items-center gap-2 whitespace-nowrap">
             <span
               className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
+                "h-2.5 w-2.5 shrink-0 rounded-full",
                 stale ? "bg-zinc-300 dark:bg-zinc-600" : running ? "animate-pulse bg-amber-500" : enabled ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
               )}
             />
-            <span className="font-semibold text-zinc-800 dark:text-zinc-100">{label}</span>
+            <span className={cn("font-bold", enabled ? "text-zinc-950 dark:text-zinc-50" : "text-zinc-500 dark:text-zinc-400")}>{label}</span>
           </span>
         </td>
-        <td className={cn(cell, "whitespace-nowrap text-xs tabular-nums")}>
+        <td className={cn(cell, "whitespace-nowrap tabular-nums")}>
           {enabled && schedule ? (
-            <span className="text-zinc-700 dark:text-zinc-200">매일 {pad2(schedule.hour)}:{pad2(schedule.minute)}</span>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">매일 {pad2(schedule.hour)}:{pad2(schedule.minute)}</span>
           ) : (
-            <span className="text-zinc-400">꺼짐</span>
+            <span className="font-semibold text-zinc-400 dark:text-zinc-500">꺼짐</span>
           )}
         </td>
         <td className={cell}>
           {todayChip ? <Chip {...todayChip} /> : <Dash />}
         </td>
-        <td className={cn(cell, "border-l border-zinc-100 pl-4 dark:border-zinc-800")}>
+        <td className={cn(cell, "border-l-2 border-zinc-300 pl-4 dark:border-zinc-600")}>
           {stale ? (
             <Chip label="미확인" tone="zinc" title={lastRun ? `마지막 확인: ${runLabel(lastRun.status)}` : undefined} />
           ) : lastRun ? (
@@ -316,20 +316,20 @@ function AutomationRow({
             <Dash />
           )}
         </td>
-        <td className={cn(cell, "whitespace-nowrap text-xs tabular-nums", dim)}>
+        <td className={cn(cell, "whitespace-nowrap tabular-nums", dim)}>
           {lastRun?.startedAt ? <DayLabel iso={lastRun.startedAt} today={today} /> : <Dash />}
         </td>
-        <td className={cn(cell, "whitespace-nowrap text-xs tabular-nums text-zinc-700 dark:text-zinc-200", dim)}>
+        <td className={cn(cell, "whitespace-nowrap tabular-nums font-medium text-zinc-900 dark:text-zinc-100", dim)}>
           {lastRun?.startedAt ? hm(lastRun.startedAt) : <Dash />}
         </td>
-        <td className={cn(cell, "whitespace-nowrap text-xs tabular-nums text-zinc-700 dark:text-zinc-200", dim)}>
+        <td className={cn(cell, "whitespace-nowrap tabular-nums font-medium text-zinc-900 dark:text-zinc-100", dim)}>
           {lastRun?.endedAt ? hm(lastRun.endedAt) : <Dash />}
         </td>
-        <td className={cn(cell, "whitespace-nowrap text-right text-xs tabular-nums text-zinc-700 dark:text-zinc-200", dim)}>
+        <td className={cn(cell, "whitespace-nowrap text-right tabular-nums font-medium text-zinc-900 dark:text-zinc-100", dim)}>
           {lastRun?.durationMs != null ? (
             <>
               {durationLabel(lastRun.durationMs)}
-              {running && <span className="text-zinc-400"> 경과</span>}
+              {running && <span className="font-normal text-amber-700 dark:text-amber-300"> 경과</span>}
             </>
           ) : (
             <Dash />
@@ -338,19 +338,19 @@ function AutomationRow({
         <td className={cn(cell, dim)}>{lastRun ? <ProgressCell run={lastRun} /> : <Dash />}</td>
         <td className={cn(cell, "w-full max-w-0", dim)}>
           {detail ? (
-            <span title={detail.text} className={cn("block truncate text-xs", detail.tone)}>{detail.text}</span>
+            <span title={detail.text} className={cn("block truncate", detail.tone)}>{detail.text}</span>
           ) : (
-            <span className="text-xs text-zinc-400">{lastRun ? "—" : "실행 이력 없음"}</span>
+            <span className="text-zinc-400 dark:text-zinc-500">{lastRun ? "—" : "실행 이력 없음"}</span>
           )}
         </td>
-        <td className="py-2.5 pl-2 align-middle">
+        <td className="py-3 pr-4 pl-2 align-middle">
           <span className="flex items-center justify-end gap-1.5">
             {lastRun && !stale && (
               <button
                 type="button"
                 onClick={() => setLogChoice(!logOpen)}
                 aria-expanded={logOpen}
-                className="whitespace-nowrap rounded-md border border-zinc-300 bg-white px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                className="whitespace-nowrap rounded-md border border-zinc-400 bg-white px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 로그 {logOpen ? "▴" : "▾"}
               </button>
@@ -360,7 +360,7 @@ function AutomationRow({
                 type="button"
                 onClick={stop}
                 disabled={stopping}
-                className="whitespace-nowrap rounded-md bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="whitespace-nowrap rounded-md bg-red-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {stopping ? "중지 요청됨" : "중지"}
               </button>
@@ -369,9 +369,9 @@ function AutomationRow({
         </td>
       </tr>
       {(stopNotice || (logOpen && lastRun && !stale)) && (
-        <tr className={cn(running && "bg-amber-50/70 dark:bg-amber-950/20")}>
-          <td colSpan={COLUMN_COUNT} className="px-1 pb-3">
-            {stopNotice && <div role="status" className="text-[11px] text-amber-700 dark:text-amber-300">{stopNotice}</div>}
+        <tr className={cn(running && "bg-amber-50 dark:bg-amber-950/30")}>
+          <td colSpan={COLUMN_COUNT} className="px-4 pb-3">
+            {stopNotice && <div role="status" className="text-xs text-amber-700 dark:text-amber-300">{stopNotice}</div>}
             {logOpen && lastRun && !stale && <RunLog kind={kind} run={lastRun} runs={runs} />}
           </td>
         </tr>
@@ -468,12 +468,12 @@ const COLUMN_COUNT = 11;
 type ChipTone = "emerald" | "amber" | "red" | "violet" | "sky" | "zinc";
 
 const CHIP_TONES: Record<ChipTone, string> = {
-  emerald: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900",
-  amber: "bg-amber-500 text-white ring-amber-500",
-  red: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900",
-  violet: "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:ring-violet-900",
-  sky: "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900",
-  zinc: "bg-zinc-50 text-zinc-500 ring-zinc-200 dark:bg-zinc-800/60 dark:text-zinc-400 dark:ring-zinc-700",
+  emerald: "bg-emerald-600 text-white",
+  amber: "bg-amber-500 text-white",
+  red: "bg-red-600 text-white",
+  violet: "bg-violet-600 text-white",
+  sky: "bg-sky-600 text-white",
+  zinc: "bg-zinc-200 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200",
 };
 
 const RUN_TONES: Record<RunEntry["status"], ChipTone> = {
@@ -487,7 +487,7 @@ function Chip({ label, tone, title, pulse }: { label: string; tone: ChipTone; ti
   return (
     <span
       title={title}
-      className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ring-1 ring-inset", CHIP_TONES[tone])}
+      className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-bold tabular-nums", CHIP_TONES[tone])}
     >
       {pulse && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />}
       {label}
@@ -496,7 +496,7 @@ function Chip({ label, tone, title, pulse }: { label: string; tone: ChipTone; ti
 }
 
 function Dash() {
-  return <span className="text-xs text-zinc-300 dark:text-zinc-600">—</span>;
+  return <span className="text-zinc-400 dark:text-zinc-500">—</span>;
 }
 
 // 오늘 자동실행(스케줄) 상태 — 마지막 실행 결과와 따로 본다. 수동 실행이 있었어도 자동 예정은 그대로 남는다.
@@ -542,37 +542,37 @@ function DayLabel({ iso, today }: { iso: string; today: string }) {
   const key = todayKey(d);
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
-  if (key === today) return <span className="font-semibold text-zinc-900 dark:text-zinc-50">오늘</span>;
-  if (key === todayKey(yesterday)) return <span className="text-zinc-600 dark:text-zinc-300">어제</span>;
-  return <span className="text-zinc-400">{md(iso)}</span>;
+  if (key === today) return <span className="font-bold text-zinc-950 dark:text-zinc-50">오늘</span>;
+  if (key === todayKey(yesterday)) return <span className="font-medium text-zinc-800 dark:text-zinc-200">어제</span>;
+  return <span className="font-medium text-zinc-500 dark:text-zinc-400">{md(iso)}</span>;
 }
 
 // 성공 수 / 목표 — 막대로 달성률을 보여준다. 목표는 설정값 ±5 랜덤이라 설정값을 옆에 적는다("60으로 뒀는데 62?" 오해 방지).
 function ProgressCell({ run }: { run: RunEntry }) {
   if (run.target == null) {
-    return run.done != null ? <span className="text-xs font-semibold tabular-nums">{run.done}</span> : <Dash />;
+    return run.done != null ? <span className="font-bold tabular-nums">{run.done}</span> : <Dash />;
   }
   const baseNote = run.targetBase != null ? `설정 ${run.targetBase} ±${TARGET_COUNT_SPREAD} 랜덤` : undefined;
   if (run.done == null) {
-    return <span title={baseNote} className="text-xs tabular-nums text-zinc-500">목표 {run.target}</span>;
+    return <span title={baseNote} className="tabular-nums text-zinc-700 dark:text-zinc-300">목표 {run.target}</span>;
   }
   const ratio = Math.min(1, run.done / run.target);
   const bar =
     run.status === "running" ? "bg-amber-500"
-    : run.status === "failed" ? "bg-red-400"
-    : run.status === "cancelled" ? "bg-zinc-400"
+    : run.status === "failed" ? "bg-red-500"
+    : run.status === "cancelled" ? "bg-zinc-500"
     : ratio >= 1 ? "bg-emerald-500"
     : "bg-amber-400";
   return (
     <span title={baseNote ? `목표 ${run.target} (${baseNote})` : undefined} className="flex items-center gap-2 whitespace-nowrap">
-      <span className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+      <span className="h-2 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
         <span className={cn("block h-full transition-all", bar)} style={{ width: `${ratio * 100}%` }} />
       </span>
-      <span className="text-xs tabular-nums">
-        <span className="font-semibold text-zinc-800 dark:text-zinc-100">{run.done}</span>
-        <span className="text-zinc-400">/{run.target}</span>
+      <span className="tabular-nums">
+        <span className="font-bold text-zinc-950 dark:text-zinc-50">{run.done}</span>
+        <span className="text-zinc-600 dark:text-zinc-400">/{run.target}</span>
       </span>
-      {run.targetBase != null && <span className="text-[10px] tabular-nums text-zinc-400">설정 {run.targetBase}</span>}
+      {run.targetBase != null && <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">설정 {run.targetBase}</span>}
     </span>
   );
 }
@@ -581,12 +581,12 @@ function ProgressCell({ run }: { run: RunEntry }) {
 function runDetail(run: RunEntry): { text: string; tone: string } | null {
   if (run.status === "running") {
     const text = [run.processed ? `처리 ${run.processed}` : null, run.note ? `현재: ${run.note}` : null].filter(Boolean).join(" · ");
-    return text ? { text, tone: "text-amber-700 dark:text-amber-300" } : null;
+    return text ? { text, tone: "font-medium text-amber-800 dark:text-amber-300" } : null;
   }
   if (run.status === "failed") {
-    return { text: [run.message, run.note].filter(Boolean).join(" · "), tone: "text-red-600 dark:text-red-400" };
+    return { text: [run.message, run.note].filter(Boolean).join(" · "), tone: "font-medium text-red-700 dark:text-red-400" };
   }
-  return run.note ? { text: run.note, tone: "text-zinc-500" } : null;
+  return run.note ? { text: run.note, tone: "text-zinc-700 dark:text-zinc-300" } : null;
 }
 
 function runLabel(status: RunEntry["status"]): string {
