@@ -208,7 +208,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
             </div>
           )}
           {!cfg ? (
-            !configError && <p className="py-3 text-center text-[11px] text-zinc-400">불러오는 중...</p>
+            !configError && <p className="py-3 text-center text-[12px] text-zinc-400">불러오는 중...</p>
           ) : (
             <div className="space-y-3">
               {cfg.tickerBoot && <TickerBootNotice boot={cfg.tickerBoot} />}
@@ -242,9 +242,8 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
                 {saving ? "설정 저장 중..." : saved && !configError ? "설정 저장 완료" : ""}
               </p>
 
-              <p className="text-[10px] leading-snug text-zinc-400">
-                다음 발행일{cfg.preview?.targetDate ? ` (${cfg.preview.targetDate})` : ""} 예약이 &lsquo;하루 발행 설정&rsquo;보다 적으면 부족분만큼 글을 만들어 검수 없이 예약합니다.
-                이미지가 덜 된 글은 다음 실행에서 이어 만듭니다.
+              <p className="text-[11px] leading-snug text-zinc-400">
+                다음 발행일{cfg.preview?.targetDate ? ` (${cfg.preview.targetDate})` : ""} 예약이 하루 발행 수보다 적으면 부족분을 만들어 검수 없이 예약합니다.
               </p>
 
               {cfg.preview && <AutopilotPreviewBox preview={cfg.preview} stale={statusUnknown} />}
@@ -256,14 +255,14 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
               >
                 {running ? "실행 시작 중..." : statusUnknown ? "실행 상태 확인 중 (중복 실행 방지)" : serverRunning ? "실행 진행 중… (아래 로그 참고)" : "지금 1회 실행"}
               </button>
-              {notice && <p className="text-[10px] leading-snug text-zinc-500">{notice}</p>}
+              {notice && <p className="text-[11px] leading-snug text-zinc-500">{notice}</p>}
 
               {cfg.logs && cfg.logs.length > 0 && (
                 <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">진행 로그 (최근 12개)</span>
+                    <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200">진행 로그 (최근 12개)</span>
                     {serverRunning && !statusUnknown && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
                         5초마다 갱신
                       </span>
@@ -271,7 +270,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
                   </div>
                   <div className="max-h-44 space-y-1 overflow-y-auto">
                     {cfg.logs.map((log) => (
-                      <div key={log.id} className="flex items-start gap-1.5 text-[10px] leading-snug">
+                      <div key={log.id} className="flex items-start gap-1.5 text-[11px] leading-snug">
                         <span className={cn("mt-1 h-1.5 w-1.5 shrink-0 rounded-full", logDotClass(log.status))} />
                         <span className="tabular-nums text-zinc-400">{logTime(log.createdAt)}</span>
                         <span className="min-w-0 break-all text-zinc-600 dark:text-zinc-300">{log.message}</span>
@@ -294,20 +293,20 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
 function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
   if (!boot.bootedAt) {
     return (
-      <p className="rounded-md border border-zinc-200 bg-zinc-50 p-2 text-[10px] leading-snug text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <p className="rounded-md border border-zinc-200 bg-zinc-50 p-2 text-[11px] leading-snug text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950/60">
         백그라운드 스케줄러 기동 기록이 없습니다 — 서버를 한 번 재시작하면 이후부터 표시됩니다.
       </p>
     );
   }
   if (boot.staleModules.length === 0) {
     return (
-      <p className="text-[10px] leading-snug text-zinc-400">
+      <p className="text-[11px] leading-snug text-zinc-400">
         백그라운드 작업 {boot.tickers.length}개 · {logTime(boot.bootedAt)} 시작 · 최신 코드 반영됨
       </p>
     );
   }
   return (
-    <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-[10px] leading-snug text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+    <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-[11px] leading-snug text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
       <div className="font-semibold">재시작이 필요합니다</div>
       <div className="mt-0.5">
         스케줄러가 {logTime(boot.bootedAt)}에 기동한 뒤 코드가 수정됐습니다 ({boot.staleModules.slice(0, 3).join(", ")}
@@ -323,11 +322,11 @@ function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; st
     <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">실행 미리보기</span>
-        <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${stale ? "bg-zinc-100 text-zinc-500" : preview.running ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"}`}>
+        <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${stale ? "bg-zinc-100 text-zinc-500" : preview.running ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"}`}>
           {stale ? "상태 미확인 · 마지막 확인값" : preview.running ? "실행 중" : "대기"}
         </span>
       </div>
-      <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+      <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
         <PreviewStat label={`다음 발행일 예약${preview.targetDate ? ` (${preview.targetDate})` : ""}`} value={`${preview.tomorrowScheduled}/${preview.dailyTarget}`} />
         <PreviewStat label="대기" value={preview.queued} />
         <PreviewStat label="검토" value={preview.review} />
@@ -337,7 +336,7 @@ function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; st
       {preview.plan?.length > 0 ? (
         <div className="mt-2 space-y-1.5">
           {preview.plan.map((step) => (
-            <div key={step.type} className={`rounded-md p-2 text-[10px] leading-relaxed ${step.enabled ? "bg-white text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300" : "bg-zinc-100 text-zinc-400 dark:bg-zinc-900/60"}`}>
+            <div key={step.type} className={`rounded-md p-2 text-[11px] leading-relaxed ${step.enabled ? "bg-white text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300" : "bg-zinc-100 text-zinc-400 dark:bg-zinc-900/60"}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold">{step.label}</span>
                 <span>{step.enabled ? `${step.count}건` : "건너뜀"}</span>
@@ -348,13 +347,13 @@ function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; st
           ))}
         </div>
       ) : preview.nextSteps.length > 0 && (
-        <div className="mt-2 rounded-md bg-white p-2 text-[10px] leading-relaxed text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+        <div className="mt-2 rounded-md bg-white p-2 text-[11px] leading-relaxed text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
           <div className="mb-1 font-semibold">예상 작업</div>
           {preview.nextSteps.map((step) => <div key={step}>- {step}</div>)}
         </div>
       )}
       {preview.warnings.length > 0 && (
-        <div className="mt-2 rounded-md bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <div className="mt-2 rounded-md bg-amber-50 p-2 text-[11px] leading-relaxed text-amber-800 dark:bg-amber-950 dark:text-amber-200">
           <div className="mb-1 font-semibold">주의</div>
           {preview.warnings.map((warning) => <div key={warning}>- {warning}</div>)}
         </div>

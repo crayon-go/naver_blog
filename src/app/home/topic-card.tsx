@@ -72,7 +72,7 @@ function DifficultyBadge({ difficulty }: { difficulty: number }) {
       {DIFFICULTY_LABELS[difficulty]}
       <span
         role="tooltip"
-        className="pointer-events-none absolute right-0 top-full z-20 mt-1.5 w-max max-w-[220px] rounded-md bg-zinc-900 px-2.5 py-1.5 text-[11px] font-normal leading-snug text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/diff:opacity-100 dark:bg-zinc-100 dark:text-zinc-900"
+        className="pointer-events-none absolute right-0 top-full z-20 mt-1.5 w-max max-w-[220px] rounded-md bg-zinc-900 px-2.5 py-1.5 text-[12px] font-normal leading-snug text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/diff:opacity-100 dark:bg-zinc-100 dark:text-zinc-900"
       >
         {difficultyTooltip(difficulty)}
       </span>
@@ -124,18 +124,18 @@ export function TopicCard({
         </button>
       )}
       <div className="flex items-start justify-between gap-2 pr-5">
-        <h3 className="text-[15px] font-semibold leading-snug text-zinc-950 dark:text-zinc-50">
+        <h3 className="text-[16px] font-semibold leading-snug text-zinc-950 dark:text-zinc-50">
           {topic.title}
         </h3>
         <DifficultyBadge difficulty={topic.difficulty} />
       </div>
       {topic.keyword && (
-        <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+        <div className="mt-2 flex items-center gap-1.5 text-[12px]">
           <span className="text-zinc-400">🔍 {topic.keyword}</span>
         </div>
       )}
       {(topic.suggestion_score || topic.topic_intent || topic.topic_source || topic.topic_strategy) && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500" title={topic.suggestion_reason ?? topic.competition_summary ?? undefined}>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-zinc-500" title={topic.suggestion_reason ?? topic.competition_summary ?? undefined}>
           {topic.suggestion_score != null && (
             <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
               추천 {topic.suggestion_score}
@@ -153,7 +153,7 @@ export function TopicCard({
         </div>
       )}
       {topic.scheduled_at && (
-        <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+        <div className="mt-2 flex items-center gap-1.5 text-[12px]">
           <span className={cn(
             topic.schedule_status === "failed"
               ? "text-red-600 dark:text-red-400"
@@ -172,7 +172,11 @@ export function TopicCard({
       {creating && <ProgressBar creating={creating} now={now} />}
       {publishProgress && <PublishCardProgressBar progress={publishProgress} />}
       {deleteBlockReason && (
-        <p id={`topic-${topic.id}-reservation-notice`} className={topic.status === "published" ? "sr-only" : "mt-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300"}>
+        // 등록됨·발행됨 카드는 일정 줄에 이미 표시돼 사유를 숨기고(버튼 툴팁·스크린리더로는 남김), 등록 중·확인 중 같은 예외만 보인다.
+        <p
+          id={`topic-${topic.id}-reservation-notice`}
+          className={topic.status === "published" || topic.schedule_status === "submitted" ? "sr-only" : "mt-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300"}
+        >
           {deleteBlockReason}
         </p>
       )}
@@ -200,7 +204,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
     const ratio = total === 0 ? 0 : Math.min(0.99, done / total);
     return (
       <div className="mt-3 space-y-1">
-        <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
           <span className="tabular-nums">
             이미지 {done}/{total} · {elapsed.toFixed(0)}초
           </span>
@@ -212,7 +216,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
             style={{ width: `${ratio * 100}%` }}
           />
         </div>
-        <p className="text-[10px] text-zinc-400">
+        <p className="text-[11px] text-zinc-400">
           이미지 생성은 대기 상황에 따라 최대 10분 걸릴 수 있습니다.
         </p>
       </div>
@@ -242,7 +246,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
 
   return (
     <div className="mt-3 space-y-1">
-      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
         <span className="tabular-nums">
           {elapsed.toFixed(0)}초
           {creating.outputTokens > 0 && (
@@ -271,7 +275,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
       {(stalled || verySlow) && (
         <p
           className={cn(
-            "text-[10px]",
+            "text-[11px]",
             stalled ? "text-red-600 dark:text-red-400" : "text-orange-600 dark:text-orange-400"
           )}
         >
@@ -287,7 +291,7 @@ function ProgressBar({ creating, now }: { creating: CreatingState; now: number }
 function PublishCardProgressBar({ progress }: { progress: PublishCardProgress }) {
   return (
     <div className="mt-3 space-y-1">
-      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
         <span className="truncate">예약 등록 · {publishStepLabel(progress.step)}</span>
         <span className="tabular-nums">{Math.floor(progress.percent * 100)}%</span>
       </div>
@@ -339,7 +343,7 @@ function CardAction({
     if (!creating) {
       return (
         <span
-          className={cn("inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium", baseColor)}
+          className={cn("inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium", baseColor)}
           title="새 글 준비가 진행 중입니다. 중지는 자동실행 현황에서 할 수 있습니다."
         >
           <Sparkles className="h-3 w-3 animate-pulse" /> {label}
@@ -349,12 +353,12 @@ function CardAction({
     // 진행 표시와 취소 버튼을 따로 둔다 — 마우스만 올려도 표시가 '취소'로 바뀌어 잘못 누르기 쉬웠다.
     return (
       <span className="inline-flex items-center gap-1.5">
-        <span className={cn("inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium", baseColor)}>
+        <span className={cn("inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium", baseColor)}>
           <Sparkles className="h-3 w-3 animate-pulse" /> {label}
         </span>
         <button
           onClick={onCancel}
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-red-800 dark:hover:bg-red-950 dark:hover:text-red-300"
+          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[12px] font-medium text-zinc-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-red-800 dark:hover:bg-red-950 dark:hover:text-red-300"
           // 이미지 생성은 서버에서 멈출 방법이 없어 끝까지 간다 — 이 화면의 진행 표시만 닫는다고 사실대로 알린다.
           title={phase === "thumbnailing" ? "이미지 생성은 서버에서 계속됩니다. 이 화면의 진행 표시만 닫습니다." : "초안 작성을 취소합니다."}
         >
@@ -370,7 +374,7 @@ function CardAction({
         onClick={onGenerate}
         disabled={generateLocked}
         title={generateLocked ? "새 글 준비가 진행 중입니다 — 순서대로 초안을 만듭니다." : "이 주제만 초안·이미지를 만들고 검토 완료로 넘깁니다."}
-        className="inline-flex items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-black"
+        className="inline-flex items-center gap-1 rounded-md bg-black px-2.5 py-1 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-black"
       >
         <Sparkles className="h-3 w-3" /> 초안 생성
       </button>
@@ -381,7 +385,7 @@ function CardAction({
     return (
       <Link
         href={accountHref(account, `/edit/${topic.draft_id}`)}
-        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
+        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-blue-700"
       >
         <Pencil className="h-3 w-3" /> 검토하기
       </Link>
@@ -392,13 +396,13 @@ function CardAction({
     return (
       <div className="flex items-center gap-1.5">
         {topic.schedule_status === "failed" && (
-          <span className="rounded-md bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
+          <span className="rounded-md bg-red-50 px-2 py-1 text-[12px] font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
             예약 등록 재시도 필요
           </span>
         )}
         <Link
           href={accountHref(account, `/edit/${topic.draft_id}`)}
-          className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
+          className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900"
         >
           <Pencil className="h-3 w-3" /> 다시 검토
         </Link>
@@ -415,13 +419,13 @@ function CardAction({
           disabled={Boolean(revertBlockReason)}
           title={revertBlockReason ?? "네이버 미등록 대기를 취소하고 검토 완료로 되돌립니다."}
           aria-describedby={revertBlockReason ? `topic-${topic.id}-reservation-notice` : undefined}
-          className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-orange-300 bg-orange-50 px-2.5 py-1 text-[11px] font-medium text-orange-700 hover:bg-orange-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300 dark:hover:bg-orange-900"
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-orange-300 bg-orange-50 px-2.5 py-1 text-[12px] font-medium text-orange-700 hover:bg-orange-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300 dark:hover:bg-orange-900"
         >
           등록 대기 취소
         </button>
         <Link
           href={accountHref(account, `/edit/${topic.draft_id}`)}
-          className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
+          className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[12px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
         >
           <ExternalLink className="h-3 w-3" /> 초안 보기
         </Link>
@@ -437,14 +441,14 @@ function CardAction({
             href={topic.naver_post_url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+            className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
           >
             <ExternalLink className="h-3 w-3" /> 네이버
           </a>
         )}
         <Link
           href={accountHref(account, `/edit/${topic.draft_id}`)}
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2.5 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
+          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2.5 py-1 text-[12px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
         >
           <Pencil className="h-3 w-3" /> 초안 보기
         </Link>

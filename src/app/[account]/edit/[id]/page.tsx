@@ -357,14 +357,14 @@ export default function EditPage({ params }: { params: Promise<{ account: string
             <span className="text-xs text-zinc-400">|</span>
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-zinc-500">{draft.topic_category}</div>
-              <div className="hidden truncate text-[11px] text-zinc-400 sm:block">초안 {draft.id} · {draft.keyword ?? "키워드 없음"}</div>
+              <div className="hidden truncate text-[12px] text-zinc-400 sm:block">초안 {draft.id} · {draft.keyword ?? "키워드 없음"}</div>
             </div>
           </div>
           <div className={`hidden items-center gap-2 ${locked ? "" : "sm:flex"}`}>
             {dirty ? (
-              <span className="text-[11px] text-amber-600 dark:text-amber-400">저장 안 된 수정 있음</span>
+              <span className="text-[12px] text-amber-600 dark:text-amber-400">저장 안 된 수정 있음</span>
             ) : savedAt && (
-              <span className="text-[11px] text-zinc-400">
+              <span className="text-[12px] text-zinc-400">
                 저장됨 {savedAt.toLocaleTimeString()}
               </span>
             )}
@@ -397,8 +397,8 @@ export default function EditPage({ params }: { params: Promise<{ account: string
           <div className="mx-auto max-w-[1600px] px-4 pb-3">
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200" role="status">
               {draft.topic_status === "scheduled"
-                ? "네이버에 예약 등록된 글이라 검토 완료·저장할 필요가 없습니다. 예약 시각에 자동 발행됩니다. 내용을 고치려면 네이버 블로그 글 관리의 예약 글에서 직접 수정하세요."
-                : "이미 발행된 글이라 여기서는 수정할 수 없습니다. 내용을 고치려면 네이버 블로그에서 직접 수정하세요."}
+                ? "네이버에 예약 등록된 글입니다(예약 시각에 자동 발행). 수정은 네이버 글 관리의 예약 글에서 하세요."
+                : "이미 발행된 글입니다. 수정은 네이버 블로그에서 하세요."}
             </div>
           </div>
         )}
@@ -435,7 +435,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
         <section className="min-h-[55vh] overflow-y-auto rounded-2xl border bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 lg:max-h-[calc(100vh-420px)]">
           <div className="mb-4 flex items-center justify-between gap-3 border-b border-zinc-100 pb-3 dark:border-zinc-800">
             <h2 className="text-sm font-bold text-zinc-800 dark:text-zinc-100">미리보기</h2>
-            <span className="text-[11px] text-zinc-400">네이버 발행 전 본문 흐름 확인</span>
+            <span className="text-[12px] text-zinc-400">네이버 발행 전 본문 흐름 확인</span>
           </div>
           <article className="prose prose-zinc max-w-none dark:prose-invert prose-headings:tracking-tight prose-pre:bg-zinc-100 dark:prose-pre:bg-zinc-800">
             <h1>{draft.title}</h1>
@@ -446,7 +446,7 @@ export default function EditPage({ params }: { params: Promise<{ account: string
         <section className="min-h-[55vh] overflow-hidden rounded-2xl border bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900 lg:max-h-[calc(100vh-420px)]">
           <div className="flex items-center justify-between gap-3 border-b border-zinc-100 px-5 py-3 dark:border-zinc-800">
             <h2 className="text-sm font-bold text-zinc-800 dark:text-zinc-100">마크다운 편집</h2>
-            <span className="text-[11px] text-zinc-400">저장 시 품질 체크 갱신</span>
+            <span className="text-[12px] text-zinc-400">저장 시 품질 체크 갱신</span>
           </div>
           <textarea
             aria-label="마크다운 본문"
@@ -476,9 +476,8 @@ function SeoPanel({ draft, onChange }: { draft: DraftFull; onChange: (patch: Par
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">SEO와 발행 정보</h2>
-          <p className="mt-1 text-xs text-zinc-500">제목, 설명, 태그를 한 번에 확인합니다.</p>
         </div>
-        <div className="flex flex-wrap gap-1.5 text-[11px] text-zinc-500">
+        <div className="flex flex-wrap gap-1.5 text-[12px] text-zinc-500">
           <span className="rounded bg-zinc-100 px-2 py-1 dark:bg-zinc-800">메타 {metaLength}자</span>
           <span className="rounded bg-zinc-100 px-2 py-1 dark:bg-zinc-800">태그 {tagCount}개</span>
         </div>
@@ -578,7 +577,6 @@ function ExperiencePlanPanel({ metadata }: { metadata: ExperienceMetadata | null
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">경험 구성</h2>
-          <p className="mt-1 text-xs text-zinc-500">Blueprint에서 확정된 읽기 전용 작성 계약입니다.</p>
         </div>
         <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
           {metadata.label} · {metadata.outcomeTone}
@@ -604,7 +602,7 @@ function ExperiencePlanPanel({ metadata }: { metadata: ExperienceMetadata | null
           <dd className="leading-relaxed text-zinc-700 dark:text-zinc-300">{metadata.avoidPhrases.join(" / ")}</dd>
         </div>
       </dl>
-      <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+      <div className="mt-3 flex flex-wrap gap-1.5 text-[12px] text-zinc-600 dark:text-zinc-300">
         <span className="rounded-md border border-zinc-200 px-2 py-1 dark:border-zinc-700">{structure.label}</span>
         <span className="rounded-md border border-zinc-200 px-2 py-1 dark:border-zinc-700">H2 {structure.h2Count}개</span>
         <span className="rounded-md border border-zinc-200 px-2 py-1 dark:border-zinc-700">quote {structure.quoteCount}개</span>
@@ -626,9 +624,8 @@ function StructurePlanPanel({ plan, bodyMd }: { plan: SectionStructurePlan | und
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">H2 구조 계획</h2>
-          <p className="mt-1 text-xs text-zinc-500">경험·인용구·이미지 역할을 섹션별로 조립한 읽기 전용 계약입니다.</p>
         </div>
-        <div className="flex gap-1.5 text-[11px]">
+        <div className="flex gap-1.5 text-[12px]">
           <span className="rounded-full bg-zinc-100 px-2.5 py-1 font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{plan.archetypeId}</span>
           {edited && <span className="rounded-full bg-blue-50 px-2.5 py-1 font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">구조 편집됨</span>}
         </div>
@@ -637,16 +634,16 @@ function StructurePlanPanel({ plan, bodyMd }: { plan: SectionStructurePlan | und
         {plan.sections.map((section) => (
           <li key={`${section.index}:${section.heading}`} className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
             <div className="flex items-start gap-2">
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[10px] font-black text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{section.index + 1}</span>
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-[11px] font-black text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{section.index + 1}</span>
               <div className="min-w-0 flex-1">
                 <div className="font-bold text-zinc-800 dark:text-zinc-100">## {actualHeadings[section.index] ?? section.heading}</div>
                 {actualHeadings[section.index] && actualHeadings[section.index] !== section.heading && (
-                  <p className="mt-0.5 text-[11px] text-zinc-400">역할 예시: {section.heading}</p>
+                  <p className="mt-0.5 text-[12px] text-zinc-400">역할 예시: {section.heading}</p>
                 )}
                 <p className="mt-1 leading-relaxed text-zinc-500 dark:text-zinc-400">{section.purpose}</p>
               </div>
             </div>
-            <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] text-zinc-600 dark:text-zinc-300">
+            <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
               <span className="rounded border border-zinc-200 px-1.5 py-0.5 dark:border-zinc-700">{section.phase}</span>
               <span className="rounded border border-zinc-200 px-1.5 py-0.5 dark:border-zinc-700">quote {section.quoteCount}</span>
               {section.experienceMoment && <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">경험 장면</span>}
@@ -672,16 +669,15 @@ function GenerationChoicesPanel({ choices, draft }: { choices: ContentStudioSele
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">Content Studio 선택</h2>
-          <p className="mt-1 text-xs text-zinc-500">생성 시 확정된 제목과 도입 후보 기록입니다.</p>
         </div>
-        <div className="flex flex-wrap gap-1.5 text-[11px]">
+        <div className="flex flex-wrap gap-1.5 text-[12px]">
           <span className="rounded-full bg-zinc-100 px-2.5 py-1 font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{choices.model}</span>
           {choices.fallback && <span className="rounded-full bg-amber-50 px-2.5 py-1 font-bold text-amber-700 dark:bg-amber-950 dark:text-amber-300">fallback</span>}
           {editedAfterGeneration && <span className="rounded-full bg-blue-50 px-2.5 py-1 font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">생성 후 편집됨</span>}
         </div>
       </div>
       {choices.fallback && choices.fallbackReason && (
-        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
           fallback 사유: {choices.fallbackReason}
         </p>
       )}
@@ -692,7 +688,7 @@ function GenerationChoicesPanel({ choices, draft }: { choices: ContentStudioSele
             {selectedTitle && <span className="font-black text-emerald-700 dark:text-emerald-300">{selectedTitle.score}점</span>}
           </div>
           <p className="font-semibold leading-relaxed text-zinc-800 dark:text-zinc-100">{choices.selectedTitle}</p>
-          {selectedTitle && <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">{selectedTitle.reasons.join(" / ") || "점수 사유 없음"}</p>}
+          {selectedTitle && <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-500">{selectedTitle.reasons.join(" / ") || "점수 사유 없음"}</p>}
         </div>
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 dark:border-emerald-900 dark:bg-emerald-950/40">
           <div className="mb-1 font-bold text-emerald-800 dark:text-emerald-200">선택 도입 · {choices.selectedIntroArchetype}</div>
@@ -705,7 +701,7 @@ function GenerationChoicesPanel({ choices, draft }: { choices: ContentStudioSele
           <div className="space-y-1.5 border-t border-zinc-200 p-2 dark:border-zinc-800">
             {choices.titles.map((candidate) => {
               const selected = candidate.id === choices.selectedTitleId;
-              return <div key={candidate.id} className={`rounded-lg border px-2.5 py-2 text-[11px] ${selected ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100" : "border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"}`}>
+              return <div key={candidate.id} className={`rounded-lg border px-2.5 py-2 text-[12px] ${selected ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100" : "border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"}`}>
                 <div className="flex justify-between gap-2"><span className="font-semibold">{candidate.text}</span><span className="shrink-0 font-bold">{candidate.score}</span></div>
                 <div className="mt-1 text-zinc-400">{candidate.archetype}{selected ? " · 선택됨" : ""} · {candidate.reasons.join(" / ") || "점수 사유 없음"}</div>
               </div>;
@@ -717,7 +713,7 @@ function GenerationChoicesPanel({ choices, draft }: { choices: ContentStudioSele
           <div className="space-y-1.5 border-t border-zinc-200 p-2 dark:border-zinc-800">
             {choices.intros.map((candidate) => {
               const selected = candidate.id === choices.selectedIntroId;
-              return <div key={candidate.id} className={`rounded-lg border px-2.5 py-2 text-[11px] ${selected ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100" : "border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"}`}>
+              return <div key={candidate.id} className={`rounded-lg border px-2.5 py-2 text-[12px] ${selected ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100" : "border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"}`}>
                 <div className="mb-1 flex justify-between gap-2"><span className="font-bold">{candidate.archetype}{selected ? " · 선택됨" : ""}</span><span className="font-bold">{candidate.score}</span></div>
                 <p className="whitespace-pre-line leading-relaxed">{candidate.assembled}</p>
               </div>;
@@ -736,11 +732,10 @@ function QualityPanel({ report, onUseTitle }: { report: QualityReport | null; on
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">품질 체크</h2>
-          <p className="mt-1 text-xs text-zinc-500">저장할 때마다 자동 갱신됩니다.</p>
         </div>
         <span className={`rounded-full px-3 py-1 text-sm font-black ${scoreTone(report.overallScore)}`}>종합 {report.overallScore}</span>
       </div>
-      <div className="mb-3 grid grid-cols-4 gap-1.5 text-center text-[11px]">
+      <div className="mb-3 grid grid-cols-4 gap-1.5 text-center text-[12px]">
         <div className="rounded-lg bg-zinc-50 px-2 py-2 dark:bg-zinc-950"><div className="font-bold">{report.titleScore}</div><div className="text-zinc-500">제목</div></div>
         <div className="rounded-lg bg-zinc-50 px-2 py-2 dark:bg-zinc-950"><div className="font-bold">{report.hookScore}</div><div className="text-zinc-500">후킹</div></div>
         <div className="rounded-lg bg-zinc-50 px-2 py-2 dark:bg-zinc-950"><div className="font-bold">{report.safetyScore}</div><div className="text-zinc-500">안전</div></div>
@@ -748,13 +743,13 @@ function QualityPanel({ report, onUseTitle }: { report: QualityReport | null; on
       </div>
       <div className="mb-3 flex flex-wrap gap-1.5">
         {report.checks.map((check) => (
-          <span key={check.label} className={`rounded-md border px-2 py-1 text-[11px] ${checkTone(check.status)}`} title={check.message}>
+          <span key={check.label} className={`rounded-md border px-2 py-1 text-[12px] ${checkTone(check.status)}`} title={check.message}>
             {check.label}: {check.message}
           </span>
         ))}
       </div>
       {report.recommendations && report.recommendations.length > 0 && (
-        <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+        <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
           <div className="mb-1 font-semibold">개선 제안</div>
           {report.recommendations.map((item) => (
             <div key={item}>- {item}</div>
@@ -768,7 +763,7 @@ function QualityPanel({ report, onUseTitle }: { report: QualityReport | null; on
               key={candidate.title}
               type="button"
               onClick={() => onUseTitle(candidate.title)}
-              className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-left text-[11px] text-zinc-700 hover:border-emerald-300 hover:bg-emerald-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-emerald-950"
+              className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-left text-[12px] text-zinc-700 hover:border-emerald-300 hover:bg-emerald-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-emerald-950"
               title={`${candidate.score}점 · ${candidate.reason}`}
             >
               {candidate.title} <span className="text-zinc-400">{candidate.score}</span>
@@ -863,7 +858,7 @@ function ImagePanel({
                       />
                     </button>
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center text-center text-[11px] text-zinc-400">
+                    <div className="flex h-full w-full items-center justify-center text-center text-[12px] text-zinc-400">
                       {busy ? "생성 중…" : s.status === "failed" ? "생성 실패" : "이미지 없음"}
                     </div>
                   )}
@@ -873,18 +868,18 @@ function ImagePanel({
                     </div>
                   )}
                   {isRep && (
-                    <span className="absolute left-1 top-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <span className="absolute left-1 top-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">
                       대표
                     </span>
                   )}
                   {q && (
-                    <span className={`absolute right-1 top-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-white ${q.status === "good" ? "bg-emerald-600" : q.status === "warn" ? "bg-amber-600" : "bg-red-600"}`} title={q.reasons.join(" / ")}>
+                    <span className={`absolute right-1 top-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-white ${q.status === "good" ? "bg-emerald-600" : q.status === "warn" ? "bg-amber-600" : "bg-red-600"}`} title={q.reasons.join(" / ")}>
                       {q.score}
                     </span>
                   )}
                   {s.status === "done" && s.modelUsed && (
                     <span
-                      className={`absolute bottom-1 right-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-white shadow ${
+                      className={`absolute bottom-1 right-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-white shadow ${
                         s.fallbackFrom ? "bg-orange-600" : "bg-blue-600"
                       }`}
                       title={
@@ -898,7 +893,7 @@ function ImagePanel({
                   )}
                 </div>
                 <div
-                  className="truncate text-[11px] font-medium text-zinc-600 dark:text-zinc-400"
+                  className="truncate text-[12px] font-medium text-zinc-600 dark:text-zinc-400"
                   title={isRep ? "대표 이미지 (제목 자막 포함)" : s.heading}
                 >
                   {isRep ? "대표 이미지" : s.heading}
@@ -907,7 +902,7 @@ function ImagePanel({
                   type="button"
                   onClick={() => onRegenerate(s.sectionIndex)}
                   disabled={busy}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-[11px] hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-[12px] hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
                 >
                   <RefreshCw className={`h-3 w-3 ${busy ? "animate-spin" : ""}`} />
                   {busy ? "생성 중" : "다시 생성"}
@@ -936,7 +931,7 @@ function MobileActionBar({
 }) {
   return (
     <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-4 py-3 shadow-2xl backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95 sm:hidden">
-      <div className="mb-2 min-h-4 text-center text-[11px] text-zinc-400" role="status" aria-live="polite">
+      <div className="mb-2 min-h-4 text-center text-[12px] text-zinc-400" role="status" aria-live="polite">
         {savedAt ? `저장됨 ${savedAt.toLocaleTimeString()}` : "검토 완료를 누르면 저장도 함께 됩니다."}
       </div>
       <div className="grid grid-cols-2 gap-2">

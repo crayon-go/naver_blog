@@ -116,7 +116,7 @@ export function HealthIndicator() {
             </button>
           </div>
           {loading && services.length === 0 && (
-            <p className="px-1 py-2 text-[11px] text-zinc-500">서비스 점검 중…</p>
+            <p className="px-1 py-2 text-[12px] text-zinc-500">서비스 점검 중…</p>
           )}
           <ul className="space-y-1.5">
             {services.map((s) => (
@@ -137,18 +137,18 @@ export function HealthIndicator() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium">{s.label}</span>
                     {s.latencyMs !== undefined && (
-                      <span className="text-[10px] tabular-nums text-zinc-400">
+                      <span className="text-[11px] tabular-nums text-zinc-400">
                         {s.latencyMs}ms
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-zinc-500">{s.detail}</p>
+                  <p className="text-[12px] text-zinc-500">{s.detail}</p>
                 </div>
               </li>
             ))}
           </ul>
           {fetchedAt && (
-            <p className="mt-2 border-t pt-2 text-[10px] text-zinc-400 dark:border-zinc-800">
+            <p className="mt-2 border-t pt-2 text-[11px] text-zinc-400 dark:border-zinc-800">
               마지막 확인: {new Date(fetchedAt).toLocaleTimeString()}
             </p>
           )}

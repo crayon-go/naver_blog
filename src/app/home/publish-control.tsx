@@ -289,7 +289,7 @@ export function PublishButton({
         />
       )}
       {error && (
-        <div role="alert" className="absolute right-0 top-full z-30 mt-1 flex w-64 items-start gap-1.5 rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+        <div role="alert" className="absolute right-0 top-full z-30 mt-1 flex w-64 items-start gap-1.5 rounded-md border border-red-200 bg-red-50 p-2 text-[12px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
           <span className="min-w-0 flex-1">{error}</span>
           <button
             type="button"
@@ -318,7 +318,7 @@ function PreflightIssuesPanel({
   return (
     <div
       role={issues.blocked ? "alert" : "status"}
-      className="absolute right-0 top-full z-30 mt-1 w-[26rem] max-w-[calc(100vw-2rem)] rounded-md border bg-white p-3 text-[11px] shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+      className="absolute right-0 top-full z-30 mt-1 w-[26rem] max-w-[calc(100vw-2rem)] rounded-md border bg-white p-3 text-[12px] shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
     >
       <div className="flex items-start justify-between gap-2">
         <p className={cn("font-semibold", issues.blocked ? "text-red-700 dark:text-red-300" : "text-amber-700 dark:text-amber-300")}>
@@ -332,7 +332,7 @@ function PreflightIssuesPanel({
         {issues.checks.map((check) => (
           <li key={check.id} className="space-y-1">
             <div className="flex items-center gap-1.5">
-              <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", check.status === "down" ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300")}>
+              <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", check.status === "down" ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300")}>
                 {check.status === "down" ? "막힘" : "자동 조치"}
               </span>
               <span className="font-semibold text-zinc-800 dark:text-zinc-200">{check.label}</span>
@@ -377,7 +377,7 @@ function PublishProgressPanel({ progress }: { progress: PublishProgress }) {
   const ratio = progress.total === 0 ? 0 : Math.min(1, completed / progress.total);
   const currentNo = progress.current ? Math.min(progress.total, completed + 1) : completed;
   return (
-    <div className="absolute right-0 top-full z-30 mt-1 w-80 rounded-md border bg-white p-3 text-[11px] shadow-md dark:border-zinc-700 dark:bg-zinc-900">
+    <div className="absolute right-0 top-full z-30 mt-1 w-80 rounded-md border bg-white p-3 text-[12px] shadow-md dark:border-zinc-700 dark:bg-zinc-900">
       <div className="flex items-center justify-between gap-2 font-medium text-zinc-700 dark:text-zinc-300">
         <span>예약 등록 진행률</span>
         <span className="tabular-nums">{completed}/{progress.total}</span>

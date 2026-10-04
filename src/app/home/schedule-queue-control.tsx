@@ -76,7 +76,7 @@ export function ScheduleQueueControl() {
         <CalendarClock className="h-3.5 w-3.5" />
         예약 목록
         {failed > 0 && (
-          <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">
+          <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">
             {failed}
           </span>
         )}
@@ -86,7 +86,7 @@ export function ScheduleQueueControl() {
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold">예약 목록</h3>
-              <p className="text-[11px] text-zinc-500">
+              <p className="text-[12px] text-zinc-500">
                 대기 {pending} · 실패 {failed} · 전체 {rows.length}
               </p>
             </div>
@@ -111,7 +111,7 @@ export function ScheduleQueueControl() {
             </div>
           </div>
           {error && (
-            <div className="mb-2 rounded-md border border-red-200 bg-red-50 p-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+            <div className="mb-2 rounded-md border border-red-200 bg-red-50 p-2 text-[12px] text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
               예약 목록 조회 실패: {error}
             </div>
           )}
@@ -123,7 +123,7 @@ export function ScheduleQueueControl() {
             <div className="max-h-[520px] space-y-3 overflow-y-auto pr-1">
               {grouped.map((group) => (
                 <div key={group.day}>
-                  <div className="sticky top-0 z-10 mb-1 bg-white py-1 text-[11px] font-semibold text-zinc-500 dark:bg-zinc-900">
+                  <div className="sticky top-0 z-10 mb-1 bg-white py-1 text-[12px] font-semibold text-zinc-500 dark:bg-zinc-900">
                     {group.label} · {group.items.length}건
                   </div>
                   <div className="space-y-1.5">
@@ -151,7 +151,7 @@ function ScheduleQueueItem({ row }: { row: ScheduleQueueRow }) {
           <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
             {row.title}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
             <span>{formatScheduledAt(row.scheduled_at)}</span>
             <span>·</span>
             <span>{subCategory(row.category)}</span>
@@ -160,7 +160,7 @@ function ScheduleQueueItem({ row }: { row: ScheduleQueueRow }) {
             )}
           </div>
         </div>
-        <span className={cn("shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold", badge.className)}>
+        <span className={cn("shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold", badge.className)}>
           {badge.label}
         </span>
       </div>
@@ -170,14 +170,14 @@ function ScheduleQueueItem({ row }: { row: ScheduleQueueRow }) {
             href={row.naver_post_url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[10px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
+            className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
           >
             <ExternalLink className="h-3 w-3" /> 네이버
           </a>
         )}
         <Link
           href={accountHref(account, `/edit/${row.draft_id}`)}
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[10px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <Pencil className="h-3 w-3" /> 초안
         </Link>

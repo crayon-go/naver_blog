@@ -4,50 +4,50 @@ import type { TopicRow } from "./types";
 interface DashboardStat {
   label: string;
   value: number;
-  description: string;
+  // 숫자만으로 모자란 경우에만 붙는 한 줄(검토 필요·네이버 미등록 등). 평소엔 비워 둔다.
+  description: string | null;
   tone: "emerald" | "blue" | "amber" | "rose" | "zinc";
 }
 
 export function buildDashboardStats(topics: TopicRow[]): DashboardStat[] {
   const count = (predicate: (topic: TopicRow) => boolean) => topics.filter(predicate).length;
+  const review = count((topic) => topic.status === "review");
+  const pending = count((topic) => topic.status === "scheduled" && topic.schedule_status === "pending");
+  const failed = count((topic) => topic.schedule_status === "failed");
+  const unverified = count((topic) => topic.schedule_status === "submitted_unverified");
   return [
     {
       label: "준비 중",
       value: count((topic) => ["queued", "drafting", "thumbnailing", "review"].includes(topic.status)),
-      description: preparingDescription(count((topic) => topic.status === "review")),
+      description: review > 0 ? `검토 필요 ${review}건 포함` : null,
       tone: "blue",
     },
     {
       label: "검토 완료",
       value: count((topic) => topic.status === "review_done"),
-      description: "예약 등록 버튼의 대상",
+      description: null,
       tone: "emerald",
     },
     {
       label: "예약됨",
       value: count((topic) => topic.status === "scheduled"),
-      description: `네이버 미등록 ${count((topic) => topic.status === "scheduled" && topic.schedule_status === "pending")}건 포함 · 등록 여부는 카드에서 확인`,
+      // 슬롯만 배정되고 네이버엔 아직 안 올라간 글도 '예약됨'에 센다 — 있으면 따로 알린다.
+      description: pending > 0 ? `네이버 미등록 ${pending}건 포함` : null,
       tone: "amber",
     },
     {
       label: "등록 실패·확인 중",
-      value: count((topic) => topic.schedule_status === "failed" || topic.schedule_status === "submitted_unverified"),
-      description: "실패는 다음 배정 때 다시 등록, 확인 중은 예약 시각 뒤 자동 정리",
+      value: failed + unverified,
+      description: failed + unverified > 0 ? [failed > 0 && `실패 ${failed}`, unverified > 0 && `확인 중 ${unverified}`].filter(Boolean).join(" · ") : null,
       tone: "rose",
     },
     {
       label: "발행 완료",
       value: count((topic) => topic.status === "published"),
-      description: "관련글 링크 후보",
+      description: null,
       tone: "zinc",
     },
   ];
-}
-
-function preparingDescription(review: number): string {
-  return review > 0
-    ? `검토 필요 ${review}건 포함 · 이미지 보류분은 다음 '새 글 준비'가 이어서 만듭니다`
-    : "'새 글 준비'가 주제·초안·이미지를 만드는 중";
 }
 
 function statTone(tone: DashboardStat["tone"]): string {
@@ -67,7 +67,7 @@ export function DashboardSummary({ stats }: { stats: DashboardStat[] }) {
         <div key={stat.label} className={cn("rounded-2xl border p-4 shadow-sm", statTone(stat.tone))}>
           <div className="text-sm font-semibold opacity-80">{stat.label}</div>
           <div className="mt-2 text-3xl font-black tabular-nums tracking-tight">{stat.value}</div>
-          <div className="mt-2 text-xs leading-relaxed opacity-70">{stat.description}</div>
+          {stat.description && <div className="mt-1.5 text-xs font-medium leading-relaxed opacity-80">{stat.description}</div>}
         </div>
       ))}
     </section>

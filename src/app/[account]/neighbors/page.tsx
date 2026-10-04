@@ -655,7 +655,6 @@ export default function NeighborsPage() {
               <ArrowLeft className="h-3.5 w-3.5" /> 발행 스튜디오로 돌아가기
             </Link>
             <h1 className="text-xl font-bold tracking-tight">이웃 자동화</h1>
-            <p className="text-sm text-zinc-500">신청, 하트, 댓글을 나눠 관리하고, 각 패널에서 매일 자동실행을 설정합니다.</p>
           </div>
           {status && (
             <div className="flex items-center gap-3 text-xs">
@@ -683,7 +682,6 @@ export default function NeighborsPage() {
       <main className="mx-auto max-w-7xl px-6 py-6">
         <section className="space-y-6">
           <NeighborTabNav active={activeTab} onChange={setActiveTab} />
-          <p className="text-sm text-zinc-600 dark:text-zinc-300">패널의 키워드·목표 수·간격·문구는 지금 실행과 매일 자동실행에 함께 쓰이며, 바꾸면 자동으로 저장됩니다.</p>
           {scheduleLoadError && (
             <div role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
               {scheduleLoadError}
@@ -702,7 +700,7 @@ export default function NeighborsPage() {
                 <button
                   onClick={refreshKeywords}
                   disabled={keywordsRefreshing}
-                  className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-[12px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   title="실시간 인기 검색어 + 내 블로그 주제 기반으로 키워드 후보 교체"
                 >
                   <RefreshCw className={`h-3 w-3 ${keywordsRefreshing ? "animate-spin" : ""}`} />
@@ -724,15 +722,15 @@ export default function NeighborsPage() {
                   </button>
                 ))}
               </div>
-              {keywordsNotice && <p className="mt-2 text-[11px] text-zinc-500" role="status" aria-live="polite">{keywordsNotice}</p>}
+              {keywordsNotice && <p className="mt-2 text-[12px] text-zinc-500" role="status" aria-live="polite">{keywordsNotice}</p>}
               {status && status.keywordStats.length > 0 && (
                 <div className="mt-3 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
                   <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-zinc-500">키워드별 신청 → 수락 통계</span>
+                    <span className="text-[12px] font-semibold text-zinc-500">키워드별 신청 → 수락 통계</span>
                     <button
                       onClick={syncAcceptance}
                       disabled={acceptSyncing || blocked}
-                      className="rounded border border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      className="rounded border border-zinc-300 px-2 py-0.5 text-[12px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
                       title="내 이웃 목록을 수집해 신청 이력과 대조합니다 (수십 초 소요)"
                     >
                       {acceptSyncing ? "동기화 중…" : "수락 동기화"}
@@ -740,13 +738,13 @@ export default function NeighborsPage() {
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {status.keywordStats.slice(0, 10).map((s) => (
-                      <span key={s.keyword} className="rounded bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                      <span key={s.keyword} className="rounded bg-zinc-100 px-2 py-0.5 text-[12px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                         {s.keyword} · 신청 {s.requested}
                         {s.accepted > 0 ? ` · 수락 ${s.accepted} (${Math.round((s.accepted / s.requested) * 100)}%)` : ""}
                       </span>
                     ))}
                   </div>
-                  {acceptSyncNotice && <p className="mt-1.5 text-[11px] text-zinc-500" role="status" aria-live="polite">{acceptSyncNotice}</p>}
+                  {acceptSyncNotice && <p className="mt-1.5 text-[12px] text-zinc-500" role="status" aria-live="polite">{acceptSyncNotice}</p>}
                 </div>
               )}
             </div>
@@ -829,13 +827,13 @@ export default function NeighborsPage() {
                   onChange={setRequestHeaded}
                   accent="accent-emerald-600"
                   title="브라우저 화면 표시"
-                  description="켜면 신청 과정을 직접 볼 수 있고, 끄면 백그라운드에서 진행됩니다."
+                  description="신청 과정을 직접 확인합니다."
                 />
 
                 {autoRunBox("neighbor-request", "accent-emerald-600", {
                   keyword: true,
                   extraNote:
-                    "자동실행 때는 키워드를 새로 고르고, 못 고르면 이 패널의 키워드를 씁니다. 그룹이 꽉 차면 여유 있는 다음 번호 그룹을 사용하고, 없으면 새로 만듭니다.",
+                    "자동실행은 키워드를 새로 고릅니다(실패 시 이 키워드). 그룹이 차면 다음 번호 그룹을 씁니다.",
                 })}
 
                 <TemplateListEditor
@@ -906,7 +904,7 @@ export default function NeighborsPage() {
             <Panel
               icon={<Heart className="h-5 w-5" />}
               title="이웃 새 글 하트 자동화"
-              description="이웃 새 글에 하트를 남깁니다. 최근 30일 이웃·검색 하트 처리 이력이 있는 글은 건너뜁니다."
+              description="이웃 새 글에 하트를 남깁니다. 최근 30일 안에 처리한 글은 건너뜁니다."
             >
               <div className="grid gap-5">
                 <div className="grid gap-4 md:grid-cols-2">
@@ -967,7 +965,7 @@ export default function NeighborsPage() {
             <Panel
               icon={<Search className="h-5 w-5" />}
               title="검색 하트 자동화"
-              description="검색 결과 글에 하트를 남깁니다. 최근 30일 이웃·검색 하트 처리 이력이 있는 글은 건너뜁니다."
+              description="검색 결과 글에 하트를 남깁니다. 최근 30일 안에 처리한 글은 건너뜁니다."
             >
               <div className="grid gap-5">
                 <SelectedKeywordBadge keyword={selectedKeyword} />
@@ -985,7 +983,7 @@ export default function NeighborsPage() {
                 />
                 {autoRunBox("neighbor-search-like", "accent-pink-600", {
                   keyword: true,
-                  extraNote: "자동실행 때는 키워드를 새로 고르고, 못 고르면 이 패널의 키워드를 씁니다.",
+                  extraNote: "자동실행은 키워드를 새로 고릅니다(실패 시 이 키워드).",
                 })}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
                   <div className="text-sm">
@@ -1041,8 +1039,7 @@ export default function NeighborsPage() {
           <div className="grid items-start gap-6">
             {/* 템플릿 댓글은 2026-09-29 '블로그어뷰징(댓글)' 보호조치의 원인이라 없앴다. 되살리지 말 것. */}
             <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm text-violet-900 dark:border-violet-900/60 dark:bg-violet-950/40 dark:text-violet-200">
-              댓글은 글 내용을 읽고 AI가 그 글에 맞춰 작성합니다. 생성에 실패하면 고정 문구로 대신하지 않고 그 글을 건너뛰며,
-              연속 5회 실패하면 작업을 멈춥니다.
+              댓글은 AI가 글을 읽고 맞춰 씁니다. 생성 실패한 글은 건너뛰고, 5회 연속 실패하면 멈춥니다.
             </div>
 
           <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
@@ -1071,8 +1068,8 @@ export default function NeighborsPage() {
                   </select>
                   <p className="mt-2 text-xs text-zinc-500">
                     {commentStrategy === "rotation"
-                      ? "이웃 명부를 모아 신규 이웃과 오래 방문하지 않은 이웃을 섞어 확인합니다. 명부 수집에 시간이 더 걸리며, 여러 날에 걸쳐 순회합니다."
-                      : "네이버 이웃 목록 상단부터 확인합니다. 같은 이웃이 반복 선정되어 뒤쪽 이웃은 방문하지 못할 수 있습니다."}
+                      ? "신규 이웃과 오래 안 간 이웃을 섞어 여러 날에 걸쳐 순회합니다."
+                      : "목록 상단부터 확인합니다. 뒤쪽 이웃은 방문하지 못할 수 있습니다."}
                   </p>
                   {commentStrategy === "rotation" && (
                     <div className="mt-3">
@@ -1126,8 +1123,8 @@ export default function NeighborsPage() {
                     title="전체 방문"
                     description={
                       commentStrategy === "rotation"
-                        ? "전체 순회에서는 사용할 수 없습니다. 목록 상단 전략에서만 동작합니다."
-                        : "목표 수를 무시하고 수집된 이웃 전체(최대 500명)를 방문합니다. 댓글이 대량 등록되면 이용 제한 위험이 커질 수 있습니다."
+                        ? "목록 상단 전략에서만 쓸 수 있습니다."
+                        : "목표 수를 무시하고 이웃 전체(최대 500명)를 방문합니다. 이용 제한 위험이 커집니다."
                     }
                   />
                   <CheckboxField
@@ -1154,14 +1151,7 @@ export default function NeighborsPage() {
                       ·{" "}
                       AI 맞춤 댓글 · 이웃 사이 {intervalRangeLabel(commentInterval, INTERVAL_JITTER_MS)} 랜덤 간격
                     </div>
-                    <div className="mt-1 text-xs text-zinc-500">
-                      이웃·검색 댓글 작성 이력이 있는 글은 건너뜁니다. 네이버에서 직접 작성한 댓글은 이력에 포함되지 않습니다.
-                    </div>
-                    {commentStrategy !== "rotation" && commentVisitAll && (
-                      <div className="mt-1 text-xs font-semibold text-amber-600 dark:text-amber-500">
-                        전체 방문은 목표 수를 무시합니다. 댓글이 대량 등록되어 이용 제한 위험이 커질 수 있습니다.
-                      </div>
-                    )}
+                    <div className="mt-1 text-xs text-zinc-500">댓글을 남긴 적 있는 글은 건너뜁니다(네이버에서 직접 쓴 댓글 제외).</div>
                   </div>
                   <RunButton
                     running={comment.running}
@@ -1209,7 +1199,7 @@ export default function NeighborsPage() {
             <Panel
               icon={<Search className="h-5 w-5" />}
               title="검색 글 댓글 작성 자동화"
-              description="이웃·검색 댓글 작성 이력이 있는 글과 최근 14일 검색 댓글을 남긴 블로그는 건너뜁니다."
+              description="댓글을 남긴 글과 최근 14일 안에 댓글을 남긴 블로그는 건너뜁니다."
             >
               <div className="grid gap-5">
                 <SelectedKeywordBadge keyword={selectedKeyword} />
@@ -1229,7 +1219,7 @@ export default function NeighborsPage() {
 
                 {autoRunBox("neighbor-search-comment", "accent-blue-600", {
                   keyword: true,
-                  extraNote: "자동실행 때는 키워드를 새로 고르고, 못 고르면 이 패널의 키워드를 씁니다.",
+                  extraNote: "자동실행은 키워드를 새로 고릅니다(실패 시 이 키워드).",
                 })}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -1331,7 +1321,7 @@ function NeighborTabNav({ active, onChange }: { active: NeighborTab; onChange: (
               }`}
             >
               <span className="block text-sm font-bold">{tab.label}</span>
-              <span className={`mt-0.5 block text-[11px] ${selected ? "text-zinc-300 dark:text-zinc-600" : "text-zinc-400"}`}>{tab.description}</span>
+              <span className={`mt-0.5 block text-[12px] ${selected ? "text-zinc-300 dark:text-zinc-600" : "text-zinc-400"}`}>{tab.description}</span>
             </button>
           );
         })}
@@ -1357,7 +1347,7 @@ function NeighborOverview({
     { label: "실행 상태", value: status?.runningLabel ?? "대기", desc: running || "현재 실행 중인 이웃 자동화 없음" },
     { label: "7일 하트", value: `${status?.activitySummary?.likes7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.feedLikes7d ?? 0} · 검색 ${status?.activitySummary?.searchLikes7d ?? 0}` },
     { label: "7일 댓글", value: `${status?.activitySummary?.comments7d ?? 0}개`, desc: `이웃 ${status?.activitySummary?.neighborComments7d ?? 0} · 검색 ${status?.activitySummary?.searchComments7d ?? 0}` },
-    { label: "자동실행 켜짐", value: autoRunEnabled === null ? "확인 중" : `${autoRunEnabled}/5`, desc: "이웃 자동화 5종 기준(글 발행 제외)" },
+    { label: "자동실행 켜짐", value: autoRunEnabled === null ? "확인 중" : `${autoRunEnabled}/5`, desc: "이웃 자동화 5종 중" },
   ];
   return (
     <div className="space-y-3">
@@ -1366,7 +1356,7 @@ function NeighborOverview({
           <div key={item.label} className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
             <div className="text-xs font-semibold text-zinc-500">{item.label}</div>
             <div className="mt-2 truncate text-xl font-black tracking-tight text-zinc-950 dark:text-zinc-50">{item.value}</div>
-            <div className="mt-2 text-[11px] leading-relaxed text-zinc-500">{item.desc}</div>
+            <div className="mt-2 text-[12px] leading-relaxed text-zinc-500">{item.desc}</div>
           </div>
         ))}
       </div>
@@ -1377,7 +1367,7 @@ function NeighborOverview({
           {status.activitySummary.recentSkips.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {status.activitySummary.recentSkips.map((item) => (
-                <span key={`${item.source}-${item.message}`} className="rounded bg-white/70 px-2 py-1 text-[11px] dark:bg-black/20">
+                <span key={`${item.source}-${item.message}`} className="rounded bg-white/70 px-2 py-1 text-[12px] dark:bg-black/20">
                   {item.source === "search" ? "검색" : "이웃"} · {item.message} {item.count}건
                 </span>
               ))}

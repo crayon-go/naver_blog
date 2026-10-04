@@ -12,5 +12,5 @@ const tones: Record<BadgeTone, string> = {
 };
 
 export function Badge({ className, tone = "zinc", ...props }: React.ComponentProps<"span"> & { tone?: BadgeTone }) {
-  return <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold", tones[tone], className)} {...props} />;
+  return <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[12px] font-semibold", tones[tone], className)} {...props} />;
 }

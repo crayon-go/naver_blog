@@ -322,7 +322,7 @@ export function NaverSessionControl() {
                   <button
                     onClick={deleteCredentials}
                     disabled={busy !== null}
-                    className="rounded border border-red-200 px-1.5 py-0.5 text-[11px] text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                    className="rounded border border-red-200 px-1.5 py-0.5 text-[12px] text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
                   >
                     {busy === "delete" ? "삭제 중..." : "삭제"}
                   </button>
@@ -365,7 +365,7 @@ export function NaverSessionControl() {
               >
                 {saving ? "저장 중..." : saved ? "아이디·비밀번호 바꾸기" : "아이디·비밀번호 저장"}
               </button>
-              <p className="text-[10px] leading-snug text-zinc-400">
+              <p className="text-[11px] leading-snug text-zinc-400">
                 비밀번호는 암호화되어 로컬에만 저장되며, 저장 후 화면·로그에 다시 표시되지 않습니다.
               </p>
             </div>
@@ -377,7 +377,7 @@ export function NaverSessionControl() {
                 return (
                   <p
                     className={cn(
-                      "text-[10px] leading-snug",
+                      "text-[11px] leading-snug",
                       f.tone === "ok" ? "text-zinc-500" : f.tone === "warn" ? "text-amber-600 dark:text-amber-400" : "text-zinc-400"
                     )}
                   >
@@ -395,7 +395,7 @@ export function NaverSessionControl() {
               </button>
               {sessionFile?.lockReason && (
                 <>
-                  <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">자동 로그인 잠김: {sessionFile.lockReason}</p>
+                  <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">자동 로그인 잠김: {sessionFile.lockReason}</p>
                   <button
                     onClick={unlockLogin}
                     disabled={busy !== null}
@@ -418,7 +418,7 @@ export function NaverSessionControl() {
                 {relogging ? "로그인 중..." : "지금 재로그인"}
               </button>
               {reloginDisabled && reloginReason && (
-                <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">{reloginReason}</p>
+                <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">{reloginReason}</p>
               )}
             </div>
 
@@ -428,7 +428,7 @@ export function NaverSessionControl() {
                 role={notice.tone === "warn" ? "alert" : "status"}
                 aria-live={notice.tone === "warn" ? "assertive" : "polite"}
                 className={cn(
-                  "text-[11px] leading-snug",
+                  "text-[12px] leading-snug",
                   notice.tone === "ok"
                     ? "text-emerald-600 dark:text-emerald-400"
                     : notice.tone === "warn"

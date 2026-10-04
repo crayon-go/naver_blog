@@ -77,7 +77,7 @@ export function CheckboxField({
       />
       <span>
         <span className="block font-medium text-zinc-700 dark:text-zinc-200">{title}</span>
-        <span className="block text-[11px] leading-snug text-zinc-500">{description}</span>
+        <span className="block text-[12px] leading-snug text-zinc-500">{description}</span>
       </span>
     </label>
   );
@@ -113,7 +113,7 @@ export function TemplateListEditor({
     <div>
       <div className="mb-2 flex items-center justify-between gap-2">
         <Label>{countLabel}</Label>
-        <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+        <div className="flex items-center gap-1.5 text-[12px] text-zinc-500">
           {summary.risky > 0 && <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950 dark:text-red-300">위험 {summary.risky}</span>}
           {summary.warn > 0 && <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">주의 {summary.warn}</span>}
           <span>{templates.length}개</span>
@@ -127,14 +127,14 @@ export function TemplateListEditor({
               <div className="min-w-0 flex-1">
                 <div className="whitespace-pre-wrap leading-relaxed text-zinc-700 dark:text-zinc-200">{template}</div>
                 {risk.level !== "safe" && (
-                  <div className={`mt-1 inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium ${risk.level === "risky" ? "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300"}`}>
+                  <div className={`mt-1 inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium ${risk.level === "risky" ? "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300" : "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300"}`}>
                     {risk.level === "risky" ? "위험" : "주의"}: {risk.reasons.join(", ")}
                   </div>
                 )}
               </div>
               <button
                 onClick={() => onRemove(index)}
-                className="shrink-0 rounded-md px-2 py-1 text-[11px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                className="shrink-0 rounded-md px-2 py-1 text-[12px] text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
               >
                 삭제
               </button>
@@ -142,7 +142,7 @@ export function TemplateListEditor({
           );
         })}
         {templates.length === 0 && (
-          <div className="p-2 text-center text-[11px] text-zinc-400">문구가 없습니다. 아래에서 추가해주세요.</div>
+          <div className="p-2 text-center text-[12px] text-zinc-400">문구가 없습니다. 아래에서 추가해주세요.</div>
         )}
       </div>
       <div className="mt-2 flex gap-2">
@@ -229,7 +229,7 @@ export function ProgressBoard({
         <span className="tabular-nums">{Math.min(done, target)}/{target}</span>
       </div>
       {(plan || wait) && (
-        <div className="mb-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-500 tabular-nums">
+        <div className="mb-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-zinc-500 tabular-nums">
           {plan && (
             <span>
               이번 목표 <b className="text-zinc-700 dark:text-zinc-300">{plan.target}{plan.unit}</b> (설정 {plan.base}
@@ -247,7 +247,7 @@ export function ProgressBoard({
       <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
         <div className={`h-full transition-all ${barClass}`} style={{ width: `${ratio * 100}%` }} />
       </div>
-      <div className={`grid grid-cols-3 gap-2 text-[11px] md:grid-cols-${Math.min(stats.length, 6)}`}>
+      <div className={`grid grid-cols-3 gap-2 text-[12px] md:grid-cols-${Math.min(stats.length, 6)}`}>
         {stats.map((s) => (
           <ProgressStat key={s.label} label={s.label} value={s.value} tone={s.tone} />
         ))}
@@ -262,14 +262,14 @@ function ConnectionBadge({ connection }: { connection?: "offline" | "live" | "re
   if (!connection || connection === "offline") return null;
   if (connection === "reconnecting") {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
         재접속 중… (작업 상태 확인 중)
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
       <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
       실시간 연결됨
     </span>
@@ -294,8 +294,8 @@ export function LogViewer({
         <span className="text-sm font-semibold">{title}</span>
         <ConnectionBadge connection={connection} />
       </div>
-      {notice && <div className="mb-2 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-200" role="status" aria-live="polite">{notice}</div>}
-      <div className="max-h-64 space-y-1 overflow-y-auto font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+      {notice && <div className="mb-2 rounded-md bg-amber-50 px-2 py-1.5 text-[12px] text-amber-800 dark:bg-amber-950 dark:text-amber-200" role="status" aria-live="polite">{notice}</div>}
+      <div className="max-h-64 space-y-1 overflow-y-auto font-mono text-[12px] text-zinc-600 dark:text-zinc-300">
         {logs.map((log, i) => (
           <div key={`${log}-${i}`} className="break-all">{log}</div>
         ))}
@@ -471,7 +471,7 @@ export function AutoRunSettings({
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex items-center gap-2 text-sm" title="설정 시각이 지난 뒤에 켜면 그날은 건너뜁니다. 꺼도 이미 시작된 실행은 멈추지 않습니다.">
           <input
             type="checkbox"
             checked={enabled}
@@ -504,12 +504,11 @@ export function AutoRunSettings({
           </select>
         </div>
       </div>
-      <div className="mt-2 space-y-1 text-[11px] leading-snug text-zinc-500">
-        <div>
-          {`서버 저장값: ${confirmed.enabled ? "ON" : "OFF"} · 기준 시각 ${confirmed.hour}시 ${confirmed.minute}분`}
-          {lastRunDate && ` · 마지막 처리일 ${lastRunDate}`}
-        </div>
-        <div>설정 시각이 지난 뒤에 켜면 그날은 건너뜁니다. 꺼도 이미 시작된 실행은 멈추지 않습니다.</div>
+      <div className="mt-2 space-y-1 text-[12px] leading-snug text-zinc-500">
+        {/* 서버 저장값은 화면 값과 다를 때(저장 대기·실패)만 보인다 — 평소엔 같은 값을 두 번 읽게 했다. */}
+        {(dirty || error) && (
+          <div>{`서버 저장값: ${confirmed.enabled ? "ON" : "OFF"} · 기준 시각 ${confirmed.hour}시 ${confirmed.minute}분`}</div>
+        )}
         {extraNote && <div>{extraNote}</div>}
         {autoKeyword && (
           <div>
@@ -519,7 +518,7 @@ export function AutoRunSettings({
                 {autoKeyword.keyword}
               </span>
             ) : (
-              <span>아직 없음 (첫 자동실행 때 선정)</span>
+              <span>첫 자동실행 때 선정</span>
             )}
             {autoKeyword.at && ` · ${autoKeyword.at.slice(0, 16).replace("T", " ")}`}
           </div>
@@ -527,23 +526,23 @@ export function AutoRunSettings({
         {confirmed.enabled && today && (
           <div className="font-medium text-violet-700 dark:text-violet-300">
             {today.rest
-              ? "오늘은 휴식일 — 건너뜁니다(매일 1/7 확률, 하루에 1종만 쉼)."
+              ? "오늘은 휴식일(1/7 확률)"
               : today.plannedAt
-                ? `오늘 실제 시작 예정 ${today.plannedAt} (기준 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} + 랜덤 지연, 매일 새로 뽑음)`
-                : `오늘 시작 예정: 기준 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} 뒤 0~${today.offsetMaxMin}분 안(랜덤 지연은 당일 첫 확인 때 뽑힘)`}
-            {lastRunDate === today.date && " · 오늘 실행분은 처리됨"}
+                ? `오늘 ${today.plannedAt} 시작 예정`
+                : `오늘 ${pad2(confirmed.hour)}:${pad2(confirmed.minute)} 뒤 0~${today.offsetMaxMin}분 안에 시작`}
+            {lastRunDate === today.date && " · 처리됨"}
           </div>
         )}
         {effective ? (
           <div>
-            자동실행 실제 적용값: 목표 {effective.countMin}~{effective.countMax} 중 랜덤(설정 {effective.countBase}, ±5)
-            {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초 중 매번 랜덤(설정 {effective.intervalConfigured}초 + 0~{effective.intervalJitterSeconds}초).
+            실제 적용: 목표 {effective.countMin}~{effective.countMax}(설정 {effective.countBase} ±5)
+            {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초(설정 +0~{effective.intervalJitterSeconds}초)
           </div>
         ) : (
-          <div>목표는 실행마다 설정값 ±5 범위에서 정해집니다(최소 1, 수동 실행도 동일). 간격은 설정값에 매번 0~10초 랜덤을 더해 적용됩니다.</div>
+          <div>실제 적용: 목표 설정 ±5(최소 1) · 간격 설정 +0~10초</div>
         )}
         <div role="status" aria-live="polite" className={error ? "font-medium text-red-600 dark:text-red-400" : dirty ? "font-medium text-amber-700 dark:text-amber-300" : "text-zinc-500"}>
-          {saving ? "자동 저장 중..." : error ? "자동 저장 실패 — 자동실행에는 서버 저장값이 적용됩니다." : dirty ? "변경사항 자동 저장 대기 중..." : saveState === "saved" ? "자동 저장됨" : "바꾸면 자동 저장됩니다."}
+          {saving ? "자동 저장 중..." : error ? "자동 저장 실패 — 자동실행에는 서버 저장값이 적용됩니다." : dirty ? "변경사항 자동 저장 대기 중..." : saveState === "saved" ? "자동 저장됨" : ""}
         </div>
         {error && (
           <>
@@ -559,10 +558,10 @@ export function AutoRunSettings({
       </div>
       {runs && runs.length > 0 && (
         <div className="mt-2.5 border-t border-zinc-200 pt-2 dark:border-zinc-800">
-          <div className="mb-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">최근 실행</div>
+          <div className="mb-1 text-[12px] font-semibold text-zinc-600 dark:text-zinc-300">최근 실행</div>
           <div className="space-y-1">
             {runs.map((run) => (
-              <div key={run.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug text-zinc-500">
+              <div key={run.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] leading-snug text-zinc-500">
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(run.status)} ${
                     run.status === "running" ? "animate-pulse" : ""

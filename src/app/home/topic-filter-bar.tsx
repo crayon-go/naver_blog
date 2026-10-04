@@ -95,7 +95,7 @@ export function TopicFilterBar({
           </button>
         )}
       </div>
-      <div className="mt-2 text-[11px] text-zinc-500">
+      <div className="mt-2 text-[12px] text-zinc-500">
         표시 {filteredCount} / 전체 {totalCount}
       </div>
     </div>

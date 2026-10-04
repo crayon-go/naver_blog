@@ -132,7 +132,7 @@ function AccountForm({
       className="mx-auto flex max-w-7xl flex-wrap items-end gap-2 border-t border-zinc-200 px-6 py-2 dark:border-zinc-800"
     >
       {mode === "add" && (
-        <label className="flex flex-col gap-0.5 text-[11px] text-zinc-500">
+        <label className="flex flex-col gap-0.5 text-[12px] text-zinc-500">
           블로그 ID (blog.naver.com/<b>여기</b>)
           <input
             required
@@ -144,11 +144,11 @@ function AccountForm({
           />
         </label>
       )}
-      <label className="flex flex-col gap-0.5 text-[11px] text-zinc-500">
+      <label className="flex flex-col gap-0.5 text-[12px] text-zinc-500">
         탭 이름
         <input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={40} className={cn(INPUT, "w-32")} />
       </label>
-      <label className="flex flex-col gap-0.5 text-[11px] text-zinc-500">
+      <label className="flex flex-col gap-0.5 text-[12px] text-zinc-500">
         필명(글 서명)
         <input
           value={blogName}
@@ -158,7 +158,7 @@ function AccountForm({
           className={cn(INPUT, "w-36")}
         />
       </label>
-      <label className="flex min-w-60 flex-1 flex-col gap-0.5 text-[11px] text-zinc-500">
+      <label className="flex min-w-60 flex-1 flex-col gap-0.5 text-[12px] text-zinc-500">
         인사말
         <input
           value={greeting}

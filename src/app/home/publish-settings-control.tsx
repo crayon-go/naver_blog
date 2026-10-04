@@ -88,7 +88,7 @@ export function PublishSettingsControl() {
               <X className="h-3 w-3" />
             </button>
           </div>
-          <p className="mb-3 text-[11px] leading-snug text-zinc-500">
+          <p className="mb-3 text-[12px] leading-snug text-zinc-500">
             내일부터 출근·점심·낮·저녁 시간대에 나눠 예약합니다.
             새 예약은 글 사이 최소 1시간 간격으로 배정하며, 주 1일은 쉽니다.
           </p>
@@ -119,16 +119,16 @@ export function PublishSettingsControl() {
             />
             <span>
               <span className="block font-medium text-zinc-700 dark:text-zinc-200">브라우저 화면 보며 발행</span>
-              <span className="block text-[11px] leading-snug text-zinc-500">
+              <span className="block text-[12px] leading-snug text-zinc-500">
                 네이버 에디터 조작 과정을 크롬 창으로 확인합니다. 진행을 직접 볼 때만 켜세요.
               </span>
             </span>
           </label>
           {saving && (
-            <p className="mt-2 text-[10px] text-zinc-400">저장 중...</p>
+            <p className="mt-2 text-[11px] text-zinc-400">저장 중...</p>
           )}
           {error && (
-            <p className="mt-2 text-[10px] text-red-500">{error}</p>
+            <p className="mt-2 text-[11px] text-red-500">{error}</p>
           )}
         </div>
       )}

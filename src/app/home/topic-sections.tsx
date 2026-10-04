@@ -94,7 +94,7 @@ export function TopicSections({
                     <div className="flex shrink-0 items-center gap-1.5 pr-2">
                       <span
                         className={cn(
-                          "rounded-full px-2 py-0.5 text-[11px] tabular-nums font-semibold",
+                          "rounded-full px-2 py-0.5 text-[12px] tabular-nums font-semibold",
                           style.badge
                         )}
                       >

@@ -1727,7 +1727,7 @@ async function testOperationCopy() {
   const scheduled = buildDashboardStats([]).find((stat) => stat.label === "예약됨");
   assert.ok(scheduled);
   assert.equal(scheduled.value, 0);
-  assert.match(scheduled.description, /등록 여부는 카드에서 확인/);
+  assert.equal(scheduled.description, null, "미등록 글이 없으면 설명 없이 숫자만");
   const prepare = renderToStaticMarkup(createElement(PrepareButton, { onProgress() {}, onRunningChange() {} }));
   assert.match(prepare, /새 글 준비/);
   assert.equal(SECTIONS.find((section) => section.key === "review_done")?.title, "검토 완료");

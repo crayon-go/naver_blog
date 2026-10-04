@@ -137,7 +137,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
       <CardHeader className="pb-3">
         <div>
           <CardTitle>자동실행 현황</CardTitle>
-          <CardDescription>글 발행과 하트·댓글·신청 자동화 6종 — 왼쪽은 오늘 예정, 오른쪽은 마지막 실행 결과. ‘로그’로 실행 기록을, 진행 중이면 ‘중지’로 멈출 수 있습니다.</CardDescription>
+          <CardDescription>글 발행과 이웃 자동화 6종의 오늘 예정과 마지막 실행</CardDescription>
         </div>
         <div className="flex items-center gap-1.5">
           {error && <Badge tone="zinc">상태 미확인</Badge>}
@@ -168,12 +168,12 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
         ) : (
           <>
             <div className="overflow-x-auto rounded-xl border border-zinc-300 dark:border-zinc-700">
-              <table className="w-full min-w-[1000px] border-collapse text-[13px]">
+              <table className="w-full min-w-[1000px] border-collapse text-[14px]">
                 <thead className="bg-zinc-100 text-left text-xs font-bold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
                   <tr>
                     <th rowSpan={2} className="border-b-2 border-zinc-300 py-2 pr-3 pl-4 align-middle dark:border-zinc-600">자동화</th>
-                    <th colSpan={2} className="border-b border-zinc-300 px-2 pt-2 pb-1.5 text-[13px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">오늘 자동실행</th>
-                    <th colSpan={7} className="border-b border-l-2 border-zinc-300 px-2 pt-2 pb-1.5 pl-4 text-[13px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">마지막 실행</th>
+                    <th colSpan={2} className="border-b border-zinc-300 px-2 pt-2 pb-1.5 text-[14px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">오늘 자동실행</th>
+                    <th colSpan={7} className="border-b border-l-2 border-zinc-300 px-2 pt-2 pb-1.5 pl-4 text-[14px] text-zinc-950 dark:border-zinc-600 dark:text-zinc-50">마지막 실행</th>
                     <th rowSpan={2} className="border-b-2 border-zinc-300 py-2 pr-4 pl-2 dark:border-zinc-600"><span className="sr-only">동작</span></th>
                   </tr>
                   <tr className="border-b-2 border-zinc-300 dark:border-zinc-600">
@@ -219,8 +219,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
               </table>
             </div>
             <p className="mt-3 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
-              이웃 자동실행은 기준 시각 뒤 0~20분 랜덤으로 시작하고, 목표는 설정 ±5, 간격은 설정 +0~10초입니다. 하루 1/7 확률로 쉽니다.
-              이미 시작된 실행은 &lsquo;중지&rsquo;로 멈추세요.
+              이웃 자동실행: 기준 시각 +0~20분에 시작 · 목표 설정 ±5 · 간격 +0~10초 · 하루 1/7 확률로 휴식
             </p>
           </>
         )}
@@ -418,7 +417,7 @@ function RunLog({ kind, run, runs }: { kind: string; run: RunEntry; runs: RunEnt
   return (
     <div className="mt-1 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+        <div className="flex items-center gap-2 text-[12px] font-semibold text-zinc-700 dark:text-zinc-200">
           <span>실행 로그</span>
           {live && (
             <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
@@ -433,7 +432,7 @@ function RunLog({ kind, run, runs }: { kind: string; run: RunEntry; runs: RunEnt
             aria-label="실행 선택"
             value={selected.id}
             onChange={(e) => setSelectedId(Number(e.target.value))}
-            className="rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+            className="rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-[12px] dark:border-zinc-700 dark:bg-zinc-900"
           >
             {runs.map((entry) => (
               <option key={entry.id} value={entry.id}>
@@ -444,16 +443,16 @@ function RunLog({ kind, run, runs }: { kind: string; run: RunEntry; runs: RunEnt
         )}
       </div>
       {error && (
-        <div role="alert" className="mb-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+        <div role="alert" className="mb-1.5 text-[12px] text-amber-700 dark:text-amber-300">
           {error} <button onClick={reload} className="underline">다시 시도</button>
         </div>
       )}
       {lines === null && !error ? (
-        <div className="py-2 text-center text-[11px] text-zinc-400">불러오는 중...</div>
+        <div className="py-2 text-center text-[12px] text-zinc-400">불러오는 중...</div>
       ) : recent.length === 0 ? (
-        !error && <div className="py-2 text-center text-[11px] text-zinc-400">기록된 로그가 없습니다.</div>
+        !error && <div className="py-2 text-center text-[12px] text-zinc-400">기록된 로그가 없습니다.</div>
       ) : (
-        <div className="max-h-56 space-y-0.5 overflow-y-auto font-mono text-[11px] leading-snug text-zinc-600 dark:text-zinc-300">
+        <div className="max-h-56 space-y-0.5 overflow-y-auto font-mono text-[12px] leading-snug text-zinc-600 dark:text-zinc-300">
           {recent.map((line, i) => (
             <div key={`${recent.length - i}-${line}`} className="break-all">{line}</div>
           ))}
@@ -572,7 +571,7 @@ function ProgressCell({ run }: { run: RunEntry }) {
         <span className="font-bold text-zinc-950 dark:text-zinc-50">{run.done}</span>
         <span className="text-zinc-600 dark:text-zinc-400">/{run.target}</span>
       </span>
-      {run.targetBase != null && <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">설정 {run.targetBase}</span>}
+      {run.targetBase != null && <span className="text-[12px] tabular-nums text-zinc-500 dark:text-zinc-400">설정 {run.targetBase}</span>}
     </span>
   );
 }
