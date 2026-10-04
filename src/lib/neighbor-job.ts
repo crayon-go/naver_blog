@@ -354,7 +354,8 @@ export interface NeighborRunEntry {
   // 이번 실행의 실제 목표 수(설정값 ±5 랜덤 결과)와 그 설정값. 옛 로그는 targetBase가 없다.
   target: number | null;
   targetBase: number | null;
-  // 진행 중 전용 실시간 카운터 — 성공(신청·하트·댓글) 수와 처리한 항목 수. 종료 항목은 null.
+  // 성공(신청·하트·댓글) 수 — 진행 중은 실시간 누계, 종료 항목은 summary의 같은 상태 값(옛 로그는 null).
+  // processed(처리한 항목 수)는 진행 중 전용.
   done: number | null;
   processed: number | null;
   // 결과 한 줄 — 완료면 개수 요약("방문 48 · 하트 42 · 실패 1"), 진행 중이면 최신 진행 메시지.
@@ -391,6 +392,13 @@ const SUMMARY_COUNT_LABELS: [key: string, label: string][] = [
   ["skipped", "건너뜀"],
   ["failed", "실패"],
 ];
+
+function summaryCount(detail: Record<string, unknown>, key: string): number | null {
+  const summary = detail.summary;
+  if (!summary || typeof summary !== "object") return null;
+  const n = Number((summary as Record<string, unknown>)[key]);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
 
 function summaryNote(detail: Record<string, unknown>): string | null {
   const summary = detail.summary;
@@ -447,7 +455,7 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       durationMs: Number.isFinite(Number(detail.durationMs)) ? Number(detail.durationMs) : null,
       target: detailNumber(detail, ["target", "limit", "targetCount", "visitCount"]),
       targetBase: detailNumber(detail, TARGET_BASE_KEYS),
-      done: null,
+      done: summaryCount(detail, RUN_SUCCESS_STATUS[kind]),
       processed: null,
       // 실패·취소는 message에 사유가 이미 있으므로 개수 요약이 없으면 그대로 둔다.
       note: summaryNote(detail),

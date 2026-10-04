@@ -6757,9 +6757,10 @@ function testListNeighborRuns() {
     assert.equal(runs[0].target, 50, "target이 없으면 targetCount로 추출");
     assert.equal(runs[0].durationMs, 60_000);
     assert.equal(runs[0].note, null, "summary가 없으면 note도 없다");
-    assert.equal(runs[0].done, null, "종료 항목에는 실시간 카운터가 없다");
+    assert.equal(runs[0].done, null, "summary가 없는 종료 항목은 성공 수도 없다");
     assert.equal(runs[1].status, "success");
     assert.equal(runs[1].target, 48);
+    assert.equal(runs[1].done, 42, "종료 항목의 성공 수는 summary의 성공 상태(하트) 값");
     assert.equal(runs[1].startedAt, "2026-08-30T02:00:00.000Z");
     assert.equal(runs[1].endedAt, "2026-08-30T02:40:00.000Z");
     // 0인 항목은 생략하되 실패는 항상 표시 — 메인 페이지 현황의 "개수" 표기.
