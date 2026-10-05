@@ -3825,6 +3825,14 @@ function testBuddyAddClassification() {
     "그룹 포화는 fatal로 중단시켜야 함"
   );
 
+  // 2026-10-05 회귀: 내 계정 이웃 수가 5,000명 한도를 넘으면 폼을 열자마자 이 원문이 뜬다.
+  // "이웃을 추가할 수 없"에 걸려 상대 블로그 탓으로 225명을 헛방문했다 — 즉시 중단이어야 한다.
+  assert.throws(
+    () => classifyBuddyAddText("본문 바로가기 나의 이웃수가 5,000명이 초과되어 더 이상 이웃을 추가할 수 없습니다. 확인"),
+    /5,000명/,
+    "내 이웃 수 한도 초과는 fatal로 중단시켜야 함"
+  );
+
   // 상대 블로그가 진짜로 막아둔 경우는 그대로 건너뜀이어야 한다(위 절이 삼켜선 안 됨).
   assert.deepEqual(classifyBuddyAddText("이웃을 추가할 수 없습니다."), {
     status: "skipped",

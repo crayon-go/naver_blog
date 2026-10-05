@@ -54,6 +54,14 @@ const ACTIVE_WITHIN_MS = 30 * 24 * 60 * 60 * 1000;
 // 세션 만료 등 더 진행해도 의미 없는 상황 — 루프 전체를 중단시킨다.
 class NeighborFatalError extends Error {}
 
+// 제출 결과가 "선택 그룹 포화" 문구였다. 후보 문제가 아니라 내 그룹 문제라, 호출부가 다음 그룹으로 바꿔
+// 같은 후보에게 다시 신청한다. 넘길 그룹을 못 찾을 때만 작업을 멈춘다.
+class NeighborGroupFullError extends NeighborFatalError {}
+
+// 내 계정 전체 이웃 수가 네이버 한도를 넘었다. 사용자가 이웃을 정리하기 전엔 매일 0건이라,
+// "완료 0/45"로 묻히지 않게 실행 자체를 실패로 끝내 대시보드에 사유를 띄운다.
+class NeighborAccountLimitError extends NeighborFatalError {}
+
 // 페이지 본문에서 "한도 안내" 문구가 감지된 경우. 단, 이게 진짜 일일 한도인지는
 // 호출부가 오늘 신청 수(DB 카운터)와 대조해 판단한다 — false positive면 한 후보만 실패 처리하고 계속 진행.
 class NeighborLimitError extends NeighborFatalError {
@@ -137,6 +145,29 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     let capacityChecked = false;
     // 그룹 포화 자동 이월 — 선택 그룹이 꽉 차면 '그룹N' 다음 순번을 쓰거나 새로 만든다.
     let effectiveGroup = input.groupName;
+    // 지금 쓰는 그룹이 찼으면 다음 그룹으로 바꾸고 그 이름을, 여유가 있거나 판단할 수 없으면 null을 돌려준다.
+    // knownFull: 네이버가 "그룹 포화" 문구를 보여 줬다 — maxCount가 아직 안 바뀌었어도 찬 것으로 본다.
+    const moveToNextGroupIfFull = async (sampleBlogId: string, knownFull: boolean): Promise<string | null> => {
+      const fetched = await fetchGroupCapacity(page, sampleBlogId);
+      const capacity = knownFull
+        ? fetched.map((g) => (g.name === effectiveGroup ? { ...g, full: true } : g))
+        : fetched;
+      const overflow = resolveGroupOverflow(capacity, effectiveGroup);
+      if (!overflow) return null;
+      const from = effectiveGroup;
+      if (overflow.create) {
+        input.onEvent?.({ type: "step", message: `'${from}' 포화 — 새 그룹 '${overflow.groupName}'을 만듭니다.` });
+        await createBuddyGroup(context, overflow.groupName);
+      }
+      effectiveGroup = overflow.groupName;
+      input.onEvent?.({
+        type: "step",
+        message: overflow.create
+          ? `새 그룹 '${overflow.groupName}' 생성 완료 — 이 그룹으로 신청합니다.`
+          : `'${from}' 포화 — 여유 그룹 '${overflow.groupName}'로 바꿔 신청합니다.`,
+      });
+      return overflow.groupName;
+    };
     while (summary.requested < target) {
       throwIfAborted(input.signal);
       if (summary.visited >= maxVisits) {
@@ -165,23 +196,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
             type: "step",
             message: `네이버 그룹 상태 — 신청 가능: ${free.length > 0 ? free.join(", ") : "없음"}`,
           });
-          const overflow = resolveGroupOverflow(capacity, input.groupName);
-          if (overflow) {
-            if (overflow.create) {
-              input.onEvent?.({
-                type: "step",
-                message: `'${input.groupName}' 포화 — 새 그룹 '${overflow.groupName}'을 만듭니다.`,
-              });
-              await createBuddyGroup(context, overflow.groupName);
-            }
-            effectiveGroup = overflow.groupName;
-            input.onEvent?.({
-              type: "step",
-              message: overflow.create
-                ? `새 그룹 '${overflow.groupName}' 생성 완료 — 이 그룹으로 신청합니다.`
-                : `'${input.groupName}' 포화 — 여유 그룹 '${overflow.groupName}'로 바꿔 신청합니다.`,
-            });
-          }
+          await moveToNextGroupIfFull(blogId, false);
         }
       }
 
@@ -210,13 +225,34 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
 
       try {
         const messageText = messages[Math.floor(Math.random() * messages.length)];
-        const handled = await withItemDeadline(
-          45_000,
-          () => new Error("서로이웃 신청 처리 시간 초과"),
-          (deadline) => processMobileBuddyAdd(context, blogId, effectiveGroup, messageText, deadline)
-        );
-        result = handled.status;
-        message = handled.message;
+        // 그룹 포화 확인은 시작할 때 한 번뿐이라, 실행 도중 그룹이 차면 그 뒤 후보가 전부 실패했다.
+        // "추가 불가"나 포화 문구가 나오면 그 자리에서 그룹 상태를 다시 묻고, 지금 그룹이 찼으면
+        // 다음 그룹(그룹11, 12 …)으로 바꿔 같은 후보에게 다시 신청한다(2026-10-05 사용자 요청).
+        // 내 계정 전체 이웃 수 한도(5,000명)는 그룹과 무관해 classifyBuddyAddText가 따로 즉시 중단시킨다.
+        for (let groupSwitches = 0; ; groupSwitches++) {
+          let handled: { status: NeighborResultStatus; message: string } | null = null;
+          let groupFull = false;
+          try {
+            handled = await withItemDeadline(
+              45_000,
+              () => new Error("서로이웃 신청 처리 시간 초과"),
+              (deadline) => processMobileBuddyAdd(context, blogId, effectiveGroup, messageText, deadline)
+            );
+          } catch (err) {
+            if (!(err instanceof NeighborGroupFullError)) throw err;
+            groupFull = true;
+          }
+          const maybeGroupFull = groupFull || handled?.message.startsWith(BUDDY_ADD_BLOCKED_MESSAGE) === true;
+          if (maybeGroupFull && groupSwitches < MAX_GROUP_SWITCHES_PER_CANDIDATE) {
+            if (await moveToNextGroupIfFull(blogId, groupFull)) continue;
+          }
+          if (groupFull || !handled) {
+            throw new NeighborFatalError(`'${effectiveGroup}'이 네이버 기준 포화인데 넘어갈 그룹을 찾지 못했습니다. 그룹을 확인해주세요.`);
+          }
+          result = handled.status;
+          message = handled.message;
+          break;
+        }
       } catch (err) {
         result = "failed";
         message = err instanceof Error ? err.message : String(err);
@@ -253,6 +289,10 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
 
       if (fatal) {
         input.onEvent?.({ type: "step", message: `더 진행할 수 없어 중단합니다: ${fatal.message}` });
+        if (fatal instanceof NeighborAccountLimitError) {
+          input.onEvent?.({ type: "summary", summary });
+          throw fatal;
+        }
         break;
       }
       if (result === "failed") {
@@ -331,6 +371,11 @@ async function fetchGroupCapacity(page: Page, sampleBlogId: string): Promise<Nei
 
 const GROUP_NUM_RE = /^그룹(\d+)$/;
 
+// "추가 불가"는 상대 블로그 사정일 수도, 내 그룹 포화일 수도 있다 — 호출부가 그룹 상태를 다시 물어 가른다.
+const BUDDY_ADD_BLOCKED_MESSAGE = "이웃 추가 불가 블로그";
+// 한 후보에서 그룹을 바꿔 다시 신청하는 횟수 상한. 그룹이 연달아 차 있어도 후보 하나에 매달리지 않게.
+const MAX_GROUP_SWITCHES_PER_CANDIDATE = 3;
+
 // 선택 그룹이 포화일 때 다음 그룹을 정한다 — '그룹N' 순번 기준.
 // ① 선택 그룹보다 번호가 큰 여유 '그룹N'이 이미 있으면 그중 가장 작은 번호로 이월.
 //    (어제 자동 생성한 그룹8이 아직 여유면 오늘도 그룹8을 쓴다 — 매일 새 그룹을 만들지 않는다.)
@@ -373,6 +418,15 @@ export function classifyBuddyAddText(text: string): { status: NeighborResultStat
   if (limitMatch) {
     throw new NeighborLimitError(limitMatch[0]);
   }
+  // 내 계정 전체 이웃 수가 네이버 한도(5,000명)를 넘었다 — 폼을 열자마자 뜨고 그룹 목록도 내려오지 않는다.
+  // 그룹을 바꾸거나 후보를 바꿔도 100% 같으니 즉시 중단한다. 아래 "이웃을 추가할 수 없" 절에 먼저 걸리면
+  // 상대 블로그 탓으로 오분류돼 225명을 헛방문했다(2026-10-05 실측 원문:
+  // "나의 이웃수가 5,000명이 초과되어 더 이상 이웃을 추가할 수 없습니다.").
+  if (/나의\s*이웃\s*수가[^\n]*초과/.test(text)) {
+    throw new NeighborAccountLimitError(
+      "내 이웃 수가 네이버 한도(5,000명)를 넘어 더 이상 신청할 수 없습니다. 네이버 이웃 관리에서 이웃을 정리해야 다시 신청됩니다."
+    );
+  }
   if (text.includes("서로이웃 신청을 받지 않")) {
     return { status: "skipped", message: "서로이웃 신청을 받지 않는 블로그" };
   }
@@ -390,15 +444,28 @@ export function classifyBuddyAddText(text: string): { status: NeighborResultStat
   // 그래서 정원 숫자를 추측하지 않고, 네이버가 내려주는 maxCount 플래그만 신뢰한다
   // (BuddyAddFormAsync의 buddyGroupViewList[].maxCount — fetchGroupCapacity 참고).
   // 후보를 더 방문해도 소용없으니 fatal로 즉시 중단하고 그룹을 바꾸라고 안내한다.
+  // 호출부가 다음 그룹으로 바꿔 같은 후보에게 다시 신청한다(넘길 그룹이 없을 때만 중단).
   if (text.includes("이웃수가 초과") || text.includes("다른 그룹을 선택")) {
-    throw new NeighborFatalError(
+    throw new NeighborGroupFullError(
       "선택한 그룹이 네이버 기준 포화 상태(maxCount)입니다. 다른 그룹을 선택해 다시 실행해주세요."
     );
   }
   if (text.includes("신청이 불가") || text.includes("이웃을 추가할 수 없")) {
-    return { status: "skipped", message: "이웃 추가 불가 블로그" };
+    return { status: "skipped", message: BUDDY_ADD_BLOCKED_MESSAGE };
   }
   return null;
+}
+
+// "추가 불가"로 건너뛸 때 네이버 원문 문장을 붙인다 — 그룹 포화 문구가 바뀌어도 로그만 보고 알아챌 수 있게
+// (2026-10-05에는 원문이 없어, 5,000명 한도 초과 73건을 상대 블로그 탓으로만 기록했다).
+function withBlockedSource(
+  result: { status: NeighborResultStatus; message: string },
+  text: string,
+  stage: string
+): { status: NeighborResultStatus; message: string } {
+  if (result.message !== BUDDY_ADD_BLOCKED_MESSAGE) return result;
+  const line = text.split("\n").map((l) => l.trim()).find((l) => l.includes("신청이 불가") || l.includes("이웃을 추가할 수 없"));
+  return line ? { ...result, message: `${result.message} (${stage} 네이버 원문: "${line.slice(0, 80)}")` } : result;
 }
 
 async function processMobileBuddyAdd(
@@ -446,7 +513,7 @@ async function processMobileBuddyAdd(
 
     const bodyText = await page.evaluate(() => document.body.innerText).catch(() => "");
     const known = classifyBuddyAddText([bodyText, ...dialogMessages].join("\n"));
-    if (known) return known;
+    if (known) return withBlockedSource(known, [bodyText, ...dialogMessages].join("\n"), "제출 전");
 
     if (!bodyText.includes("서로이웃")) {
       return { status: "skipped", message: "서로이웃 신청 폼이 노출되지 않음(이웃추가만 가능하거나 비공개)" };
@@ -461,7 +528,7 @@ async function processMobileBuddyAdd(
 
     const afterText = await page.evaluate(() => document.body.innerText).catch(() => "");
     const knownAfter = classifyBuddyAddText([afterText, ...dialogMessages].join("\n"));
-    if (knownAfter) return knownAfter;
+    if (knownAfter) return withBlockedSource(knownAfter, [afterText, ...dialogMessages].join("\n"), "제출 후");
     if (afterText.includes("서로이웃 신청 완료") || afterText.includes("신청 완료")) {
       return { status: "requested", message: "서로이웃 신청 완료" };
     }
