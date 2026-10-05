@@ -70,6 +70,7 @@ const WRITE_PATHS: RegExp[] = [
   /^apis\.naver\.com\/blogserver\/like\/v1\//i, // 공감(하트) — naver-like-button.ts의 LIKE_API
   /\/rego\/(BothBuddyInviteComplete|BuddyAddComplete)Async\.naver/i, // 서로이웃·이웃 신청 완료
   /^blog\.naver\.com\/RabbitWrite\.naver/i, // 글 발행(예약 포함)
+  /^admin\.blog\.naver\.com\/BuddyInvite(Multi)?Cancel\.naver/i, // 보낸 서로이웃 신청 취소
 ];
 
 const LOGIN_PATH = /nidlogin|nid\.naver\.com/i;

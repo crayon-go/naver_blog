@@ -9,7 +9,9 @@ import {
   MessageSquareText,
   RefreshCw,
   Search,
+  UserMinus,
   UserPlus,
+  UserX,
 } from "lucide-react";
 import {
   AutoRunSettings,
@@ -36,6 +38,11 @@ import {
   intervalRangeLabel,
   targetRangeLabel,
 } from "@/lib/automation-interval";
+import {
+  DEFAULT_CLEANUP_INTERVAL_SECONDS,
+  DEFAULT_CLEANUP_MAX_COUNT,
+  DEFAULT_CLEANUP_MIN_AGE_DAYS,
+} from "@/lib/sent-request-cleanup-defaults";
 
 const DEFAULT_KEYWORDS = [
   "중년 건강",
@@ -78,6 +85,10 @@ interface NeighborStatus {
     visited30d: number;
     oldestVisitAt: string | null;
   };
+  requestCleanup?: {
+    cancelled: number;
+    snapshot: { total: number; oldestDate: string | null; checkedAt: string } | null;
+  };
 }
 
 // 화면의 '댓글 대상 전략' 한 값을 API 파라미터 두 개로 풀어준다.
@@ -89,13 +100,14 @@ function commentStrategyParams(strategy: "rotation" | "updated" | "added") {
   };
 }
 
-type NeighborTab = "overview" | "request" | "like" | "comment";
+type NeighborTab = "overview" | "request" | "like" | "comment" | "cleanup";
 
 const NEIGHBOR_TABS: { key: NeighborTab; label: string; description: string }[] = [
   { key: "overview", label: "개요", description: "키워드와 오늘 상태" },
   { key: "request", label: "신청", description: "서로이웃 신청" },
   { key: "like", label: "하트", description: "이웃/검색 하트" },
   { key: "comment", label: "댓글", description: "이웃/검색 댓글" },
+  { key: "cleanup", label: "이웃정리", description: "보낸신청·활동 없는 이웃" },
 ];
 
 export default function NeighborsPage() {
@@ -152,6 +164,11 @@ export default function NeighborsPage() {
     DEFAULT_COMMENT_INTERVAL_SECONDS
   );
   const [searchCommentHeaded, setSearchCommentHeaded] = usePersistedState("neighbors.searchCommentHeaded", false);
+  // 보낸신청 정리 — 기준일(며칠 넘은 신청)·한 번에 최대 인원·쪽 사이 간격.
+  const [cleanupMinAgeDays, setCleanupMinAgeDays] = usePersistedState("neighbors.cleanupMinAgeDays", DEFAULT_CLEANUP_MIN_AGE_DAYS);
+  const [cleanupMaxCount, setCleanupMaxCount] = usePersistedState("neighbors.cleanupMaxCount", DEFAULT_CLEANUP_MAX_COUNT);
+  const [cleanupInterval, setCleanupInterval] = usePersistedState("neighbors.cleanupInterval", DEFAULT_CLEANUP_INTERVAL_SECONDS);
+  const [cleanupHeaded, setCleanupHeaded] = usePersistedState("neighbors.cleanupHeaded", false);
 
   // ── 서버 상태 (오늘 신청 누적·실행 중 자동화·수락률) ──
   const [status, setStatus] = useState<NeighborStatus | null>(null);
@@ -184,6 +201,7 @@ export default function NeighborsPage() {
   const [searchLikeProgress, setSearchLikeProgress] = useState({ liked: 0, alreadyLiked: 0, skipped: 0, failed: 0 });
   const [commentProgress, setCommentProgress] = useState({ commented: 0, noNewPost: 0, skipped: 0, failed: 0 });
   const [searchCommentProgress, setSearchCommentProgress] = useState({ commented: 0, skipped: 0, failed: 0 });
+  const [cleanupProgress, setCleanupProgress] = useState({ withdrawn: 0 });
 
   // ── 자동화 스트림 훅 (5종) ──
   const request = useAutomation({
@@ -289,9 +307,28 @@ export default function NeighborsPage() {
     formatLog: commentLogFormatter,
   });
 
+  const cleanup = useAutomation({
+    endpoint: "/api/neighbors/request-cleanup",
+    onReset: () => setCleanupProgress({ withdrawn: 0 }),
+    onEvent: (type, data) => {
+      if (type === "result" && String(data.status) === "withdrawn") {
+        setCleanupProgress((prev) => ({ withdrawn: prev.withdrawn + 1 }));
+      }
+      if (type === "done" || type === "error" || type === "cancelled") refreshStatus();
+    },
+    formatLog: (type, data) => {
+      if (type === "step") return `단계: ${data.message}`;
+      if (type === "result") return `취소: ${data.message}`;
+      if (type === "error") return `오류: ${data.message}`;
+      if (type === "cancelled") return "진행 취소됨";
+      if (type === "done") return "작업 완료";
+      return null;
+    },
+  });
+
   // 다른 자동화가 실행 중이면 시작 버튼 비활성 (서버 가드의 UI 반영).
   const anyLocalRunning =
-    request.running || feedLike.running || searchLike.running || comment.running || searchComment.running;
+    request.running || feedLike.running || searchLike.running || comment.running || searchComment.running || cleanup.running;
   const serverRunning = Boolean(status?.runningKind);
   const blocked = anyLocalRunning || serverRunning;
   const blockedReason = status?.runningLabel
@@ -474,6 +511,11 @@ export default function NeighborsPage() {
       groupName: selectedGroup,
       messages: requestMessages,
     },
+    "neighbor-request-cleanup": {
+      minAgeDays: cleanupMinAgeDays,
+      maxCount: cleanupMaxCount,
+      intervalSeconds: cleanupInterval,
+    },
   };
 
   async function saveSchedule(kind: ScheduleKind) {
@@ -549,6 +591,10 @@ export default function NeighborsPage() {
         if (p.targetOrder === "rotation") setCommentStrategy("rotation");
         else if (p.targetOrder === "list") setCommentStrategy(p.sortType === "added" ? "added" : "updated");
       }
+    } else if (kind === "neighbor-request-cleanup") {
+      number("minAgeDays", "neighbors.cleanupMinAgeDays", setCleanupMinAgeDays);
+      number("maxCount", "neighbors.cleanupMaxCount", setCleanupMaxCount);
+      number("intervalSeconds", "neighbors.cleanupInterval", setCleanupInterval);
     } else {
       number("visitCount", "neighbors.searchCommentVisitCount.v2", setSearchCommentVisitCount);
       number("intervalSeconds", "neighbors.searchCommentInterval", setSearchCommentInterval);
@@ -608,7 +654,11 @@ export default function NeighborsPage() {
   }, [autoSaveSignature]);
 
   // 각 패널에 들어가는 자동실행 설정 박스.
-  function autoRunBox(kind: ScheduleKind, accent: string, opts?: { keyword?: boolean; extraNote?: string }) {
+  function autoRunBox(
+    kind: ScheduleKind,
+    accent: string,
+    opts?: { keyword?: boolean; extraNote?: string; followsLabel?: string; exactCount?: { unit: string } }
+  ) {
     const s = schedules?.[kind];
     const confirmed = confirmedSchedules?.[kind];
     if (!s || !confirmed) return <p className="text-xs text-zinc-500">서버 설정을 확인한 뒤 변경할 수 있습니다.</p>;
@@ -631,6 +681,8 @@ export default function NeighborsPage() {
         runs={scheduleRuns[kind]}
         today={confirmed.today ?? null}
         effective={confirmed.effective ?? null}
+        followsLabel={opts?.followsLabel}
+        exactCount={opts?.exactCount}
       />
     );
   }
@@ -1272,11 +1324,125 @@ export default function NeighborsPage() {
           </div>
           </div>
           )}
+
+          {activeTab === "cleanup" && (
+          <div className="grid items-start gap-6 lg:grid-cols-2 [&>section]:min-w-0">
+            <Panel
+              icon={<UserMinus className="h-5 w-5" />}
+              title="보낸 서로이웃 신청 정리"
+              description="오래 수락되지 않은 보낸신청을 오래된 것부터 취소합니다. 보낸신청도 내 이웃 5,000명 한도에 들어갑니다."
+            >
+              <div className="grid gap-5">
+                <div className="grid gap-4 md:grid-cols-3">
+                  <NumberField label="이보다 오래된 신청" value={cleanupMinAgeDays} min={1} max={365} onChange={setCleanupMinAgeDays} suffix="일" />
+                  <NumberField label="한 번에 최대" value={cleanupMaxCount} min={1} max={2000} onChange={setCleanupMaxCount} suffix="명" />
+                  <NumberField label="쪽 사이 간격" value={cleanupInterval} min={0} onChange={setCleanupInterval} suffix="초" />
+                </div>
+
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300">
+                  <div>
+                    보낸신청{" "}
+                    {status?.requestCleanup?.snapshot ? (
+                      <>
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">약 {status.requestCleanup.snapshot.total.toLocaleString()}건</span>
+                        {status.requestCleanup.snapshot.oldestDate && ` · 가장 오래된 신청 ${status.requestCleanup.snapshot.oldestDate}`}
+                        {` · ${localDateTime(status.requestCleanup.snapshot.checkedAt)} 확인`}
+                      </>
+                    ) : (
+                      "규모는 첫 실행 때 확인합니다"
+                    )}
+                  </div>
+                  <div className="mt-1">
+                    취소한 신청{" "}
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">{(status?.requestCleanup?.cancelled ?? 0).toLocaleString()}명</span>
+                    {" "}— 서로이웃 신청은 이 아이디들에게 다시 신청하지 않습니다.
+                  </div>
+                </div>
+
+                <CheckboxField
+                  checked={cleanupHeaded}
+                  onChange={setCleanupHeaded}
+                  accent="accent-rose-600"
+                  title="브라우저 화면 표시"
+                  description="취소 과정을 직접 확인합니다."
+                />
+
+                {autoRunBox("neighbor-request-cleanup", "accent-rose-600", {
+                  followsLabel: "서로이웃 신청",
+                  exactCount: { unit: "명" },
+                  extraNote:
+                    "서로이웃 신청과 같은 시각(오늘 지연 포함)에 먼저 돌고, 끝나면 신청이 이어서 돕니다. 신청 자동실행이 꺼져 있어도 이 시각에 돕니다. 휴식일 없음.",
+                })}
+
+                <div className="flex flex-col justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="text-sm">
+                    <div className="font-semibold">수동 정리 계획</div>
+                    <div className="mt-1 text-xs text-zinc-500">
+                      {cleanupMinAgeDays}일 넘은 신청을 오래된 것부터 최대 {cleanupMaxCount}명 · 가장 오래된 쪽에서 한 쪽씩 일괄 취소 · 쪽 사이 {intervalRangeLabel(cleanupInterval, INTERVAL_JITTER_MS)}
+                    </div>
+                  </div>
+                  <RunButton
+                    running={cleanup.running}
+                    onStart={() => {
+                      cleanup.start({
+                        minAgeDays: cleanupMinAgeDays,
+                        maxCount: cleanupMaxCount,
+                        intervalSeconds: cleanupInterval,
+                        headed: cleanupHeaded,
+                      });
+                      refreshStatus();
+                    }}
+                    onCancel={cleanup.cancel}
+                    idleText="보낸신청 정리 시작"
+                    runningText="보낸신청 정리 진행 중"
+                    colorClass="bg-rose-600"
+                    {...disabledFor(cleanup.running)}
+                  />
+                </div>
+                {(cleanup.running || cleanup.logs.length > 0) && (
+                  <div>
+                    <ProgressBoard
+                      doneLabel="취소"
+                      done={cleanupProgress.withdrawn}
+                      target={cleanupMaxCount}
+                      plan={cleanup.plan}
+                      wait={cleanup.wait}
+                      barClass="bg-rose-500"
+                      stats={[{ label: "신청 취소", value: cleanupProgress.withdrawn, tone: "red" }]}
+                    />
+                    <LogViewer title="정리 진행 로그" logs={cleanup.logs} notice={cleanup.notice} connection={cleanup.connection} />
+                  </div>
+                )}
+              </div>
+            </Panel>
+
+            <Panel
+              icon={<UserX className="h-5 w-5" />}
+              title="활동 없는 서로이웃 정리"
+              description="서로이웃 중 최근 글이 오래된 이웃을 서로이웃 취소합니다."
+            >
+              <div className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-4 text-sm text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950/60">
+                <div className="font-semibold text-zinc-700 dark:text-zinc-200">준비 중</div>
+                <p className="mt-1 text-xs leading-relaxed">
+                  기준(마지막 글이 며칠 지났는지)과 하루 정리 인원을 정해 서로이웃을 취소하는 기능이 들어갈 자리입니다. 아직 동작하지 않습니다.
+                </p>
+              </div>
+            </Panel>
+          </div>
+          )}
           </div>
         </section>
       </main>
     </div>
   );
+}
+
+// ISO 시각 → 화면 시간대 기준 "YYYY-MM-DD HH:MM".
+function localDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function NeighborTabNav({ active, onChange }: { active: NeighborTab; onChange: (tab: NeighborTab) => void }) {

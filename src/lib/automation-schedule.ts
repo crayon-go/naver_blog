@@ -35,6 +35,12 @@ import { runSearchLikes } from "./naver-search-like";
 import { runNeighborComments } from "./naver-neighbor-comment";
 import { DEFAULT_FRESH_SHARE, normalizeFreshShare } from "./neighbor-comment-rotation";
 import { runSearchComments } from "./naver-search-comment";
+import {
+  DEFAULT_CLEANUP_INTERVAL_SECONDS,
+  DEFAULT_CLEANUP_MAX_COUNT,
+  DEFAULT_CLEANUP_MIN_AGE_DAYS,
+  runSentRequestCleanup,
+} from "./naver-sent-request-cleanup";
 import { missedWhileServerDown } from "./ticker-boot";
 import { currentAccountKey, forEachAccount } from "./account-context";
 import { currentNaverBlocker } from "./naver-operation-lock";
@@ -51,13 +57,23 @@ import {
 const START_OFFSET_MAX_MIN = 20;
 const REST_DAY_PROBABILITY = 1 / 7;
 
+// 보낸신청 정리는 서로이웃 신청 바로 앞에 돈다(2026-10-05 사용자 요청) — 오래된 미수락 신청을 비워
+// 5,000명 한도에 자리를 만든 뒤 신청이 이어서 돈다. 실행 시각은 따로 두지 않고 신청의 기준 시각과
+// 오늘 지연을 그대로 따른다(withRequestTiming). 순서가 곧 출발 순서다 — tick은 한 번에 하나만 출발시키고
+// 이 배열 순서대로 보므로, 같은 시각이면 정리가 먼저 떠나고 신청은 정리가 끝난 다음 tick에 떠난다.
+export const REQUEST_CLEANUP_KIND = "neighbor-request-cleanup" satisfies NeighborJobKind;
+
 export const SCHEDULE_KINDS: NeighborJobKind[] = [
   "neighbor-feed-like",
   "neighbor-search-like",
   "neighbor-comment",
   "neighbor-search-comment",
+  REQUEST_CLEANUP_KIND,
   "neighbor-request",
 ];
+
+// 휴식일 추첨 대상 — 정리는 사람 패턴을 흉내 낼 활동이 아니라 한도 관리라 쉬지 않는다.
+const REST_KINDS: NeighborJobKind[] = SCHEDULE_KINDS.filter((kind) => kind !== REQUEST_CLEANUP_KIND);
 
 // 실행 직전 키워드를 자동 선정하는 kind — 검색 기반 2종 + 서로이웃 신청.
 // 신청도 매일 같은 키워드로 돌면 같은 블로그 집단만 반복 탐색하므로 실행마다 새로 뽑는다.
@@ -90,6 +106,8 @@ const DEFAULT_HOUR: Record<NeighborJobKind, number> = {
   "neighbor-comment": 14,
   "neighbor-search-comment": 16,
   "neighbor-request": 19,
+  // 실제로는 서로이웃 신청 시각을 따른다(withRequestTiming).
+  "neighbor-request-cleanup": 19,
 };
 
 function scheduleKey(kind: NeighborJobKind): string {
@@ -113,11 +131,11 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
     dayPlanOffsetMin: 0,
     dayPlanRest: false,
   };
-  if (!row) return defaults;
+  if (!row) return kind === REQUEST_CLEANUP_KIND ? withRequestTiming(defaults) : defaults;
   try {
     const parsed = JSON.parse(row.value) as Partial<AutomationSchedule>;
     const params = parsed.params && typeof parsed.params === "object" ? parsed.params : {};
-    return {
+    const schedule: AutomationSchedule = {
       ...defaults,
       enabled: parsed.enabled === true,
       hour: clampInt(parsed.hour, 0, 23, defaults.hour),
@@ -130,9 +148,24 @@ export function getSchedule(kind: NeighborJobKind): AutomationSchedule {
       dayPlanOffsetMin: clampInt(parsed.dayPlanOffsetMin, 0, START_OFFSET_MAX_MIN, 0),
       dayPlanRest: parsed.dayPlanRest === true,
     };
+    return kind === REQUEST_CLEANUP_KIND ? withRequestTiming(schedule) : schedule;
   } catch {
-    return defaults;
+    return kind === REQUEST_CLEANUP_KIND ? withRequestTiming(defaults) : defaults;
   }
+}
+
+// 보낸신청 정리의 시각·오늘 계획은 서로이웃 신청 것을 그대로 쓴다 — 신청 시각을 바꾸면 정리도 따라간다.
+// 휴식은 따르지 않는다(신청이 쉬는 날에도 한도 정리는 한다).
+function withRequestTiming(schedule: AutomationSchedule): AutomationSchedule {
+  const request = getSchedule("neighbor-request");
+  return {
+    ...schedule,
+    hour: request.hour,
+    minute: request.minute,
+    dayPlanDate: request.dayPlanDate,
+    dayPlanOffsetMin: request.dayPlanOffsetMin,
+    dayPlanRest: false,
+  };
 }
 
 // 신청 메시지는 계정별 스케줄이 아니라 전 계정 공용 목록에서 읽는다(2026-09-30).
@@ -150,6 +183,11 @@ export function saveSchedule(
 ): AutomationSchedule {
   const current = getSchedule(kind);
   const next = { ...current, ...patch, kind };
+  if (kind === REQUEST_CLEANUP_KIND) {
+    // 시각은 서로이웃 신청 것을 따른다 — 화면이 보낸 시각은 쓰지 않는다.
+    next.hour = current.hour;
+    next.minute = current.minute;
+  }
   // 켠 날은 건너뛴다 — tick 가드가 "설정 시각이 지났고 오늘 아직 안 돌았으면 실행"이라
   // 시각이 지난 뒤에 켜면 밀린 몫으로 보고 즉시 돌아버린다(2026-09-04 사용자 요청).
   // 켜는 순간 오늘을 소진 처리해 다음날 설정 시각부터 돌게 한다. 수동 '지금 실행'은 이 가드와 무관.
@@ -191,6 +229,7 @@ export const SCHEDULE_COUNT_PARAM: Record<NeighborJobKind, { key: string; fallba
   "neighbor-search-like": { key: "targetCount", fallback: 20 },
   "neighbor-comment": { key: "visitCount", fallback: 10 },
   "neighbor-search-comment": { key: "visitCount", fallback: 5 },
+  "neighbor-request-cleanup": { key: "maxCount", fallback: DEFAULT_CLEANUP_MAX_COUNT },
 };
 export const SCHEDULE_COUNT_SPREAD = TARGET_COUNT_SPREAD;
 
@@ -201,6 +240,7 @@ export const SCHEDULE_INTERVAL_FALLBACK: Record<NeighborJobKind, number> = {
   "neighbor-search-like": DEFAULT_LIKE_INTERVAL_SECONDS,
   "neighbor-comment": DEFAULT_COMMENT_INTERVAL_SECONDS,
   "neighbor-search-comment": DEFAULT_COMMENT_INTERVAL_SECONDS,
+  "neighbor-request-cleanup": DEFAULT_CLEANUP_INTERVAL_SECONDS,
 };
 
 // 자동실행이 러너에 넘기는 간격(초) = UI 설정값 그대로. 러너가 매 대기마다 0~10초를 얹는다.
@@ -240,6 +280,8 @@ export function describeSchedule(schedule: AutomationSchedule, now: Date = new D
   const planned = schedule.dayPlanDate === today;
   const plannedMinutes = plannedStartMinutes(schedule);
   const countBase = baseTargetCount(schedule.kind, schedule.params);
+  // 정리 인원은 상한이라 ±5 랜덤을 얹지 않는다(runScheduledAutomation과 같은 규칙).
+  const countSpread = schedule.kind === REQUEST_CLEANUP_KIND ? 0 : SCHEDULE_COUNT_SPREAD;
   const intervalConfigured = effectiveIntervalSeconds(schedule.kind, schedule.params.intervalSeconds);
   return {
     ...schedule,
@@ -253,8 +295,8 @@ export function describeSchedule(schedule: AutomationSchedule, now: Date = new D
     effective: {
       countKey: SCHEDULE_COUNT_PARAM[schedule.kind].key,
       countBase,
-      countMin: Math.max(1, countBase - SCHEDULE_COUNT_SPREAD),
-      countMax: countBase + SCHEDULE_COUNT_SPREAD,
+      countMin: Math.max(1, countBase - countSpread),
+      countMax: countBase + countSpread,
       intervalConfigured,
       intervalJitterSeconds: INTERVAL_JITTER_MS / 1000,
     },
@@ -326,9 +368,15 @@ async function tickSchedules() {
     if (schedule.lastRunDate === today) continue;
 
     // 오늘의 계획(랜덤 지연·휴식일)이 없으면 지금 뽑는다 — 하루 한 번, 날짜 단위로 고정.
+    // 보낸신청 정리는 서로이웃 신청의 계획을 따르므로 신청 쪽 계획을 뽑는다.
     if (schedule.dayPlanDate !== today) {
-      schedule = planToday(schedule, today);
-      if (schedule.dayPlanRest) continue;
+      if (kind === REQUEST_CLEANUP_KIND) {
+        planToday(getSchedule("neighbor-request"), today);
+        schedule = getSchedule(kind);
+      } else {
+        schedule = planToday(schedule, today);
+        if (schedule.dayPlanRest) continue;
+      }
     }
     if (schedule.dayPlanRest) continue;
     const plannedMinutes = plannedStartMinutes(schedule);
@@ -365,7 +413,7 @@ const REST_PICK_KEY = "automation_rest_pick";
 export function pickRestKind(random: () => number = Math.random): NeighborJobKind | null {
   const r = random();
   const slot = Math.floor(r / REST_DAY_PROBABILITY);
-  return slot < SCHEDULE_KINDS.length ? SCHEDULE_KINDS[slot] : null;
+  return slot < REST_KINDS.length ? REST_KINDS[slot] : null;
 }
 
 function restKindFor(today: string): NeighborJobKind | null {
@@ -378,7 +426,7 @@ function restKindFor(today: string): NeighborJobKind | null {
   } catch {
     // 깨진 값은 새로 뽑는다.
   }
-  const already = SCHEDULE_KINDS.find((k) => {
+  const already = REST_KINDS.find((k) => {
     const s = getSchedule(k);
     return s.dayPlanDate === today && s.dayPlanRest;
   });
@@ -432,7 +480,8 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
   // 목표 수(신청 수·하트 수·방문 수)는 매일 같은 숫자로 돌지 않도록 ±5 랜덤화 — 5종 공통.
   const counter = SCHEDULE_COUNT_PARAM[kind];
   const targetBase = baseTargetCount(kind, params);
-  params[counter.key] = randomizedTargetCount(targetBase, SCHEDULE_COUNT_SPREAD);
+  // 보낸신청 정리 인원은 사용자가 정한 상한이라 그대로 쓴다.
+  params[counter.key] = kind === REQUEST_CLEANUP_KIND ? targetBase : randomizedTargetCount(targetBase, SCHEDULE_COUNT_SPREAD);
   // 간격은 여기서 한 번 정규화 — 러너와 시작 로그(detail)가 같은 값을 본다.
   params.intervalSeconds = effectiveIntervalSeconds(kind, params.intervalSeconds);
 
@@ -495,7 +544,7 @@ function runScheduleJob(
     };
     const result = startNeighborJob(kind, async (job, signal) => {
       const onEvent = (event: { type: string }) => emitProgress(job, event.type, event);
-      emitTargetPlan(job, target, targetBase, kind === "neighbor-request" ? "명" : "개");
+      emitTargetPlan(job, target, targetBase, kind === "neighbor-request" || kind === REQUEST_CLEANUP_KIND ? "명" : "개");
       switch (kind) {
         case "neighbor-request":
           return runNeighborRequests({
@@ -544,6 +593,14 @@ function runScheduleJob(
             keyword: String(params.keyword ?? ""),
             // 개수는 사용자가 정한다(2026-07-10 상한 제거). 기본 5는 유지(검색 댓글은 스팸 시그니처가 큼).
             visitCount: Number(params.visitCount ?? 5),
+            intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
+            signal,
+            onEvent,
+          });
+        case "neighbor-request-cleanup":
+          return runSentRequestCleanup({
+            minAgeDays: Number(params.minAgeDays ?? DEFAULT_CLEANUP_MIN_AGE_DAYS),
+            maxCount: Number(params.maxCount ?? DEFAULT_CLEANUP_MAX_COUNT),
             intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
             onEvent,

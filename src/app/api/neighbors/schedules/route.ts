@@ -8,9 +8,9 @@ import type { NeighborJobKind } from "@/lib/job-registry";
 export const dynamic = "force-dynamic";
 
 // 이웃 자동화 자동실행 스케줄 — 자동화별 {enabled, hour, minute, params}.
-//   GET — 5종 전체 조회 (last_run_date·자동 선정 키워드·최근 실행 이력 포함)
+//   GET — 이웃 자동화 전체 조회 (last_run_date·자동 선정 키워드·최근 실행 이력 포함)
 //         + 오늘 실제 시작 예정 시각·실제 적용 간격·목표 범위(today/effective)
-//         + 글 발행(자동 운전) 상태 — 메인 '자동실행 현황' 패널이 6종을 한 번에 읽는다.
+//         + 글 발행(자동 운전) 상태 — 메인 '자동실행 현황' 패널이 전부 한 번에 읽는다.
 //   PUT — 한 종류 갱신. params는 해당 패널 UI 설정의 스냅샷.
 async function handleGET() {
   return NextResponse.json({

@@ -434,6 +434,8 @@ export function AutoRunSettings({
   error,
   onRetry,
   onReload,
+  followsLabel,
+  exactCount,
 }: {
   enabled: boolean;
   hour: number;
@@ -460,6 +462,10 @@ export function AutoRunSettings({
   error?: string;
   onRetry: () => void;
   onReload: () => void;
+  // 시각을 다른 자동화에 맞춰 도는 종류(보낸신청 정리 → 서로이웃 신청) — 시각 선택 대신 이 안내를 보인다.
+  followsLabel?: string;
+  // 목표가 아니라 상한이라 ±5 랜덤을 얹지 않는 종류 — '실제 적용' 문구를 상한으로 보인다.
+  exactCount?: { unit: string };
 }) {
   const saving = saveState === "saving";
   return (
@@ -480,6 +486,11 @@ export function AutoRunSettings({
           />
           <span className="font-semibold">매일 자동실행</span>
         </label>
+        {followsLabel ? (
+          <div className="text-xs text-zinc-600 dark:text-zinc-300">
+            {followsLabel} 직전 · 기준 시각 {pad2(confirmed.hour)}:{pad2(confirmed.minute)}
+          </div>
+        ) : (
         <div className="flex items-center gap-1.5 text-xs">
           <span className="text-zinc-500">기준 시각</span>
           <select
@@ -503,6 +514,7 @@ export function AutoRunSettings({
             ))}
           </select>
         </div>
+        )}
       </div>
       <div className="mt-2 space-y-1 text-[12px] leading-snug text-zinc-500">
         {/* 서버 저장값은 화면 값과 다를 때(저장 대기·실패)만 보인다 — 평소엔 같은 값을 두 번 읽게 했다. */}
@@ -533,7 +545,12 @@ export function AutoRunSettings({
             {lastRunDate === today.date && " · 처리됨"}
           </div>
         )}
-        {effective ? (
+        {effective && exactCount ? (
+          <div>
+            실제 적용: 한 번에 최대 {effective.countBase}{exactCount.unit}
+            {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초(설정 +0~{effective.intervalJitterSeconds}초)
+          </div>
+        ) : effective ? (
           <div>
             실제 적용: 목표 {effective.countMin}~{effective.countMax}(설정 {effective.countBase} ±5)
             {" · "}간격 {effective.intervalConfigured}~{effective.intervalConfigured + effective.intervalJitterSeconds}초(설정 +0~{effective.intervalJitterSeconds}초)

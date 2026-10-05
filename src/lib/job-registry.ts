@@ -20,7 +20,8 @@ export type NeighborJobKind =
   | "neighbor-feed-like"
   | "neighbor-search-like"
   | "neighbor-comment"
-  | "neighbor-search-comment";
+  | "neighbor-search-comment"
+  | "neighbor-request-cleanup";
 export type JobStatus = "running" | "done" | "error" | "cancelled";
 
 export interface JobEvent {

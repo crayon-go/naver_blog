@@ -84,6 +84,8 @@ import {
   neighborJobKey,
   neighborJobLogLines,
   neighborSseResponse,
+  recordNeighborRequest,
+  requestedBlogIds,
   startNeighborJob,
 } from "../src/lib/neighbor-job";
 import { POST as regenerateDraftImage } from "../src/app/api/drafts/[id]/body-images/regenerate/route";
@@ -219,6 +221,13 @@ import { currentRunTrigger, runWithTrigger } from "../src/lib/run-trigger";
 import { collectPeerTopics } from "../src/lib/peer-topics";
 import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
 import { describeSchedule, effectiveIntervalSeconds, getSchedule, pickRestKind, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import {
+  cancelledRequestCount,
+  cleanupCutoffDate,
+  parseSentRequestDate,
+  pickRowsToCancel,
+  recordCancelledRequests,
+} from "../src/lib/naver-sent-request-cleanup";
 import { getSharedRequestMessages, setSharedRequestMessages } from "../src/lib/shared-request-messages";
 import { resolveGroupOverflow } from "../src/lib/naver-neighbor";
 
@@ -382,6 +391,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "automation-schedule: randomizes every kind's target count within ±5", fn: testRandomizedTargetCount },
   { name: "automation-schedule: describeSchedule exposes today's planned start and effective interval/target", fn: testDescribeSchedule },
   { name: "automation-schedule: at most one kind rests per day, each kind still 1/7", fn: testPickRestKind },
+  { name: "sent-request cleanup: picks old rows, records cancellations, follows request timing", fn: testSentRequestCleanup },
   { name: "neighbor-job: run log is readable while running and persisted on finish", fn: testNeighborRunLog },
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "naver-lock: shared lease exposes its own owner", fn: testSharedLeaseOwner },
@@ -6416,8 +6426,8 @@ async function testAutomationIntervalContract() {
   const schedule = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
   assert.equal(
     schedule.match(/intervalSeconds: effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/g)?.length,
-    5,
-    "자동실행 5종 모두 정규화된 간격을 넘겨야 한다"
+    6,
+    "자동실행 6종(보낸신청 정리 포함) 모두 정규화된 간격을 넘겨야 한다"
   );
   // 간격은 실행 전에 params에 한 번 정규화된다 — 러너와 시작 로그가 같은 값을 본다.
   assert.match(schedule, /params\.intervalSeconds = effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/);
@@ -6444,7 +6454,12 @@ async function testRandomizedTargetCount() {
   }
   // 실행 엔진이 실제로 랜덤화를 태우는지 소스 계약으로 고정.
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
-  assert.match(source, /params\[counter\.key\] = randomizedTargetCount\(/, "스케줄 실행이 목표 수를 랜덤화해야 한다");
+  // 보낸신청 정리만 예외 — 인원이 목표가 아니라 사용자가 정한 상한이다(2026-10-05).
+  assert.match(
+    source,
+    /params\[counter\.key\] = kind === REQUEST_CLEANUP_KIND \? targetBase : randomizedTargetCount\(/,
+    "스케줄 실행이 목표 수를 랜덤화해야 한다(보낸신청 정리 상한만 예외)"
+  );
 
   // 수동 실행도 같은 ±5 랜덤을 탄다(2026-09-25) — 5개 라우트 모두 randomizedTargetCount를 거쳐야 한다.
   for (const route of ["request", "like", "search-like", "comment", "search-comment"]) {
@@ -6494,11 +6509,84 @@ function testDescribeSchedule() {
 // 휴식일은 하루 최대 1종 — 5종이 서로 겹치지 않고, 종별 확률은 1/7 그대로(2026-10-01).
 async function testPickRestKind() {
   const picks = Array.from({ length: 7 }, (_, i) => pickRestKind(() => (i + 0.5) / 7));
-  assert.deepEqual(picks.slice(0, 5), SCHEDULE_KINDS, "7칸 중 5칸이 5종에 하나씩");
+  // 보낸신청 정리는 휴식일 추첨에서 빠진다 — 한도 관리라 쉬지 않는다(2026-10-05).
+  const restKinds = SCHEDULE_KINDS.filter((kind) => kind !== "neighbor-request-cleanup");
+  assert.equal(restKinds.length, 5);
+  assert.deepEqual(picks.slice(0, 5), restKinds, "7칸 중 5칸이 5종에 하나씩");
   assert.deepEqual(picks.slice(5), [null, null], "나머지 2칸은 아무도 안 쉰다");
   assert.equal(pickRestKind(() => 0.999999), null);
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/automation-schedule.ts"), "utf8");
   assert.match(source, /const rest = restKindFor\(today\) === schedule\.kind;/, "planToday는 계정 공용 휴식 선정을 따라야 한다");
+}
+
+// 보낸신청 정리(2026-10-05) — 화면 날짜 읽기·취소 대상 고르기·취소 기록(재신청 제외)·신청 시각 따라가기.
+async function testSentRequestCleanup() {
+  assert.equal(parseSentRequestDate("26.06.03."), "2026-06-03", "보낸신청 화면 실측 형식");
+  assert.equal(parseSentRequestDate(" 26.10.05 "), "2026-10-05");
+  assert.equal(parseSentRequestDate("2026-06-03"), null, "모르는 형식은 null — 날짜를 못 읽으면 아무것도 취소하지 않는다");
+  assert.equal(parseSentRequestDate("26.13.01."), null);
+  assert.equal(cleanupCutoffDate(45, new Date(2026, 9, 5, 9, 0)), "2026-08-21");
+
+  const rows = [
+    { blogId: "new_one", nickname: "", date: "2026-09-30" },
+    { blogId: "mid", nickname: "", date: "2026-08-21" },
+    { blogId: "oldest", nickname: "", date: "2026-06-03" },
+    { blogId: "old", nickname: "", date: "2026-07-01" },
+  ];
+  assert.deepEqual(
+    pickRowsToCancel(rows, "2026-08-21", 10).map((row) => row.blogId),
+    ["oldest", "old", "mid"],
+    "기준일(같은 날 포함) 이전만, 오래된 순"
+  );
+  assert.deepEqual(pickRowsToCancel(rows, "2026-08-21", 2).map((row) => row.blogId), ["oldest", "old"], "남은 인원만큼만");
+  assert.deepEqual(pickRowsToCancel(rows, "2026-05-01", 10), [], "기준보다 오래된 신청이 없으면 아무도 안 고른다");
+  assert.deepEqual(pickRowsToCancel(rows, "2026-08-21", 0), []);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "request-cleanup-"));
+  try {
+    await withEnv({
+      NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
+      NAVER_SESSION_DIR: path.join(dir, "session"),
+      NAVER_BACKUP_DIR: path.join(dir, "backups"),
+      NAVER_BLOG_ID: "main_blog",
+      NAVER_ACCOUNT_KEY: undefined,
+    }, () => {
+      recordNeighborRequest("tracked_blog", "생강 효능");
+      recordCancelledRequests([
+        { blogId: "tracked_blog", nickname: "", date: "2026-06-05" },
+        { blogId: "manual_blog", nickname: "", date: "2026-06-03" },
+      ]);
+      const row = (id: string) => db().prepare("SELECT status, keyword, requested_at FROM neighbor_request_history WHERE blog_id = ?").get(id) as
+        { status: string; keyword: string | null; requested_at: string };
+      assert.equal(row("tracked_blog").status, "cancelled");
+      assert.equal(row("tracked_blog").keyword, "생강 효능", "자동화가 보낸 신청은 키워드 통계를 그대로 둔다");
+      assert.equal(row("manual_blog").status, "cancelled", "기록에 없던 신청(직접 보낸 것)도 남긴다");
+      assert.equal(row("manual_blog").requested_at, "2026-06-03 00:00:00");
+      assert.equal(cancelledRequestCount(), 2);
+      const skip = requestedBlogIds();
+      assert.ok(skip.has("tracked_blog") && skip.has("manual_blog"), "취소한 아이디는 서로이웃 신청이 건너뛴다");
+
+      // 시각은 서로이웃 신청 것을 따른다 — 화면이 보낸 시각은 쓰지 않고, 신청 시각을 바꾸면 따라간다.
+      saveSchedule("neighbor-request", { hour: 8, minute: 15 });
+      const saved = saveSchedule("neighbor-request-cleanup", { enabled: false, hour: 3, minute: 40, params: { minAgeDays: 45, maxCount: 300 } });
+      assert.equal(saved.hour, 8);
+      assert.equal(saved.minute, 15);
+      saveSchedule("neighbor-request", { hour: 7, minute: 0, dayPlanDate: "2026-10-05", dayPlanOffsetMin: 12, dayPlanRest: true });
+      const cleanup = getSchedule("neighbor-request-cleanup");
+      assert.deepEqual([cleanup.hour, cleanup.minute, cleanup.dayPlanOffsetMin], [7, 0, 12], "오늘 지연까지 신청과 같다");
+      assert.equal(cleanup.dayPlanRest, false, "신청이 쉬는 날에도 정리는 한다");
+      const view = describeSchedule(cleanup, new Date(2026, 9, 5, 6, 0));
+      assert.equal(view.today.plannedAt, "07:12");
+      assert.deepEqual([view.effective.countMin, view.effective.countMax], [300, 300], "정리 인원은 상한이라 ±5 랜덤 없음");
+      assert.ok(
+        SCHEDULE_KINDS.indexOf("neighbor-request-cleanup") === SCHEDULE_KINDS.indexOf("neighbor-request") - 1,
+        "정리가 신청 바로 앞 — 같은 시각이면 정리가 먼저 출발한다"
+      );
+      closeDb();
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 // 실행 로그 — 진행 중엔 job 히스토리에서, 끝난 뒤엔 종료 로그 detail.log에서 같은 줄을 읽는다.

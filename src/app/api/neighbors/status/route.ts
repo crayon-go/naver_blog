@@ -7,6 +7,7 @@ import type { NeighborJobKind } from "@/lib/job-registry";
 import { logOperation } from "@/lib/operation-log";
 import { getNeighborActivitySummary } from "@/lib/neighbor-activity-summary";
 import { neighborRotationStatus } from "@/lib/neighbor-comment-rotation";
+import { cancelledRequestCount, getSentRequestSnapshot } from "@/lib/naver-sent-request-cleanup";
 import {
   naverConflictLabel,
   NEIGHBOR_SHARED_GROUP,
@@ -45,6 +46,8 @@ async function handleGET() {
     keywordStats,
     activitySummary: getNeighborActivitySummary(7),
     commentRotation: neighborRotationStatus(),
+    // 이웃정리 탭 — 취소해 다시 신청하지 않을 아이디 수와 마지막으로 본 보낸신청 규모.
+    requestCleanup: { cancelled: cancelledRequestCount(), snapshot: getSentRequestSnapshot() },
   });
 }
 

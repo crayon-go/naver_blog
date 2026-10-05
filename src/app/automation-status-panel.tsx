@@ -9,7 +9,7 @@ import { TARGET_COUNT_SPREAD } from "@/lib/automation-interval";
 import { cn } from "@/lib/utils";
 import { useUiPoll } from "./use-ui-poll";
 
-// 메인 페이지 "자동실행 현황" — 글 발행 + 이웃 자동화 5종을 표 한 줄씩, 칸 위치를 고정해 위아래로 비교한다.
+// 메인 페이지 "자동실행 현황" — 글 발행 + 이웃 자동화 6종을 표 한 줄씩, 칸 위치를 고정해 위아래로 비교한다.
 // 오늘 자동실행(예약 시각·오늘 상태 칩) | 마지막 실행(결과 칩·날짜·시작·종료·소요·성공/목표 막대·상세) |
 // 로그·중지. 로그는 행 아래로 펼치고 진행 중이면 5초마다 갱신.
 // 데이터는 이웃 페이지와 같은 GET /api/neighbors/schedules, 로그·중지는 /api/automation/runs.
@@ -52,6 +52,7 @@ const KIND_ORDER = [
   "neighbor-search-like",
   "neighbor-comment",
   "neighbor-search-comment",
+  "neighbor-request-cleanup",
   "neighbor-request",
 ] as const;
 
@@ -61,6 +62,7 @@ const KIND_LABELS: Record<string, string> = {
   "neighbor-search-like": "검색 하트",
   "neighbor-comment": "서로이웃 댓글",
   "neighbor-search-comment": "검색 글 댓글",
+  "neighbor-request-cleanup": "보낸신청 정리",
   "neighbor-request": "서로이웃 신청",
 };
 
@@ -140,7 +142,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
       <CardHeader className="pb-3">
         <div>
           <CardTitle>자동실행 현황</CardTitle>
-          <CardDescription>글 발행과 이웃 자동화 6종의 오늘 예정과 마지막 실행</CardDescription>
+          <CardDescription>글 발행과 이웃 자동화의 오늘 예정과 마지막 실행</CardDescription>
         </div>
         <div className="flex items-center gap-1.5">
           {error && <Badge tone="zinc">상태 미확인</Badge>}
@@ -150,7 +152,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
               진행 중 {runningCount}
             </Badge>
           )}
-          {loaded && <Badge tone={error ? "zinc" : enabledCount > 0 ? "emerald" : "zinc"}>{error ? "마지막 확인: " : ""}켜짐 {enabledCount}/6</Badge>}
+          {loaded && <Badge tone={error ? "zinc" : enabledCount > 0 ? "emerald" : "zinc"}>{error ? "마지막 확인: " : ""}켜짐 {enabledCount}/{KIND_ORDER.length + 1}</Badge>}
           <Link
             href={accountHref(account, "/neighbors")}
             className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"

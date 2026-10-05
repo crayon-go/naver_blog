@@ -45,6 +45,7 @@ const NEIGHBOR_KINDS: NeighborJobKind[] = [
   "neighbor-search-like",
   "neighbor-comment",
   "neighbor-search-comment",
+  "neighbor-request-cleanup",
 ];
 
 export function isNeighborKind(kind: string): kind is NeighborJobKind {
@@ -63,6 +64,7 @@ export function kindLabel(kind: NeighborJobKind): string {
     "neighbor-search-like": "검색 하트",
     "neighbor-comment": "서로이웃 댓글",
     "neighbor-search-comment": "검색 글 댓글",
+    "neighbor-request-cleanup": "보낸신청 정리",
   }[kind];
 }
 
@@ -273,7 +275,7 @@ export function formatNeighborEvent(ev: JobEvent): string | null {
   let text: string | null;
   switch (ev.type) {
     case "start": {
-      const target = detailNumber(data, ["limit", "targetCount", "visitCount"]);
+      const target = detailNumber(data, ["limit", "targetCount", "visitCount", "maxCount"]);
       text = `시작${data.keyword ? ` — 키워드 '${String(data.keyword)}'` : ""}${target != null ? ` · 목표 ${target}개` : ""}`;
       break;
     }
@@ -369,6 +371,7 @@ const RUN_SUCCESS_STATUS: Record<NeighborJobKind, string> = {
   "neighbor-search-like": "liked",
   "neighbor-comment": "commented",
   "neighbor-search-comment": "commented",
+  "neighbor-request-cleanup": "withdrawn",
 };
 
 function detailNumber(detail: Record<string, unknown>, keys: string[]): number | null {
@@ -382,7 +385,9 @@ function detailNumber(detail: Record<string, unknown>, keys: string[]): number |
 // 러너 summary(kind별 필드가 다름)를 사람이 읽는 개수 요약으로. 0인 항목은 생략하되 실패는 항상 표시.
 const SUMMARY_COUNT_LABELS: [key: string, label: string][] = [
   ["visited", "방문"],
+  ["pages", "쪽"],
   ["requested", "신청"],
+  ["withdrawn", "신청 취소"],
   ["liked", "하트"],
   ["commented", "댓글"],
   ["alreadyNeighbor", "이미 이웃"],
