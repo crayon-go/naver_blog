@@ -86,6 +86,9 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
   const autopilotRunning = autopilot?.runs?.[0]?.status === "running";
   const anyRunning =
     autopilotRunning || Object.values(runs).some((list) => list.some((run) => run.status === "running"));
+  // 예정 시각이 지났는데 아직 출발 못 한 줄에 "무엇을 기다리는지" 알려 주려고 — 같은 계정에서 도는 작업 이름.
+  const runningKind = autopilotRunning ? "autopilot" : KIND_ORDER.find((kind) => runs[kind]?.[0]?.status === "running");
+  const busyLabel = runningKind ? KIND_LABELS[runningKind] : null;
 
   const load = useUiPoll(async (signal) => {
     try {
@@ -204,6 +207,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
                       }}
                       runs={autopilot.runs}
                       stale={!!error}
+                      busyLabel={busyLabel}
                       onChanged={load}
                     />
                   )}
@@ -214,6 +218,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
                       schedule={schedules[kind]}
                       runs={runs[kind] ?? []}
                       stale={!!error}
+                      busyLabel={busyLabel}
                       onChanged={load}
                     />
                   ))}
@@ -235,12 +240,14 @@ function AutomationRow({
   schedule,
   runs,
   stale,
+  busyLabel,
   onChanged,
 }: {
   kind: string;
   schedule?: ScheduleInfo;
   runs: RunEntry[];
   stale: boolean;
+  busyLabel: string | null;
   onChanged: () => void;
 }) {
   const label = KIND_LABELS[kind] ?? kind;
@@ -277,7 +284,7 @@ function AutomationRow({
   const cell = "px-2 py-3 align-middle";
   const dim = stale && "opacity-50";
   const detail = lastRun ? runDetail(lastRun) : null;
-  const todayChip = todayState({ enabled, schedule, run: lastRun, running, stale, today });
+  const todayChip = todayState({ enabled, schedule, run: lastRun, running, stale, today, busyLabel });
 
   return (
     <>
@@ -519,6 +526,7 @@ function todayState({
   running,
   stale,
   today,
+  busyLabel,
 }: {
   enabled: boolean;
   schedule?: ScheduleInfo;
@@ -526,6 +534,7 @@ function todayState({
   running: boolean;
   stale: boolean;
   today: string;
+  busyLabel: string | null;
 }): { label: string; tone: ChipTone; title?: string; pulse?: boolean } | null {
   if (stale) return { label: "미확인", tone: "zinc" };
   if (running) return { label: "진행 중", tone: "amber", pulse: true };
@@ -541,10 +550,25 @@ function todayState({
       ? { label: "실행함", tone: "emerald", title: tomorrow }
       : { label: "오늘 없음", tone: "zinc", title: `오늘 추가 자동실행 없음 · ${tomorrow}` };
   }
+  // 예정 시각이 지났는데 아직 안 돌았으면 줄을 서 있는 것 — 네이버 작업은 모든 계정을 통틀어 한 번에 하나라
+  // 앞 작업이 끝나면 1분 안에 출발한다. "09:18 예정"을 그대로 두면 멈춘 것처럼 보인다(2026-10-05 사용자 지적).
+  // 화면은 30초마다 다시 읽으니 시각이 지나는 순간 이 칩으로 바뀐다.
+  const waiting = (plannedAt: string) => ({
+    label: "대기 중",
+    tone: "violet" as const,
+    title: `${plannedAt} 예정 시각 지남 · ${busyLabel ?? "앞선 네이버 작업"} 종료 후 1분 안에 시작`,
+  });
+  const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
   if (!plan) return { label: `${base} 예정`, tone: "violet", title: `오늘 기준 시각 ${base}` };
-  if (plan.plannedAt) return { label: `${plan.plannedAt} 예정`, tone: "violet", title: `기준 ${base} + 랜덤 지연` };
-  const endMinutes = (schedule.hour * 60 + schedule.minute + plan.offsetMaxMin) % (24 * 60);
+  if (plan.plannedAt) {
+    const [h, m] = plan.plannedAt.split(":").map(Number);
+    if (nowMinutes >= h * 60 + m) return waiting(plan.plannedAt);
+    return { label: `${plan.plannedAt} 예정`, tone: "violet", title: `기준 ${base} + 랜덤 지연` };
+  }
+  const endTotal = schedule.hour * 60 + schedule.minute + plan.offsetMaxMin;
+  const endMinutes = endTotal % (24 * 60);
   const end = `${pad2(Math.floor(endMinutes / 60))}:${pad2(endMinutes % 60)}`;
+  if (endTotal < 24 * 60 && nowMinutes > endTotal) return waiting(`${base}~${end}`);
   return { label: `${base}~${end}`, tone: "violet", title: `오늘 ${base}~${end} 사이 시작 예정` };
 }
 
