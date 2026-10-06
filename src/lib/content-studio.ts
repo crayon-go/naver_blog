@@ -305,6 +305,33 @@ export function textSimilarity(left: string, right: string): number {
   return Number((tokenScore * 0.45 + trigramScore * 0.55).toFixed(4));
 }
 
+// 제목 끝맺음 공식 — formulaSignature는 무엇을 다루는지(효능·방법·비교)를 보고, 이것은 어떻게 맺는지를 본다.
+// 2026-10-06 복기: "~인 줄 알았는데 아니었어요"가 호두방정 1주 5번, "~이렇게 달랐다"가 소담이 2주 8번
+// 나왔는데 이런 제목은 formulaSignature가 PLAIN이라 반복 감점에 한 번도 안 걸렸다.
+const TITLE_ENDING_FAMILIES: { id: string; pattern: RegExp }[] = [
+  { id: "오해반전", pattern: /줄\s*알았|아니었|알고\s*보니/ },
+  { id: "달라짐", pattern: /달랐|달라진|달라졌|달라질/ },
+  { id: "순서", pattern: /순서/ },
+  { id: "기준", pattern: /기준/ },
+  { id: "정리", pattern: /정리/ },
+];
+
+// 끝맺음 반복을 보는 범위 — 최근 몇 편 안에서 같은 맺음이 몰리는 것이 독자 눈에 띈다.
+export const TITLE_ENDING_RECENT = 10;
+
+export function titleEndingFamilies(value: string): string[] {
+  return TITLE_ENDING_FAMILIES.filter((family) => family.pattern.test(value)).map((family) => family.id);
+}
+
+/** 최근 TITLE_ENDING_RECENT편에서 2번 이상 쓴 끝맺음 — 생성 프롬프트가 피하라고 알려 주고, 채점이 감점한다. */
+export function overusedTitleEndings(recentTitles: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const title of recentTitles.slice(0, TITLE_ENDING_RECENT)) {
+    for (const id of titleEndingFamilies(title)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return [...counts].filter(([, n]) => n >= 2).map(([id]) => id);
+}
+
 export function formulaSignature(value: string): string {
   const text = normalizedText(value);
   const markers = [
@@ -413,6 +440,7 @@ export function scoreTitleCandidates(
   const queryTokens = tokens(context.primaryQuery);
   const angleStems = context.topicTitle ? topicAngleStems(context.topicTitle, context.primaryQuery) : [];
   const topicKey = normalizedDuplicateKey(context.topicTitle ?? "");
+  const overusedEndings = overusedTitleEndings(context.recentSnapshots.map((item) => item.title));
   return candidates.map((candidate) => {
     const reasons: string[] = [];
     const rejectionReasons: string[] = [];
@@ -455,6 +483,8 @@ export function scoreTitleCandidates(
     // 공식 표지가 하나도 없는 제목(PLAIN)은 반복할 공식이 없다 — 최근 30건 중 하나만 PLAIN이어도 감점되던 것을 뺀다.
     const formulaRepeated = signature !== "PLAIN" && context.recentSnapshots.some((item) => formulaSignature(item.title) === signature);
     if (formulaRepeated) { score -= 12; reasons.push("recent formula -12"); }
+    const repeatedEndings = titleEndingFamilies(candidate.text).filter((id) => overusedEndings.includes(id));
+    if (repeatedEndings.length) { score -= 12; reasons.push(`recent ending ${repeatedEndings.join("+")} -12`); }
     if (/왜\s*좋을까.*찾는\s*이유|\d+대\s*\d+대.*찾는\s*이유/.test(candidate.text)) {
       score -= 14;
       reasons.push("generic formula -14");

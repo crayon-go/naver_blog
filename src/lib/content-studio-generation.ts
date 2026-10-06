@@ -2,8 +2,10 @@ import { anthropic, CONTENT_STUDIO_MODEL_ID } from "./anthropic";
 import {
   createContentStudioSelection,
   formulaSignature,
+  overusedTitleEndings,
   parseContentStudioXml,
   stripCanonicalGreeting,
+  titleEndingFamilies,
   type ContentStudioContext,
   type ContentStudioSelection,
 } from "./content-studio";
@@ -48,8 +50,10 @@ export function buildContentStudioCandidatePrompt(context: ContentStudioContext)
   const experience = context.experienceProfile;
   const recent = context.recentSnapshots.slice(0, 12).map((snapshot, index) => {
     const introStart = stripCanonicalGreeting(snapshot.intro).split("\n").find((line) => line.trim())?.trim() ?? "";
-    return `${index + 1}. title=${snapshot.title} | formula=${formulaSignature(snapshot.title)} | introStart=${introStart}`;
+    const ending = titleEndingFamilies(snapshot.title).join("+") || "-";
+    return `${index + 1}. title=${snapshot.title} | formula=${formulaSignature(snapshot.title)} | ending=${ending} | introStart=${introStart}`;
   });
+  const overusedEndings = overusedTitleEndings(context.recentSnapshots.map((snapshot) => snapshot.title));
   return `${context.editorialBrief ? `${context.editorialBrief}
 [편집 안전 우선 계약] 위 편집 브리프의 안전 규칙은 아래 경험 프로필, archetype, 1인칭 체험 요구보다 우선합니다. 실제 경험이 제공되지 않았다면 본인이나 가족의 만남, 대화, 건강 변화 등 사건을 지어내지 말고 일반적인 상황과 확인 기준으로 제목과 도입을 쓰세요.
 
@@ -81,7 +85,8 @@ intro 13개: ${INTRO_ARCHETYPES.join(", ")}
 - title 후보는 8~12개, intro 후보는 6~8개를 만드세요.
 - 대상 키워드(primary query)의 낱말은 절반 이상이 hook 또는 lead 어딘가에 그대로 들어가야 합니다(조사는 붙여도 됨). hook에 억지로 밀어 넣지 말고, 자연스럽지 않으면 lead에서 쓰세요.
 - hook은 홈피드 미리보기에 노출되는 유일한 문장입니다. 키워드를 되풀이하는 평서문("○○ 방법을 확인해봤습니다") 대신 반전·오해·궁금증을 만드는 한 줄을 쓰세요("~인 줄 알았는데", "~해서 당황했어요" 같은 결).
-- 제목에 '신호'·'신호들'은 증상·원인 글이 아니면 쓰지 마세요. 번역투·학술 용어("상실", "애도 반응") 대신 사람들이 검색창에 치는 일상어로 쓰세요.
+${overusedEndings.length ? `- 최근 제목에 이미 여러 번 쓴 끝맺음(ending: ${overusedEndings.join(", ")})은 이번 제목 후보에 쓰지 마세요. 오해반전="~인 줄 알았는데 아니었어요", 달라짐="~이렇게 달랐다/달라진 점" 같은 맺음입니다. 같은 공식으로 맺는 제목이 이어지면 양산 글처럼 보입니다.
+` : ""}- 제목에 '신호'·'신호들'은 증상·원인 글이 아니면 쓰지 마세요. 번역투·학술 용어("상실", "애도 반응") 대신 사람들이 검색창에 치는 일상어로 쓰세요.
 - 제목과 hook은 무겁고 우울한 쪽이 아니라 도움이 되는 쪽으로 여세요. 걱정을 키우는 문장보다 해결·요령을 예고하는 문장이 좋습니다.
 ${context.topicTitle ? `- 제목은 topic title의 핵심(키워드 말고 무엇을·어떤 조건에서·무엇이 궁금한지)을 지키세요. 예: "침구 세탁 온도와 주기"가 주제면 그 내용이 제목에 있어야 합니다.
 - 경험 프로필의 장면(출장·숙소·여행 등)이 topic title에 없으면 제목에 넣지 마세요. 경험은 본문 장면에서만 씁니다.

@@ -166,6 +166,7 @@ import {
   createContentStudioSelection,
   extractBodyIntro,
   formulaSignature,
+  titleEndingFamilies,
   parseContentStudioXml,
   replaceBodyIntro,
   scoreIntroCandidates,
@@ -256,6 +257,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "migrations: rolls back v3 while preserving an existing v2", fn: testMigrationVersion3Rollback },
   { name: "migrations: rejects a future schema version", fn: testMigrationFutureVersion },
   { name: "migrations: v6 reclassifies form views out of write and real writes into it", fn: testMigrationActivityReclassify },
+  { name: "migrations: v7 moves like-count lookups out of write", fn: testMigrationActivityLikeLookup },
   { name: "migrations: rejects a version gap", fn: testMigrationVersionGap },
   { name: "migrations: rejects a malformed recorded schema", fn: testMigrationSchemaContract },
   { name: "migrations: validates recorded v2 CHECK and NOT NULL contracts", fn: testMigrationVersion2Contracts },
@@ -263,6 +265,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "scheduler: skips past slots and keeps 10-minute grid", fn: testSchedulerSlots },
   { name: "scheduler: spreads 6 posts across windows with a 60-minute floor", fn: testSchedulerSixPerDay },
   { name: "scheduler: fills gaps left by existing late reservations", fn: testSchedulerRespectsExistingTimes },
+  { name: "scheduler: keeps away from other accounts' reservations without dropping slots", fn: testSchedulerAvoidsOtherAccounts },
   { name: "scheduler: keeps categories distinct per day for per-category stock", fn: testSchedulerCategoryPerDay },
   { name: "markdown: extracts headings and splits intro/body blocks", fn: testMarkdownBlocks },
   { name: "markdown: renders naver-friendly HTML", fn: testMarkdownHtml },
@@ -525,7 +528,7 @@ async function testMigrationFreshDatabase() {
     migrateDatabase(conn, { beforeRecordVersion: (version) => recordedVersions.push(version) });
 
     const versions = conn.prepare("SELECT version, name FROM schema_migrations ORDER BY version").all();
-    assert.deepEqual(recordedVersions, [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(recordedVersions, [1, 2, 3, 4, 5, 6, 7]);
     assert.deepEqual(versions, [
       { version: 1, name: "baseline" },
       { version: 2, name: "content-blueprints" },
@@ -533,6 +536,7 @@ async function testMigrationFreshDatabase() {
       { version: 4, name: "naver-activity-and-incidents" },
       { version: 5, name: "naver-activity-trigger" },
       { version: 6, name: "naver-activity-reclassify" },
+      { version: 7, name: "naver-activity-like-lookup" },
     ]);
     const tables = conn
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -750,6 +754,7 @@ function testMigrationLegacyDatabase() {
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 4").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 5").get() as { count: number }).count, 1);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 6").get() as { count: number }).count, 1);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 7").get() as { count: number }).count, 1);
     assert.ok(tableColumnsForTest(conn, "naver_activity_log").includes("run_trigger"));
     assert.equal((conn.prepare("SELECT generation_choices FROM drafts WHERE id = 1").get() as { generation_choices: string | null }).generation_choices, null);
     assert.equal(tableExistsForTest(conn, "content_entities"), true);
@@ -782,7 +787,7 @@ function testMigrationVersion2Upgrade() {
     assert.deepEqual(draft, { title: "v2 draft", generation_choices: null });
     assert.deepEqual(
       conn.prepare("SELECT version FROM schema_migrations ORDER BY version").all(),
-      [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }]
+      [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }]
     );
   } finally {
     conn.close();
@@ -795,7 +800,7 @@ function testMigrationIdempotence() {
     conn.pragma("foreign_keys = ON");
     migrateDatabase(conn);
     migrateDatabase(conn);
-    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 6);
+    assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 7);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM settings WHERE key = 'daily_publish_count'").get() as { count: number }).count, 1);
   } finally {
     conn.close();
@@ -896,9 +901,9 @@ function testMigrationFutureVersion() {
         name TEXT NOT NULL,
         applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      INSERT INTO schema_migrations (version, name) VALUES (7, 'future');
+      INSERT INTO schema_migrations (version, name) VALUES (8, 'future');
     `);
-    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*6/);
+    assert.throws(() => migrateDatabase(conn), /미래 데이터베이스 버전.*7/);
     assert.equal(tableExistsForTest(conn, "topics"), false);
     assert.equal((conn.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get() as { count: number }).count, 1);
   } finally {
@@ -1004,7 +1009,7 @@ function testMigrationActivityReclassify() {
   try {
     conn.pragma("foreign_keys = ON");
     migrateDatabase(conn);
-    conn.exec(`DELETE FROM schema_migrations WHERE version = 6`);
+    conn.exec(`DELETE FROM schema_migrations WHERE version IN (6, 7)`);
     const insert = conn.prepare(
       "INSERT INTO naver_activity_log (module, kind, method, host, path, url) VALUES ('m', ?, ?, ?, ?, ?)"
     );
@@ -1029,12 +1034,37 @@ function testMigrationActivityReclassify() {
   }
 }
 
+function testMigrationActivityLikeLookup() {
+  const conn = new Database(":memory:");
+  try {
+    conn.pragma("foreign_keys = ON");
+    migrateDatabase(conn);
+    conn.exec(`DELETE FROM schema_migrations WHERE version = 7`);
+    const insert = conn.prepare(
+      "INSERT INTO naver_activity_log (module, kind, method, host, path, url) VALUES ('m', 'write', ?, ?, ?, ?)"
+    );
+    for (const [method, url] of [
+      ["GET", "https://apis.naver.com/blogserver/like/v1/search/contents?q=BLOG%5Bx_1%5D"],
+      ["POST", "https://apis.naver.com/blogserver/like/v1/services/BLOG/contents/abc"],
+      ["POST", "https://apis.naver.com/commentBox/cbox/web_naver_create_json.json?ticket=blog"],
+    ]) {
+      const u = new URL(url);
+      insert.run(method, u.host, `${u.host}${u.pathname}`, url);
+    }
+    migrateDatabase(conn);
+    const kinds = (conn.prepare("SELECT kind FROM naver_activity_log ORDER BY id").all() as { kind: string }[]).map((r) => r.kind);
+    assert.deepEqual(kinds, ["api", "write", "write"]);
+  } finally {
+    conn.close();
+  }
+}
+
 function downgradeTestDatabaseToVersion2(conn: Database.Database): void {
   conn.exec(`
     ALTER TABLE drafts DROP COLUMN generation_choices;
     DROP TABLE IF EXISTS naver_activity_log;
     DROP TABLE IF EXISTS naver_incidents;
-    DELETE FROM schema_migrations WHERE version IN (3, 4, 5, 6);
+    DELETE FROM schema_migrations WHERE version IN (3, 4, 5, 6, 7);
   `);
 }
 
@@ -1106,6 +1136,37 @@ function testSchedulerRespectsExistingTimes() {
         assert.ok(Math.abs(m - e) >= 60, `기존 ${e}분과 ${m}분이 ${Math.abs(m - e)}분 간격`);
       }
     }
+  }
+}
+
+// 2026-10-06: 계정마다 따로 고르다 11일간 6번 두 계정이 같은 분에 발행됐다.
+// 다른 계정 예약에서 30분 이상 떨어진 자리가 있으면 거기로, 없으면 가장 먼 자리로 — 건수는 그대로.
+function testSchedulerAvoidsOtherAccounts() {
+  const day = new Date(2026, 0, 2, 0, 0, 0, 0);
+  const early = new Date(2026, 0, 1, 6, 0, 0, 0);
+  const others = [7 * 60 + 40, 8 * 60 + 10, 11 * 60 + 30, 15 * 60 + 20, 19 * 60, 20 * 60 + 20];
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const slots = __testPickSlotsForDay(day, early, 6, [], 6, others);
+    assert.equal(slots.length, 6);
+    for (const slot of slots) {
+      const m = slot.scheduledAt.getHours() * 60 + slot.scheduledAt.getMinutes();
+      const nearest = Math.min(...others.map((o) => Math.abs(m - o)));
+      assert.ok(nearest >= 30, `다른 계정 예약과 ${nearest}분 간격: ${m}`);
+    }
+  }
+
+  // 창 전체가 다른 계정 예약으로 덮여도 슬롯을 버리지 않고, 같은 분은 피한다.
+  const crowded = Array.from({ length: 16 }, (_, i) => 7 * 60 + i * 10); // 07:00~09:30 10분마다
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const slots = __testPickSlotsForDay(day, early, 6, [], 6, crowded);
+    assert.equal(slots.length, 6);
+  }
+  // 출근 앞 구간(07:00~08:15)에서 다른 계정과 안 겹치는 자리는 07:50 하나 — 반드시 그 자리를 쓴다.
+  const sparse = [7 * 60, 7 * 60 + 10, 7 * 60 + 20, 7 * 60 + 30, 7 * 60 + 40, 8 * 60, 8 * 60 + 10];
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const minutes = __testPickSlotsForDay(day, early, 6, [], 6, sparse)
+      .map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
+    assert.ok(minutes.includes(7 * 60 + 50), `빈 자리를 못 씀: ${minutes.join(",")}`);
   }
 }
 
@@ -5206,6 +5267,21 @@ function testContentStudioScoring() {
   assert.equal(formulaSignature("루테인 아침 식후 섭취 기록"), "PLAIN");
   assert.ok(!plain.reasons.some((reason) => reason.includes("recent formula")));
   assert.ok(textSimilarity(titleInputs[2].text, titleInputs[3].text) > 0.5);
+  // 끝맺음 공식 반복 — PLAIN 제목이라도 최근 10편에 같은 맺음이 2번 이상이면 감점한다(2026-10-06).
+  const endingContext = contentStudioContext({
+    primaryQuery: "파스 붙이는 시간",
+    recentSnapshots: ["양배추효능, 많이 먹으면 다 좋은 줄 알았는데 아니었어요", "베란다창문청소, 물만 세게 뿌리면 되는 줄 알았는데 아니었어요"]
+      .map((title) => ({ ...context.recentSnapshots[0], title })),
+  });
+  assert.deepEqual(titleEndingFamilies("파스 붙이는 시간, 오래 붙일수록 낫는 줄 알았는데 아니었어요"), ["오해반전"]);
+  const [reversal, fresh] = scoreTitleCandidates([
+    { id: "reversal", text: "파스 붙이는 시간, 오래 붙일수록 낫는 줄 알았는데 아니었어요", archetype: "경험고백형" },
+    { id: "fresh", text: "파스 붙이는 시간, 하루 몇 시간까지 괜찮을까요", archetype: "경험고백형" },
+  ], endingContext);
+  assert.ok(reversal.reasons.some((reason) => reason.includes("recent ending 오해반전")));
+  assert.ok(!fresh.reasons.some((reason) => reason.includes("recent ending")));
+  assert.match(buildContentStudioCandidatePrompt(endingContext), /ending: 오해반전/);
+  assert.doesNotMatch(buildContentStudioCandidatePrompt(plainContext), /최근 제목에 이미 여러 번 쓴 끝맺음/);
   const englishIntent = scoreTitleCandidates([
     { id: "review", text: "루테인을 직접 먹어본 후기와 아쉬웠던 점", archetype: "경험고백형" },
   ], { ...context, intent: "review" });
@@ -6766,6 +6842,8 @@ function testNaverActivityClassification() {
     ["https://apis.naver.com/commentBox/cbox/web_naver_list_json.json?ticket=blog", "api", "GET", "api"],
     ["https://apis.naver.com/blogserver/like/v1/services/BLOG/contents/abc", "api", "POST", "write"],
     ["https://apis.naver.com/blogserver/like/v1/services/BLOG/contents/abc", "api", "OPTIONS", "api"],
+    // 공감 수 조회 — 글 화면을 열 때마다 나가는 읽기(2026-10-06: write의 60%가 이것이었다).
+    ["https://apis.naver.com/blogserver/like/v1/search/contents?suppress_response_codes=true&q=BLOG%5Bx_1%5D", "api", "GET", "api"],
     ["https://m.blog.naver.com/rego/BothBuddyInviteCompleteAsync.naver", "api", "POST", "write"],
     ["https://m.blog.naver.com/rego/BuddyAddCompleteAsync.naver", "api", "POST", "write"],
     ["https://m.blog.naver.com/rego/BothBuddyInviteValidationAsync.naver", "api", "POST", "api"],

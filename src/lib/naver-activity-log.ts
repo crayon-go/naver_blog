@@ -24,6 +24,11 @@
 //     쓰기 경로에 걸리는 요청은 리소스 종류를 가리지 않고 남긴다(종류는 note에 적는다).
 //   - 행마다 실행 주체(run_trigger: 수동·자동·CLI, run-trigger.ts)와 작업(job_kind: 네이버 작업 락의
 //     owner)을 자동으로 채운다. 호출부가 따로 넘기지 않아도 된다.
+//
+// 2026-10-06 수정(하루 복기 중 발견):
+//   - 공감 수 조회(apis.naver.com/blogserver/like/v1/search/contents, GET)는 글 화면·세션 확인·발행
+//     화면을 열 때마다 나가는 읽기인데 공감 API 패턴에 같이 걸려 write로 세졌다. 하트를 하나도 안 누른
+//     날도 write의 60%가 이것이었다(10-06 호두방정 230건 중 약 140건). 조회 경로는 쓰기에서 뺀다.
 
 import type { BrowserContext } from "playwright";
 import { db } from "./db";
@@ -67,7 +72,7 @@ const NOISE_HOST =
 // 폼 화면(BuddyAddForm·PostWriteForm)은 읽기다. 예전엔 이것들만 write로 세고 진짜 쓰기는 놓쳤다.
 const WRITE_PATHS: RegExp[] = [
   /^apis\.naver\.com\/commentBox\/cbox\/web_naver_create_json/i, // 댓글 등록
-  /^apis\.naver\.com\/blogserver\/like\/v1\//i, // 공감(하트) — naver-like-button.ts의 LIKE_API
+  /^apis\.naver\.com\/blogserver\/like\/v1\/(?!search\/)/i, // 공감(하트) — naver-like-button.ts의 LIKE_API. search/는 공감 수 조회(읽기)
   /\/rego\/(BothBuddyInviteComplete|BuddyAddComplete)Async\.naver/i, // 서로이웃·이웃 신청 완료
   /^blog\.naver\.com\/RabbitWrite\.naver/i, // 글 발행(예약 포함)
   /^admin\.blog\.naver\.com\/BuddyInvite(Multi)?Cancel\.naver/i, // 보낸 서로이웃 신청 취소

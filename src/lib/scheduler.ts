@@ -8,6 +8,10 @@
 //   - 같은 날 두 글은 최소 MIN_GAP_MIN 떨어진다.
 //   - 주 1일 휴무: 주차 해시로 정해지는 요일은 발행을 건너뛴다(매일 정속 발행의
 //     기계 패턴 완화 — 네이버 AI 양산 탐지 대응). 결정적이라 재실행에도 같은 날이 쉰다.
+//     계정마다 요일을 다르게 민다(2026-10-06) — 같은 IP의 계정들이 같은 날 함께 쉬지 않게.
+//   - 다른 계정의 예약 시각에서 CROSS_ACCOUNT_GAP_MIN 이상 떨어진 시각을 우선 고른다(2026-10-06).
+//     계정마다 따로 고르다 보니 11일간 6번 두 계정이 같은 분에 발행됐다. 피할 자리가 없으면
+//     가장 먼 시각을 쓴다 — 이것 때문에 발행 건수가 줄면 안 된다.
 //   - 예약은 항상 다음날부터 잡는다. 오늘 슬롯은 사용하지 않는다.
 //   - 그날 이미 잡힌 예약은 '실제 시각'을 점유로 보고 그 근처를 비운다.
 //     2026-09-10까지는 개수만 세어 앞 k개 구간을 버렸는데, 기존 예약이 늦은 시간에
@@ -20,6 +24,7 @@
 //      capacity에서 차감하고, 그만큼 앞 구간을 건너뛴다. 휴무일은 통째로 건너뛴다.
 //   3) 슬롯 ↔ 초안 1:1 매칭 → publish_schedules INSERT + topic.status='scheduled'
 
+import { currentAccountKeyOrNull, listAccounts, runWithAccount } from "./account-context";
 import { db, type AppSettings, getSettings } from "./db";
 import { PUBLISH_LEAD_TIME_MS, publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 
@@ -78,14 +83,53 @@ const WINDOW_FILL_ORDER = [0, 3, 1, 2, 0, 3, 3, 1, 2, 0];
 // 같은 날 두 글 사이 최소 간격. 09:00·09:30처럼 붙으면 한 번에 몰아 쓴 티가 난다.
 const MIN_GAP_MIN = 60;
 
+// 다른 계정 예약과 이만큼은 떨어뜨린다. 같은 계정 안의 간격(MIN_GAP_MIN)보다 느슨한 선호 기준이다.
+const CROSS_ACCOUNT_GAP_MIN = 30;
+
 // 주 1일 휴무 — ISO 주차 기반 해시로 월~일 중 하루를 결정적으로 고른다.
 // 랜덤이 아니라 결정적이어야 스케줄 재계산(재실행) 때 같은 날이 쉬어 이월이 안정적이다.
+// 계정 순서(listAccounts, 기본 계정 0)만큼 3일씩 민다 — 3과 7이 서로소라 7계정까지 요일이 안 겹친다.
 function isRestDay(day: Date): boolean {
   const oneJan = new Date(day.getFullYear(), 0, 1);
   const week = Math.floor(((day.getTime() - oneJan.getTime()) / 86_400_000 + oneJan.getDay()) / 7);
   // 주차·연도 해시 → 0~6. 주말(토=6,일=0)로 몰리지 않게 단순 mod로 분산.
-  const restDow = (week * 31 + day.getFullYear()) % 7;
+  const restDow = (week * 31 + day.getFullYear() + restDayShift()) % 7;
   return day.getDay() === restDow;
+}
+
+function restDayShift(): number {
+  const key = currentAccountKeyOrNull();
+  const index = key ? listAccounts().findIndex((account) => account.key === key) : 0;
+  return Math.max(0, index) * 3;
+}
+
+// 이 서버의 다른 계정들이 잡아 둔 예약 — 날짜별 실제 시각(분). 상대 DB를 못 읽으면 그 계정은 건너뛴다.
+function otherAccountMinutesByDay(since: string): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const self = currentAccountKeyOrNull();
+  for (const account of listAccounts()) {
+    if (account.key === self) continue;
+    try {
+      const rows = runWithAccount(account, () =>
+        db()
+          .prepare(
+            `SELECT scheduled_at FROM publish_schedules
+             WHERE status IN ('pending','processing','submitted','submitted_unverified')
+               AND scheduled_at >= ?`
+          )
+          .all(since) as { scheduled_at: string }[]
+      );
+      for (const row of rows) {
+        const d = new Date(row.scheduled_at);
+        const minutes = out.get(ymd(d)) ?? [];
+        minutes.push(d.getHours() * 60 + d.getMinutes());
+        out.set(ymd(d), minutes);
+      }
+    } catch (error) {
+      console.warn(`[scheduler] ${account.key} 예약 시각을 못 읽었습니다: ${String(error)}`);
+    }
+  }
+  return out;
 }
 
 export function nextPublishingDate(now: Date = new Date()): string {
@@ -319,13 +363,15 @@ function collectAvailableSlots(
 
   // 이미 잡힌 슬롯 (앞으로 발행 예정) — 날짜별 '실제 시각'(분). capacity 차감 + 간격 확보용.
   const existingByDay = new Map<string, number[]>();
+  const since = scope ? publishDayBounds(scope)[0] : now.toISOString();
   const existingRows = conn
     .prepare(
       `SELECT scheduled_at FROM publish_schedules
        WHERE status IN ('pending','processing','submitted','submitted_unverified')
          AND scheduled_at >= ?`
     )
-    .all(scope ? publishDayBounds(scope)[0] : now.toISOString()) as { scheduled_at: string }[];
+    .all(since) as { scheduled_at: string }[];
+  const othersByDay = otherAccountMinutesByDay(since);
   for (const row of existingRows) {
     const d = new Date(row.scheduled_at);
     const key = ymd(d);
@@ -346,7 +392,7 @@ function collectAvailableSlots(
     const earliestMinute = scope.targetDate === ymd(cutoff)
       ? (Math.floor((cutoff.getHours() * 60 + cutoff.getMinutes()) / MINUTE_GRID) + 1) * MINUTE_GRID
       : 0;
-    return pickSlotsForDay(day, now, cap, existing, Math.min(needed, Math.max(0, cap - existing.length)), earliestMinute);
+    return pickSlotsForDay(day, now, cap, existing, Math.min(needed, Math.max(0, cap - existing.length)), earliestMinute, othersByDay.get(scope.targetDate));
   }
 
   for (let dayOffset = 1; dayOffset <= MAX_LOOKAHEAD_DAYS && out.length < needed; dayOffset++) {
@@ -360,7 +406,7 @@ function collectAvailableSlots(
     const remaining = Math.max(0, cap - existing.length);
     if (remaining === 0) continue;
 
-    const slots = pickSlotsForDay(day, now, cap, existing, remaining);
+    const slots = pickSlotsForDay(day, now, cap, existing, remaining, undefined, othersByDay.get(key));
     for (const s of slots) {
       out.push(s);
       if (out.length >= needed) break;
@@ -373,13 +419,15 @@ function collectAvailableSlots(
 // existingMinutes: 이 날 이미 잡힌 예약의 실제 시각(분) — 그 근처는 비운다.
 // remaining: 이 날 새로 채울 수 있는 최대 개수(= capacity - existingMinutes.length).
 // 오늘이면 현재 시각이 이미 지난 구간도 건너뛴다.
+// otherAccountMinutes: 다른 계정의 이 날 예약 시각(분) — 가능하면 CROSS_ACCOUNT_GAP_MIN 밖에서 고른다.
 function pickSlotsForDay(
   day: Date,
   now: Date,
   capacity: number,
   existingMinutes: number[],
   remaining: number,
-  earliestMinute?: number
+  earliestMinute?: number,
+  otherAccountMinutes: number[] = []
 ): AvailableSlot[] {
   if (capacity <= 0 || remaining <= 0) return [];
 
@@ -414,7 +462,7 @@ function pickSlotsForDay(
   const out: AvailableSlot[] = [];
   for (const iv of candidates) {
     if (out.length >= remaining) break;
-    const minute = pickMinuteInInterval(iv.startMin, iv.endMin, taken);
+    const minute = pickMinuteInInterval(iv.startMin, iv.endMin, taken, otherAccountMinutes);
     if (minute === null) continue; // 기존 예약과 너무 가까워 이 구간은 비운다
     taken.push(minute);
     const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(minute / 60), minute % 60, 0, 0);
@@ -424,14 +472,19 @@ function pickSlotsForDay(
 }
 
 // [startMin, endMin) 안의 10분 그리드 중 taken 전부와 MIN_GAP_MIN 이상 떨어진 시각 하나를 랜덤 선택.
-function pickMinuteInInterval(startMin: number, endMin: number, taken: number[]): number | null {
+// avoid(다른 계정 예약)는 선호 기준이다 — CROSS_ACCOUNT_GAP_MIN 밖의 시각이 있으면 그중에서,
+// 없으면 avoid에서 가장 먼 시각들 중에서 고른다. avoid 때문에 null이 되지는 않는다.
+function pickMinuteInInterval(startMin: number, endMin: number, taken: number[], avoid: number[] = []): number | null {
   const first = Math.ceil(startMin / MINUTE_GRID) * MINUTE_GRID;
   const candidates: number[] = [];
   for (let m = first; m < endMin; m += MINUTE_GRID) {
     if (taken.every((t) => Math.abs(m - t) >= MIN_GAP_MIN)) candidates.push(m);
   }
   if (candidates.length === 0) return null;
-  return candidates[Math.floor(Math.random() * candidates.length)];
+  const distance = (m: number) => Math.min(Infinity, ...avoid.map((a) => Math.abs(m - a)));
+  const bar = Math.min(CROSS_ACCOUNT_GAP_MIN, Math.max(...candidates.map(distance)));
+  const preferred = candidates.filter((m) => distance(m) >= bar);
+  return preferred[Math.floor(Math.random() * preferred.length)];
 }
 
 export function __testPickSlotsForDay(
@@ -439,9 +492,10 @@ export function __testPickSlotsForDay(
   now: Date,
   capacity: number,
   existingMinutes: number[],
-  remaining: number
+  remaining: number,
+  otherAccountMinutes: number[] = []
 ): AvailableSlot[] {
-  return pickSlotsForDay(day, now, capacity, existingMinutes, remaining);
+  return pickSlotsForDay(day, now, capacity, existingMinutes, remaining, undefined, otherAccountMinutes);
 }
 
 function ymd(d: Date): string {

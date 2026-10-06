@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 
-const LATEST_VERSION = 6;
+const LATEST_VERSION = 7;
 
 const VERSION_2_TABLES = new Set(["content_entities", "topic_blueprints"]);
 const VERSION_4_TABLES = new Set(["naver_activity_log", "naver_incidents"]);
@@ -194,6 +194,9 @@ export function migrateDatabase(d: Database.Database, options: MigrationOptions 
     if (recordedVersions.has(6) && ![1, 2, 3, 4, 5].every((v) => recordedVersions.has(v))) {
       throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 6이 있지만 이전 버전이 없습니다.");
     }
+    if (recordedVersions.has(7) && ![1, 2, 3, 4, 5, 6].every((v) => recordedVersions.has(v))) {
+      throw new Error("마이그레이션 버전 간격이 잘못되었습니다: version 7이 있지만 이전 버전이 없습니다.");
+    }
 
     if (!hasMigrationTable) {
       d.exec(`
@@ -253,6 +256,14 @@ export function migrateDatabase(d: Database.Database, options: MigrationOptions 
       d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(6, "naver-activity-reclassify");
     }
 
+    if (!versions.some((row) => row.version === 7)) {
+      applyVersion7(d);
+      validateSchema(d, 7);
+      validateForeignKeys(d);
+      options.beforeRecordVersion?.(7);
+      d.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(7, "naver-activity-like-lookup");
+    }
+
     validateSchema(d, LATEST_VERSION);
     validateForeignKeys(d);
   });
@@ -291,6 +302,20 @@ function applyVersion6(d: Database.Database): void {
          OR url LIKE 'https://m.blog.naver.com/rego/BothBuddyInviteCompleteAsync.naver%'
          OR url LIKE 'https://m.blog.naver.com/rego/BuddyAddCompleteAsync.naver%'
          OR url LIKE 'https://blog.naver.com/RabbitWrite.naver%');
+  `);
+}
+
+// 공감 수 조회(like/v1/search/contents GET)를 write에서 api로 내린다(2026-10-06).
+//
+// version 6이 공감 API 전체를 write로 올리면서 글 화면마다 나가는 조회까지 쓰기로 셌다 — 하트를
+// 안 누른 날도 write의 60%가 이것이었다. 보호조치 전후의 쓰기 밀도 비교가 과거와 이어지도록 지난
+// 행도 같은 기준으로 고친다.
+function applyVersion7(d: Database.Database): void {
+  d.exec(`
+    UPDATE naver_activity_log
+       SET kind = 'api'
+     WHERE kind = 'write'
+       AND url LIKE 'https://apis.naver.com/blogserver/like/v1/search/%';
   `);
 }
 

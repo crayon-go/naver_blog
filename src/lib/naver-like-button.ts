@@ -30,7 +30,9 @@ export interface LikeClickResult {
 }
 
 // 공감 API. 응답(2xx)이 관측되면 토글이 아니라 '공감 등록'이 확실하다(누르기 전 already-liked 가드 통과 후에만 dispatch하므로).
-const LIKE_API = /apis\.naver\.com\/blogserver\/like\/v1\//;
+// search/contents는 공감 수 조회(읽기)라 성공 판정에서 뺀다 — 화면이 공감 수를 다시 불러오기만 해도
+// 공감이 등록된 것으로 오판할 수 있다(2026-10-06).
+const LIKE_API = /apis\.naver\.com\/blogserver\/like\/v1\/(?!search\/)/;
 
 interface LikeState {
   liked: boolean;
