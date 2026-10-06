@@ -11,6 +11,7 @@ import {
   isBrowserGoneError,
   writeComment,
 } from "./naver-neighbor-comment";
+import { recentlyUsedSearchKeywords } from "./search-keyword-usage";
 import { buildFallbackKeywords, createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
 import { bindPageToDeadline, throwIfDeadlinePassed, withItemDeadline } from "./item-deadline";
@@ -105,7 +106,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     const feeder = createSearchFeeder(page, {
       dedupe: "blog",
       keyword,
-      fallbackKeywords: buildFallbackKeywords(keyword, input.fallbackKeywords),
+      fallbackKeywords: buildFallbackKeywords(keyword, input.fallbackKeywords, recentlyUsedSearchKeywords()),
       onStep: (message) => input.onEvent?.({ type: "step", message }),
       signal: input.signal,
       abortMessage: ABORT_MESSAGE,

@@ -3,6 +3,7 @@ import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
+import { recentlyUsedSearchKeywords } from "./search-keyword-usage";
 import { buildFallbackKeywords, createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
 import {
@@ -81,7 +82,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
     const feeder = createSearchFeeder(page, {
       dedupe: "post",
       keyword,
-      fallbackKeywords: buildFallbackKeywords(keyword, input.fallbackKeywords),
+      fallbackKeywords: buildFallbackKeywords(keyword, input.fallbackKeywords, recentlyUsedSearchKeywords()),
       onStep: (message) => input.onEvent?.({ type: "step", message }),
       signal: input.signal,
       abortMessage: ABORT_MESSAGE,

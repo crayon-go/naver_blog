@@ -1,6 +1,7 @@
 import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { collectNeighborKeywords } from "@/lib/neighbor-keywords";
+import { recentlyUsedSearchKeywords } from "@/lib/search-keyword-usage";
 
 // 새로고침마다 키워드를 랜덤 샘플링하므로 절대 캐시되면 안 된다.
 export const dynamic = "force-dynamic";
@@ -17,6 +18,9 @@ async function handleGET(request: Request) {
       .map((item) => item.trim())
       .filter(Boolean)
   );
+
+  // 최근 2주 안에 어느 계정·자동화에서든 쓴 검색어도 빼고 추천한다(자동실행 선정과 같은 규칙).
+  for (const keyword of recentlyUsedSearchKeywords()) exclude.add(keyword);
 
   const keywords = await collectNeighborKeywords(exclude, 12);
   return NextResponse.json({ keywords });

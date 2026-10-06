@@ -4,6 +4,7 @@ import { checkNaverSessionAfterJob } from "./naver-session";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import fs from "node:fs/promises";
+import { recentlyUsedSearchKeywords } from "./search-keyword-usage";
 import { buildFallbackKeywords, createSearchFeeder, fetchLatestPostDate, gotoMobileSearch } from "./naver-search-feeder";
 import {
   DAILY_REQUEST_LIMIT,
@@ -133,7 +134,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       dedupe: "blog",
       excludeBlogIds,
       keyword: input.keyword,
-      fallbackKeywords: buildFallbackKeywords(input.keyword, input.fallbackKeywords),
+      fallbackKeywords: buildFallbackKeywords(input.keyword, input.fallbackKeywords, recentlyUsedSearchKeywords()),
       onStep: (message) => input.onEvent?.({ type: "step", message }),
       signal: input.signal,
       abortMessage: "서로이웃 신청 작업이 취소되었습니다.",

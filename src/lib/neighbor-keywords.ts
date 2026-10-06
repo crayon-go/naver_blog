@@ -171,7 +171,9 @@ export function mixKeywords(
   total: number
 ): string[] {
   // exclude 적용. 단, 빼고 났더니 풀이 부족하면 exclude를 무시한다(후보 고갈 대비).
-  const fresh = (pool: PoolEntry[]) => pool.filter(([k]) => !exclude.has(k));
+  // 띄어쓰기만 다른 것도 같은 검색어로 본다('생강 효능' = '생강효능').
+  const excludeKeys = new Set([...exclude].map(compactKeyword));
+  const fresh = (pool: PoolEntry[]) => pool.filter(([k]) => !excludeKeys.has(compactKeyword(k)));
   const enough =
     fresh(discoveryPool).length + fresh(trendPool).length + fresh(topicPool).length >= total;
   const discovery = enough ? fresh(discoveryPool) : discoveryPool;
@@ -235,13 +237,11 @@ function weightedSample(entries: PoolEntry[]): [keyword: string, group: string][
     .map((item) => [item.keyword, item.group] as [string, string]);
 }
 
+// 쉼표 앞(글의 소재)만 쓴다. 뒤쪽은 '일반형과 다른 점 고르는 기준'·'물때 없애는 법'처럼 소재가 빠진
+// 조각이라 검색어가 못 된다(2026-10-06 실측: 서로이웃 신청이 그 조각으로 검색했다).
 function titlePhrases(title: string): string[] {
-  return title
-    .replace(/[!?]/g, "")
-    .split(/[,，]/)
-    .map((part) => normalizeKeyword(part))
-    .filter((part) => part.length >= 2)
-    .slice(0, 2);
+  const head = normalizeKeyword(title.replace(/[!?]/g, "").split(/[,，]/)[0] ?? "");
+  return head.length >= 2 ? [head] : [];
 }
 
 // 제목에서 인접한 순수 한글 명사형 토큰 2개를 이어 "고등어 효능"류 2어절 키워드를 만든다.

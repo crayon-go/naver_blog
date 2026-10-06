@@ -28,6 +28,7 @@ import { emitProgress, getJob, waitForJobFinal, type NeighborJobKind } from "./j
 import { emitTargetPlan, kindLabel, neighborJobKey, startNeighborJob } from "./neighbor-job";
 import { logOperation } from "./operation-log";
 import { collectNeighborKeywords } from "./neighbor-keywords";
+import { recentlyUsedSearchKeywords, SEARCH_KEYWORD_REUSE_DAYS } from "./search-keyword-usage";
 import { runNeighborRequests } from "./naver-neighbor";
 import { getSharedRequestMessages, setSharedRequestMessages } from "./shared-request-messages";
 import { runNeighborFeedLikes } from "./naver-neighbor-like";
@@ -515,8 +516,10 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
 }
 
 async function pickAutoKeyword(schedule: AutomationSchedule): Promise<{ picked: string | null; alternates: string[] }> {
-  // 직전 선정 키워드는 제외해 매일 같은 검색어 반복을 피한다.
-  const exclude = new Set(schedule.lastKeyword ? [schedule.lastKeyword] : []);
+  // 최근 2주 안에 어느 계정·자동화에서든 쓴 검색어는 뺀다 — 계정별·자동화별로 다 다른 검색어로 돈다
+  // (search-keyword-usage). 직전 선정 키워드도 여기 포함된다.
+  const exclude = recentlyUsedSearchKeywords();
+  if (schedule.lastKeyword) exclude.add(schedule.lastKeyword);
   const keywords = await collectNeighborKeywords(exclude, 12).catch(() => [] as string[]);
   const picked = keywords[0] ?? (typeof schedule.params.keyword === "string" ? schedule.params.keyword : null);
   if (!picked) return { picked: null, alternates: [] };
@@ -524,7 +527,7 @@ async function pickAutoKeyword(schedule: AutomationSchedule): Promise<{ picked: 
   logOperation({
     kind: "neighbor",
     status: "progress",
-    message: `자동실행(${kindLabel(schedule.kind)}) 키워드 자동 선정: '${picked}' (후보 ${keywords.length}개)`,
+    message: `자동실행(${kindLabel(schedule.kind)}) 키워드 자동 선정: '${picked}' (후보 ${keywords.length}개, 최근 ${SEARCH_KEYWORD_REUSE_DAYS}일 전 계정 사용 검색어 ${exclude.size}개 제외)`,
   });
   // 결과가 바닥나면 이어서 검색할 대체 검색어 — 같은 수집에서 나온 나머지 후보(러너가 개수를 자른다).
   return { picked, alternates: keywords.filter((keyword) => keyword !== picked) };

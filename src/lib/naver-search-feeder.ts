@@ -2,6 +2,7 @@ import { ourBlogIds } from "./blog-identity";
 import type { Page } from "playwright";
 import { recordNaverFetch } from "./naver-activity-log";
 import { DESKTOP_UA_FALLBACK } from "./browser-ua";
+import { compactKeyword } from "./keyword-filters";
 
 // 모바일 블로그 검색 결과를 점진적으로 스크롤하며 후보를 공급하는 공용 feeder.
 // 서로이웃 신청(블로그 단위) · 검색 하트(글 단위) · 검색 댓글(글 단위, 블로거당 1글)이 공유한다.
@@ -185,15 +186,15 @@ export function shortenSearchKeyword(keyword: string): string[] {
   return out;
 }
 
-export function buildFallbackKeywords(keyword: string, extra: string[] = []): string[] {
-  const key = (value: string) => value.replace(/\s+/g, "").toLowerCase();
-  const seen = new Set([key(keyword)]);
+// used: 최근 다른 계정·자동화가 쓴 검색어(search-keyword-usage) — 대체 검색어로도 다시 쓰지 않는다.
+export function buildFallbackKeywords(keyword: string, extra: string[] = [], used: Set<string> = new Set()): string[] {
+  const seen = new Set([compactKeyword(keyword), ...[...used].map(compactKeyword)]);
   const pick = (candidates: string[], max: number) => {
     const picked: string[] = [];
     for (const candidate of candidates) {
       const value = candidate.trim();
-      if (!value || seen.has(key(value)) || picked.length >= max) continue;
-      seen.add(key(value));
+      if (!value || seen.has(compactKeyword(value)) || picked.length >= max) continue;
+      seen.add(compactKeyword(value));
       picked.push(value);
     }
     return picked;

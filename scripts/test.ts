@@ -8,7 +8,7 @@ import { __testOrderDraftsForCategoryDiversity, __testPickSlotsForDay, planAndPe
 import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
-import { closeDb, db } from "../src/lib/db";
+import { closeDb, db, setSetting } from "../src/lib/db";
 import { applyTitleOverlay, buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
 import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
@@ -189,6 +189,7 @@ import {
   normalizeKeyword,
 } from "../src/lib/keyword-filters";
 import { buildFallbackKeywords, createSearchFeeder, shortenSearchKeyword } from "../src/lib/naver-search-feeder";
+import { recentlyUsedSearchKeywords } from "../src/lib/search-keyword-usage";
 import {
   discoveryHints,
   formatDiscoveredKeyword,
@@ -387,6 +388,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
   { name: "search-feeder: falls back to shorter and alternate keywords when results run out", fn: testSearchFeederFallbackKeywords },
+  { name: "search-keyword-usage: no account or automation reuses a recent search keyword", fn: testSearchKeywordUsageAcrossAccounts },
   { name: "naver-account: identifies the logged-in blog and blocks other accounts", fn: testNaverAccountIdentity },
   { name: "accounts: one server isolates data, jobs, locks and routes per account", fn: testAccountContext },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
@@ -6007,6 +6009,52 @@ async function testSearchFeederFallbackKeywords() {
   );
   assert.deepEqual(visited, ["B", "C"]);
   assert.ok(steps.some((step) => step.includes("대체 검색어 'B'")));
+}
+
+async function testSearchKeywordUsageAcrossAccounts() {
+  // 10-04 호두방정·10-05 소담이가 둘 다 '생강 효능'으로 서로이웃 신청을 돌았다.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "search-keyword-usage-"));
+  try {
+    await withEnv({
+      NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
+      NAVER_SESSION_DIR: path.join(dir, "session"),
+      NAVER_BACKUP_DIR: path.join(dir, "backups"),
+      NAVER_BLOG_ID: "main_blog",
+      NAVER_ACCOUNT_KEY: undefined,
+    }, () => {
+      addAccount({ blogId: "second_blog" });
+      const now = "datetime('now', 'localtime')";
+      const old = "datetime('now', 'localtime', '-30 days')";
+      runWithAccount("main_blog", () => {
+        db().prepare(`INSERT INTO neighbor_request_history (blog_id, keyword, requested_at) VALUES ('a', '생강 효능', ${now})`).run();
+        db().prepare(`INSERT INTO neighbor_request_history (blog_id, keyword, requested_at) VALUES ('b', '오래된 검색어', ${old})`).run();
+        db().prepare(`INSERT INTO neighbor_like_history (source, blog_id, log_no, post_url, keyword, status, liked_at) VALUES ('search', 'c', '1', 'u', '가습기 세척', 'liked', ${now})`).run();
+        db().prepare(`INSERT INTO neighbor_like_history (source, blog_id, log_no, post_url, keyword, status, liked_at) VALUES ('neighbor', 'd', '2', 'u', '이웃 하트', 'liked', ${now})`).run();
+      });
+      runWithAccount("second_blog", () => {
+        db().prepare(`INSERT INTO neighbor_comment_attempt_history (source, blog_id, keyword, status, attempted_at) VALUES ('search', 'e', '구기자 효능', 'commented', ${now})`).run();
+        // 결과가 없어 기록이 안 남은 자동실행 선정분도 뺀다.
+        setSetting("automation_schedule_neighbor-search-like", JSON.stringify({ lastKeyword: "결과 없던 검색어", lastKeywordAt: new Date().toISOString() }));
+        setSetting("automation_schedule_neighbor-request", JSON.stringify({ lastKeyword: "한 달 전 선정", lastKeywordAt: new Date(Date.now() - 30 * 86_400_000).toISOString() }));
+      });
+      const used = runWithAccount("second_blog", () => recentlyUsedSearchKeywords());
+      assert.deepEqual([...used].sort(), ["가습기세척", "결과없던검색어", "구기자효능", "생강효능"]);
+
+      // 키워드 선정·대체 검색어 모두 띄어쓰기만 다른 것까지 뺀다.
+      assert.deepEqual(
+        mixNeighborKeywords([["생강효능", 9], ["대추차 효능", 9]], [], [], used, 1),
+        ["대추차 효능"]
+      );
+      assert.deepEqual(buildFallbackKeywords("독감철 오기 전 가습기 세척", ["구기자 효능", "대추차 효능"], used), [
+        "독감철 가습기 세척",
+        "독감철 가습기",
+        "대추차 효능",
+      ]);
+      for (const key of ["main_blog", "second_blog"]) runWithAccount(key, () => closeDb());
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function testNeighborKeywordMixContract() {
