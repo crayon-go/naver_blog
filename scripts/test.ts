@@ -1963,13 +1963,19 @@ async function testScheduleSettingsRoundTrip() {
     assert.deepEqual(schedule.params, { targetCount: 21, intervalSeconds: 60 });
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    assert.equal(schedule.lastRunDate, today, "enabling still skips the current day");
+    // 설정 시각(08:17)이 지난 뒤에 켜면 오늘은 건너뛰고, 그 전에 켜면 오늘 그대로 돈다(10-03).
+    // 시각을 안 가리면 00:00~08:17에 도는 CI가 늘 실패한다(10-07 00:01 실측).
+    const enabledAfterSetTime = now.getHours() * 60 + now.getMinutes() >= 8 * 60 + 17;
+    const expectedRunDate = enabledAfterSetTime ? today : null;
+    assert.equal(schedule.lastRunDate, expectedRunDate, enabledAfterSetTime
+      ? "enabling after the set time skips the current day"
+      : "enabling before the set time keeps the current day");
     const savedValue = (conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value;
     assert.equal((await send(false, 99)).status, 400);
     assert.equal((conn.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value, savedValue);
     const disabled = await (await send(false)).json();
     assert.equal(disabled.schedule.enabled, false);
-    assert.equal(disabled.schedule.lastRunDate, today);
+    assert.equal(disabled.schedule.lastRunDate, expectedRunDate);
   } finally {
     if (before) conn.prepare("UPDATE settings SET value = ? WHERE key = ?").run(before.value, key);
     else conn.prepare("DELETE FROM settings WHERE key = ?").run(key);
