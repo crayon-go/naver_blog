@@ -21,7 +21,7 @@
 // PUT /api/neighbors/schedules 로 동기화한다("UI에 세팅된 값대로 실행"의 근거 데이터).
 //
 // 검색 하트·검색 댓글은 실행 직전에 키워드 풀을 새로 수집해 1개를 자동 선정한다.
-// 선정 결과는 last_keyword로 저장해 UI에 보여준다.
+// 선정 결과는 last_keyword로 저장해 UI에 보여준다. 나머지 후보는 결과가 바닥날 때 이어서 쓸 대체 검색어로 넘긴다.
 
 import { db, setSetting } from "./db";
 import { emitProgress, getJob, waitForJobFinal, type NeighborJobKind } from "./job-registry";
@@ -463,7 +463,7 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
   // 검색 kind는 실행 직전 키워드 풀을 새로 수집해 1개를 자동 선정한다.
   // collectNeighborKeywords는 이미 랜덤 순서로 반환하므로 첫 항목이 곧 선정 결과다.
   if (AUTO_KEYWORD_KINDS.includes(kind)) {
-    const picked = await pickAutoKeyword(schedule);
+    const { picked, alternates } = await pickAutoKeyword(schedule);
     if (!picked) {
       // 키워드가 없으면 실행 불가 — 오늘은 소진 처리해 무한 재시도를 막는다.
       saveSchedule(kind, { lastRunDate: today });
@@ -475,6 +475,7 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
       return;
     }
     params.keyword = picked;
+    params.fallbackKeywords = alternates;
   }
 
   // 목표 수(신청 수·하트 수·방문 수)는 매일 같은 숫자로 돌지 않도록 ±5 랜덤화 — 5종 공통.
@@ -513,19 +514,20 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
   }
 }
 
-async function pickAutoKeyword(schedule: AutomationSchedule): Promise<string | null> {
+async function pickAutoKeyword(schedule: AutomationSchedule): Promise<{ picked: string | null; alternates: string[] }> {
   // 직전 선정 키워드는 제외해 매일 같은 검색어 반복을 피한다.
   const exclude = new Set(schedule.lastKeyword ? [schedule.lastKeyword] : []);
   const keywords = await collectNeighborKeywords(exclude, 12).catch(() => [] as string[]);
   const picked = keywords[0] ?? (typeof schedule.params.keyword === "string" ? schedule.params.keyword : null);
-  if (!picked) return null;
+  if (!picked) return { picked: null, alternates: [] };
   saveSchedule(schedule.kind, { lastKeyword: picked, lastKeywordAt: new Date().toISOString() });
   logOperation({
     kind: "neighbor",
     status: "progress",
     message: `자동실행(${kindLabel(schedule.kind)}) 키워드 자동 선정: '${picked}' (후보 ${keywords.length}개)`,
   });
-  return picked;
+  // 결과가 바닥나면 이어서 검색할 대체 검색어 — 같은 수집에서 나온 나머지 후보(러너가 개수를 자른다).
+  return { picked, alternates: keywords.filter((keyword) => keyword !== picked) };
 }
 
 // 자동화 하나를 startNeighborJob으로 실행하고 끝날 때까지 대기.
@@ -549,6 +551,7 @@ function runScheduleJob(
         case "neighbor-request":
           return runNeighborRequests({
             keyword: String(params.keyword ?? ""),
+            fallbackKeywords: Array.isArray(params.fallbackKeywords) ? (params.fallbackKeywords as string[]) : [],
             limit: Number(params.limit ?? 30),
             intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             groupName: String(params.groupName ?? "그룹1"),
@@ -566,6 +569,7 @@ function runScheduleJob(
         case "neighbor-search-like":
           return runSearchLikes({
             keyword: String(params.keyword ?? ""),
+            fallbackKeywords: Array.isArray(params.fallbackKeywords) ? (params.fallbackKeywords as string[]) : [],
             targetCount: Number(params.targetCount ?? 20),
             intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),
             signal,
@@ -591,6 +595,7 @@ function runScheduleJob(
         case "neighbor-search-comment":
           return runSearchComments({
             keyword: String(params.keyword ?? ""),
+            fallbackKeywords: Array.isArray(params.fallbackKeywords) ? (params.fallbackKeywords as string[]) : [],
             // 개수는 사용자가 정한다(2026-07-10 상한 제거). 기본 5는 유지(검색 댓글은 스팸 시그니처가 큼).
             visitCount: Number(params.visitCount ?? 5),
             intervalSeconds: effectiveIntervalSeconds(kind, params.intervalSeconds),

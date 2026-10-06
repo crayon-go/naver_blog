@@ -188,6 +188,7 @@ import {
   looksLikeProduct,
   normalizeKeyword,
 } from "../src/lib/keyword-filters";
+import { buildFallbackKeywords, createSearchFeeder, shortenSearchKeyword } from "../src/lib/naver-search-feeder";
 import {
   discoveryHints,
   formatDiscoveredKeyword,
@@ -385,6 +386,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "topic-intent-balance: measures skew and bounds the score adjustment", fn: testTopicIntentBalance },
   { name: "topics: feeds external demand and intent balance into suggestion", fn: testTopicSuggestionDiscoveryContract },
   { name: "neighbors: prefers discovered keywords over the blog's own topics", fn: testNeighborKeywordMixContract },
+  { name: "search-feeder: falls back to shorter and alternate keywords when results run out", fn: testSearchFeederFallbackKeywords },
   { name: "naver-account: identifies the logged-in blog and blocks other accounts", fn: testNaverAccountIdentity },
   { name: "accounts: one server isolates data, jobs, locks and routes per account", fn: testAccountContext },
   { name: "automation-interval: normalizes seconds and aborts mid-wait", fn: testAutomationIntervalContract },
@@ -5954,6 +5956,57 @@ async function testTopicSuggestionDiscoveryContract() {
   assert.match(source, /discovery: summarizeDiscovery\(discoveredByCategory\)/);
   assert.match(source, /searchad: items\.filter/);
   assert.match(source, /intentBalance: intentBalance/);
+}
+
+async function testSearchFeederFallbackKeywords() {
+  // 2026-10-06: '독감철 오기 전 가습기 세척'은 결과가 2건뿐이라 목표 47개 중 댓글 1개로 끝났다.
+  assert.deepEqual(shortenSearchKeyword("독감철 오기 전 가습기 세척"), ["독감철 가습기 세척", "가습기 세척", "독감철 가습기"]);
+  assert.deepEqual(shortenSearchKeyword("가습기 세척"), [], "2어절은 더 줄이지 않는다(1어절은 소재가 너무 넓다)");
+  assert.deepEqual(buildFallbackKeywords("겨울 아이 감기 예방 습관"), ["감기 예방 습관", "아이 감기 예방", "겨울 아이 감기"], "줄인 검색어는 3개까지");
+  assert.deepEqual(
+    buildFallbackKeywords("독감철 오기 전 가습기 세척", ["가습기세척", "환절기 면역", "", "환절기 면역", "a", "b", "c", "d"]),
+    ["독감철 가습기 세척", "가습기 세척", "독감철 가습기", "환절기 면역", "a", "b", "c"],
+    "줄인 검색어 먼저, 띄어쓰기만 다른 중복은 빼고, 다른 후보는 4개까지"
+  );
+
+  // 결과가 바닥나면 다음 검색어로 다시 검색하고, 같은 블로거는 검색어가 바뀌어도 한 번만 나온다.
+  const results: Record<string, { blogId: string; logNo: string }[]> = {
+    A: [{ blogId: "alice", logNo: "1000001" }, { blogId: "bob", logNo: "1000002" }],
+    B: [{ blogId: "bob", logNo: "1000003" }, { blogId: "carol", logNo: "1000004" }],
+    C: [{ blogId: "dave", logNo: "1000005" }],
+  };
+  let current = "A";
+  const visited: string[] = [];
+  const page = {
+    async goto(url: string) {
+      current = decodeURIComponent(new URL(url).searchParams.get("searchValue") ?? "");
+      visited.push(current);
+    },
+    async waitForLoadState() {},
+    async waitForTimeout() {},
+    async evaluate(fn: () => unknown) {
+      if (!String(fn).includes("querySelectorAll")) return undefined;
+      return results[current] ?? [];
+    },
+  };
+  const steps: string[] = [];
+  const feeder = createSearchFeeder(page as unknown as Parameters<typeof createSearchFeeder>[0], {
+    dedupe: "blog",
+    keyword: "A",
+    fallbackKeywords: ["B", "C"],
+    onStep: (message) => steps.push(message),
+  });
+  await feeder.prefetch(2);
+  assert.equal(feeder.size(), 2, "첫 검색어로 목표가 차면 대체 검색어로 넘어가지 않는다");
+  assert.deepEqual(visited, []);
+  const posts = [];
+  for (let post = await feeder.next(); post; post = await feeder.next()) posts.push(post);
+  assert.deepEqual(
+    posts.map((post) => `${post.keyword}:${post.blogId}`),
+    ["A:alice", "A:bob", "B:carol", "C:dave"]
+  );
+  assert.deepEqual(visited, ["B", "C"]);
+  assert.ok(steps.some((step) => step.includes("대체 검색어 'B'")));
 }
 
 async function testNeighborKeywordMixContract() {

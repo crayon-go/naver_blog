@@ -11,7 +11,7 @@ import {
   isBrowserGoneError,
   writeComment,
 } from "./naver-neighbor-comment";
-import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
+import { buildFallbackKeywords, createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
 import { bindPageToDeadline, throwIfDeadlinePassed, withItemDeadline } from "./item-deadline";
 import { db } from "./db";
@@ -45,6 +45,8 @@ import fs from "node:fs";
 
 export interface SearchCommentInput {
   keyword: string;
+  /** keyword 결과가 바닥나면 이어서 검색할 다른 후보 키워드(자동실행이 함께 뽑은 것). 줄인 검색어는 자동으로 먼저 시도한다. */
+  fallbackKeywords?: string[];
   visitCount: number;
   /** 글 사이 간격(초). 여기에 0~5초 랜덤 지터가 더 붙는다. 미지정 시 기본 4초. */
   intervalSeconds?: number;
@@ -102,6 +104,8 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     // blogId 단위 dedupe — 같은 블로거의 여러 글에 연달아 댓글을 달면 스팸으로 보일 위험.
     const feeder = createSearchFeeder(page, {
       dedupe: "blog",
+      keyword,
+      fallbackKeywords: buildFallbackKeywords(keyword, input.fallbackKeywords),
       onStep: (message) => input.onEvent?.({ type: "step", message }),
       signal: input.signal,
       abortMessage: ABORT_MESSAGE,
@@ -139,7 +143,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       if (hasCommentedOnPost(post.blogId, post.logNo)) {
         summary.skipped++;
         const message = "이미 댓글 단 글";
-        recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword, status: "skipped", message });
+        recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword: post.keyword, status: "skipped", message });
         input.onEvent?.({ type: "result", status: "skipped", message, blogId: post.blogId, postUrl });
         continue;
       }
@@ -147,7 +151,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       if (hasRecentSearchCommentForBlog(post.blogId)) {
         summary.skipped++;
         const message = `최근 ${SEARCH_COMMENT_BLOG_COOLDOWN_DAYS}일 내 같은 블로그에 검색 댓글 이력이 있어 건너뜀`;
-        recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword, status: "skipped", message });
+        recordCommentAttempt({ source: "search", blogId: post.blogId, logNo: post.logNo, postUrl, keyword: post.keyword, status: "skipped", message });
         input.onEvent?.({ type: "result", status: "skipped", message, blogId: post.blogId, postUrl });
         continue;
       }
@@ -158,7 +162,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         result = await withItemDeadline(
           90_000,
           () => new Error("댓글 처리 시간 초과"),
-          (deadline) => commentOnPost(context, postUrl, input.onEvent, post.blogId, post.logNo, keyword, deadline)
+          (deadline) => commentOnPost(context, postUrl, input.onEvent, post.blogId, post.logNo, post.keyword, deadline)
         );
       } catch (err) {
         result = { status: "failed", message: err instanceof Error ? err.message : String(err) };
@@ -176,7 +180,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         blogId: post.blogId,
         logNo: post.logNo,
         postUrl,
-        keyword,
+        keyword: post.keyword,
         status: result.status,
         message: result.message,
         commentText: result.comment ?? null,

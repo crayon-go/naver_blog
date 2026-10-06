@@ -4,7 +4,7 @@ import { checkNaverSessionAfterJob } from "./naver-session";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { requireBlogId } from "./blog-identity";
 import fs from "node:fs/promises";
-import { createSearchFeeder, fetchLatestPostDate, gotoMobileSearch } from "./naver-search-feeder";
+import { buildFallbackKeywords, createSearchFeeder, fetchLatestPostDate, gotoMobileSearch } from "./naver-search-feeder";
 import {
   DAILY_REQUEST_LIMIT,
   recordNeighborRequest,
@@ -19,6 +19,8 @@ import { sessionPath } from "./data-path";
 
 export interface NeighborRequestInput {
   keyword: string;
+  /** keyword 결과가 바닥나면 이어서 검색할 다른 후보 키워드(자동실행이 함께 뽑은 것). 줄인 검색어는 자동으로 먼저 시도한다. */
+  fallbackKeywords?: string[];
   limit: number;
   intervalSeconds: number;
   groupName: string;
@@ -130,6 +132,8 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     const feeder = createSearchFeeder(page, {
       dedupe: "blog",
       excludeBlogIds,
+      keyword: input.keyword,
+      fallbackKeywords: buildFallbackKeywords(input.keyword, input.fallbackKeywords),
       onStep: (message) => input.onEvent?.({ type: "step", message }),
       signal: input.signal,
       abortMessage: "서로이웃 신청 작업이 취소되었습니다.",
@@ -279,7 +283,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       if (result === "requested") {
         summary.requested++;
         // 일일 한도 추적 + 수락률 통계의 원천 데이터.
-        recordNeighborRequest(blogId, input.keyword);
+        recordNeighborRequest(blogId, post.keyword);
       } else if (result === "already-neighbor") summary.alreadyNeighbor++;
       else if (result === "already-pending") summary.alreadyPending++;
       else if (result === "skipped") summary.skipped++;

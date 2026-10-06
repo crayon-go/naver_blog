@@ -3,7 +3,7 @@ import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
 import { clickLikeButton } from "./naver-like-button";
-import { createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
+import { buildFallbackKeywords, createSearchFeeder, gotoMobileSearch } from "./naver-search-feeder";
 import { hasRecentLikeHistory, recordLikeHistory } from "./neighbor-like-history";
 import {
   DEFAULT_LIKE_INTERVAL_SECONDS,
@@ -29,6 +29,8 @@ import fs from "node:fs";
 
 export interface SearchLikeInput {
   keyword: string;
+  /** keyword 결과가 바닥나면 이어서 검색할 다른 후보 키워드(자동실행이 함께 뽑은 것). 줄인 검색어는 자동으로 먼저 시도한다. */
+  fallbackKeywords?: string[];
   targetCount: number;
   /** 글 사이 간격(초). 여기에 0~3초 랜덤 지터가 더 붙는다. 미지정 시 기본 2초. */
   intervalSeconds?: number;
@@ -78,6 +80,8 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
     // (이미하트·실패가 많아도 '하트' 수가 목표에 도달할 때까지 진행 가능)
     const feeder = createSearchFeeder(page, {
       dedupe: "post",
+      keyword,
+      fallbackKeywords: buildFallbackKeywords(keyword, input.fallbackKeywords),
       onStep: (message) => input.onEvent?.({ type: "step", message }),
       signal: input.signal,
       abortMessage: ABORT_MESSAGE,
@@ -130,7 +134,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
         blogId: post.blogId,
         logNo: post.logNo,
         postUrl: pcUrl,
-        keyword,
+        keyword: post.keyword,
         status: result.status,
         message: result.message,
       });
