@@ -131,6 +131,10 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       JSON.stringify({ counts: { [categories[0]]: 3 }, total: 3 }),
       JSON.stringify({ counts: { [categories[0]]: 3 }, count: 3 }),
       JSON.stringify({ counts: { [categories[0]]: 3 }, category: categories[0] }),
+      // 재시도 제외 카테고리는 total과만, 실제 카테고리 이름 배열만(2026-10-07).
+      ...[null, "x", [1], ["unknown"], {}].map((excludeCategories) => JSON.stringify({ total: 3, excludeCategories })),
+      JSON.stringify({ excludeCategories: [categories[0]] }),
+      JSON.stringify({ counts: { [categories[0]]: 3 }, excludeCategories: [categories[0]] }),
     ];
     for (const body of bodies) {
       const response = await suggestTopics(new Request("http://localhost/api/topics/suggest", { method: "POST", body }));
@@ -144,6 +148,7 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       ...Array.from({ length: 10 }, (_, i) => ({ total: i + 1 })),
       {}, { count: 2 }, { category: categories[0] }, { category: categories[0], count: 5 },
       { counts: Object.fromEntries(categories.map((cat) => [cat, 3])) }, { counts: { [categories[0]]: 1, [categories[1]]: 0 } },
+      { total: 2, excludeCategories: [] }, { total: 2, excludeCategories: [categories[0], categories[1]] },
     ];
     for (const body of bodies) {
       await assert.rejects(suggestTopics(new Request("http://localhost/api/topics/suggest", {
@@ -169,6 +174,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     assert.match(source, /recentTopicCountsByCategory\(14\)/);
     assert.match(source, /recentTopicCountsByCategory\(7\)/);
     assert.match(source, /weeklyLimits\[cat\] = remaining/);
+    // 제외 카테고리는 배분 '안에서' 상한 0으로 건다 — 밖에서 깎으면 그 몫이 다른 카테고리로 안 흐른다.
+    assert.match(source, /for \(const cat of excluded\) weeklyLimits\[cat\] = 0;/);
     assert.match(source, /requestedCategories\.filter\(\(cat\) => \(allocation\[cat\] \?\? 0\) > 0\)/);
     assert.match(source, /Math\.max\(\.\.\.targetCategories\.map\(\(cat\) => allocation\[cat\] \?\? 0\)\)/);
     assert.match(source, /calculateGenerationTarget\(maxAllocation\)/);

@@ -647,6 +647,10 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     // 추천은 중복 필터 등으로 목표보다 적게 추가될 수 있다(실측 2026-08-29: 3개 목표 → 2개 추가
     // → 내일 5건만 예약). 목표를 채울 때까지 최대 4회 재시도한다 — 매회 부족분만 다시 요청한다.
     // 자동 운전은 대상 날짜 몫의 부족분(total), 글 준비는 카테고리별 부족분(counts)을 요청한다.
+    // 자동 운전 재시도는 앞 회차에서 배분받고도 한 건도 못 얻은 카테고리를 빼고 요청한다(2026-10-07).
+    // 탈락한 후보는 토픽으로 남지 않아 부족분이 그대로라, 빼지 않으면 재시도마다 같은 카테고리에 같은
+    // 몫이 가서 같은 틈새 표현이 다시 검색량에 걸렸다(10-06 호두방정: 2~4차 모두 마음건강 1·부모님 1,
+    // 전부 0건). 뺀 몫은 배분이 남은 카테고리로 돌린다. 다음 날에는 다시 원래 가중치로 배분된다.
     stageStarted = Date.now();
     try {
       const shortfall = () => dayPlan
@@ -654,15 +658,22 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         : prepareDeficits(selected);
       const shortCount = (need: number | Record<string, number>) =>
         typeof need === "number" ? need : Object.values(need).reduce((sum, n) => sum + n, 0);
+      const exhausted = new Set<string>();
       for (let attempt = 1; attempt <= 4; attempt++) {
         const need = shortfall();
         if (shortCount(need) === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
         const before = new Set(loadPendingTopics().map((topic) => topic.id));
-        const suggestedIds = await services.runSuggest(need);
+        const result = await services.runSuggest(need, typeof need === "number" ? [...exhausted] : []);
+        const suggestedIds = Array.isArray(result) ? result : result.ids;
         const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
           topic.status === "queued" && suggestedIds.includes(topic.id)).slice(0, shortCount(need));
         selected = [...selected, ...added];
         counts.suggested += added.length;
+        if (typeof need === "number" && !Array.isArray(result)) {
+          for (const [category, n] of Object.entries(result.allocation ?? {})) {
+            if (n > 0 && !added.some((topic) => topic.category === category)) exhausted.add(category);
+          }
+        }
       }
       const missing = shortCount(shortfall());
       if (!generation.paused && missing > 0) {
@@ -867,33 +878,65 @@ function loadPendingTopics() {
     .all() as { id: number; title: string; category: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
 }
 
+export interface SuggestRunResult {
+  ids: number[];
+  /** 라우트가 이번 회차에 카테고리별로 배분한 몫 — 자동 운전 재시도가 전량 탈락 카테고리를 가린다. */
+  allocation?: Record<string, number>;
+}
+
+interface SuggestRejected {
+  title?: string;
+  keyword?: string;
+  category?: string;
+  against: string;
+  reason?: string;
+  monthlyVolume?: number;
+}
+
 // 자기 자신의 /api/topics/suggest를 호출해 queued 토픽을 보충.
 // 숫자면 그 총량을 라우트가 카테고리 가중치로 나누고, 객체면 카테고리별로 정확히 그만큼만 뽑는다.
-async function runSuggest(need: number | Record<string, number>): Promise<number[]> {
+// excludeCategories는 총량 요청에서만 — 그 카테고리 몫을 나머지로 돌린다.
+async function runSuggest(need: number | Record<string, number>, excludeCategories: string[] = []): Promise<SuggestRunResult | number[]> {
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(typeof need === "number" ? { total: need } : { counts: need }),
+    body: JSON.stringify(typeof need === "number"
+      ? { total: need, ...(excludeCategories.length ? { excludeCategories } : {}) }
+      : { counts: need }),
   });
   if (!res.ok) throw new Error(`suggest 실패: HTTP ${res.status} ${await safeText(res)}`);
   const data = (await res.json().catch(() => ({}))) as {
     added?: number;
     ids?: number[];
+    allocation?: Record<string, number>;
     skipped?: string;
-    dedupeRejected?: { against: string }[];
+    dedupeRejected?: SuggestRejected[];
   };
   const added = data.added ?? 0;
+  const excludedNote = excludeCategories.length ? ` (앞 회차 전량 탈락 제외: ${excludeCategories.map(shortCategory).join(", ")})` : "";
   logOperation({
     kind: "publish",
     status: "progress",
     // 0개일 때 사유를 남긴다 — 종전엔 "0개 추가"만 남아 배분 교착이 며칠간 보이지 않았다(2026-09-02).
-    message: `자동 추천 완료: ${added}개 토픽 추가${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}`,
+    message: `자동 추천 완료: ${added}개 토픽 추가${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}${excludedNote}`,
+    // 탈락 후보의 키워드·사유·검색량 — 0건 회차를 건수만으로는 진단할 수 없었다(10-06은 캐시에서 거꾸로 복원).
+    detail: {
+      allocation: data.allocation ?? null,
+      excludeCategories,
+      rejected: (data.dedupeRejected ?? []).map(({ keyword, title, category, against, reason, monthlyVolume }) =>
+        ({ keyword: keyword || title, category, against, reason, monthlyVolume })),
+    },
   });
-  return data.ids ?? [];
+  return { ids: data.ids ?? [], allocation: data.allocation };
 }
 
-// 추천 0건의 사유를 한 줄로. skipped(LLM 호출 전 종료)가 있으면 그대로, 없으면 탈락 사유 집계.
-function suggestZeroReason(data: { skipped?: string; dedupeRejected?: { against: string }[] }): string {
+function shortCategory(category: string): string {
+  return category.split("::").pop() ?? category;
+}
+
+// 추천 0건의 사유를 한 줄로. skipped(LLM 호출 전 종료)가 있으면 그대로, 없으면 탈락 사유 집계 +
+// 검색량 탈락 키워드(검색량 낮은 순 최대 6개).
+export function suggestZeroReason(data: { skipped?: string; dedupeRejected?: SuggestRejected[] }): string {
   if (data.skipped) return data.skipped;
   const rejected = data.dedupeRejected ?? [];
   if (rejected.length === 0) return "후보가 생성되지 않았습니다";
@@ -903,7 +946,13 @@ function suggestZeroReason(data: { skipped?: string; dedupeRejected?: { against:
     const key = item.against.startsWith("(") ? item.against : "(중복)";
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return `후보 ${rejected.length}건 전량 탈락: ${[...counts].map(([k, n]) => `${k} ${n}`).join(", ")}`;
+  const lowVolume = rejected
+    .filter((item) => item.against === "(검색량)" && typeof item.monthlyVolume === "number")
+    .sort((a, b) => (a.monthlyVolume ?? 0) - (b.monthlyVolume ?? 0))
+    .slice(0, 6)
+    .map((item) => `${item.keyword || item.title} ${item.monthlyVolume}`);
+  return `후보 ${rejected.length}건 전량 탈락: ${[...counts].map(([k, n]) => `${k} ${n}`).join(", ")}` +
+    (lowVolume.length ? ` · 검색량 탈락(월): ${lowVolume.join(", ")}` : "");
 }
 
 interface GenerationRun {

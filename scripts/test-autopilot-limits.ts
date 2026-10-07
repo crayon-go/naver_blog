@@ -699,6 +699,37 @@ test("weekly rest day chooses one eligible target and never spills after a fille
   assert.equal(statuses(ids).filter((status) => status === "review_done").length, 3);
 });
 
+// 10-06 호두방정: 탈락은 토픽으로 안 남아 재시도마다 같은 카테고리(마음건강 1·부모님 1)에 같은 몫이 가서
+// 2~4차가 전부 0건이었다. 배분받고 한 건도 못 얻은 카테고리는 다음 회차에서 뺀다.
+test("retries leave out categories that came back empty", async () => {
+  Array.from({ length: 4 }, () => ready());
+  const fake = fakeAutopilot();
+  const excludes: string[][] = [];
+  fake.services.runSuggest = async (need, exclude = []) => {
+    assert.equal(typeof need, "number");
+    excludes.push([...exclude]);
+    const results: { ids: number[]; allocation: Record<string, number> }[] = [
+      { ids: [topic("queued", "몸")], allocation: { 몸: 1, 마음: 1 } },
+      { ids: [], allocation: { 부모: 1 } },
+    ];
+    return results[excludes.length - 1] ?? { ids: [], allocation: {} };
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(excludes, [[], ["마음"], ["마음", "부모"], ["마음", "부모"]]);
+});
+
+test("array results from older suggest callers still work without exclusions", async () => {
+  Array.from({ length: 4 }, () => ready());
+  const fake = fakeAutopilot();
+  const excludes: string[][] = [];
+  fake.services.runSuggest = async (_need, exclude = []) => {
+    excludes.push([...exclude]);
+    return [];
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(excludes, [[], [], [], []]);
+});
+
 test("manual additions during suggestion are not adopted by AUTO", async () => {
   Array.from({ length: 5 }, () => ready());
   const fake = fakeAutopilot();

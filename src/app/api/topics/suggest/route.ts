@@ -76,6 +76,10 @@ interface SuggestRequest {
   // 카테고리별 정확한 개수(수동 '새 글 준비', 2026-09-27). 가중치 배분 없이 이 수만큼만 뽑고
   // 주간 상한만 적용한다. category·count·total과 함께 쓸 수 없다.
   counts?: Record<string, number>;
+  // total과만 함께 쓴다. 이 카테고리들은 이번 회차 배분에서 빼고 그 몫을 나머지로 돌린다(2026-10-07).
+  // 자동 운전 재시도가 직전 회차에 전량 탈락한 카테고리를 다시 요청하지 않게 하려는 것 — 탈락은 토픽으로
+  // 남지 않아 부족분이 그대로라, 재시도마다 같은 카테고리에 같은 몫이 가서 세 번 연속 0건이 났다.
+  excludeCategories?: string[];
 }
 
 interface Suggestion {
@@ -92,7 +96,17 @@ async function handlePOST(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "요청은 JSON 객체여야 합니다." }, { status: 400 });
   }
-  const { category, count, total, counts } = body as SuggestRequest;
+  const { category, count, total, counts, excludeCategories } = body as SuggestRequest;
+  if ("excludeCategories" in body) {
+    const valid = Array.isArray(excludeCategories) &&
+      excludeCategories.every((cat) => typeof cat === "string" && SUGGEST_CATEGORIES.includes(cat));
+    if (!valid) {
+      return NextResponse.json({ error: "excludeCategories는 추천 카테고리 이름 배열이어야 합니다." }, { status: 400 });
+    }
+    if (!("total" in body)) {
+      return NextResponse.json({ error: "excludeCategories는 total과 함께만 사용할 수 있습니다." }, { status: 400 });
+    }
+  }
   if ("counts" in body) {
     const valid = counts && typeof counts === "object" && !Array.isArray(counts) &&
       Object.entries(counts).every(([cat, n]) =>
@@ -142,6 +156,8 @@ async function handlePOST(req: Request) {
     weeklyLimits[cat] = remaining;
     if (remaining === 0) cappedOut.push(cat);
   }
+  const excluded = new Set(excludeCategories ?? []);
+  for (const cat of excluded) weeklyLimits[cat] = 0;
   const allocation = counts
     ? Object.fromEntries(requestedCategories.map((cat) => [cat, Math.min(counts[cat] ?? 0, weeklyLimits[cat] ?? Infinity)]))
     : allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits, total);
@@ -158,7 +174,7 @@ async function handlePOST(req: Request) {
       skipped:
         cappedOut.length === requestedCategories.length
           ? `주간 발행 상한에 걸려 추천을 건너뜀: ${cappedOut.join(", ")}`
-          : `배분 결과가 0건이라 추천을 건너뜀(전 카테고리가 목표 점유율 충족${cappedOut.length > 0 ? `, 주간 상한: ${cappedOut.join(", ")}` : ""})`,
+          : `배분 결과가 0건이라 추천을 건너뜀(전 카테고리가 목표 점유율 충족${cappedOut.length > 0 ? `, 주간 상한: ${cappedOut.join(", ")}` : ""}${excluded.size > 0 ? `, 이번 회차 제외: ${[...excluded].join(", ")}` : ""})`,
     });
   }
   // 후보 생성량은 최종 배분 중 가장 큰 카테고리 기준(한 번의 LLM 호출로 전 카테고리를 함께 만든다).
@@ -260,10 +276,11 @@ async function handlePOST(req: Request) {
       ...peerTopics.map((t) => ({ title: t.title, keyword: t.keyword })),
     ];
     const deduped: Suggestion[] = [];
-    const rejected: { title: string; against: string; reason: string }[] = [];
+    // keyword는 0건 회차 로그에 탈락 키워드를 남기기 위한 것(2026-10-07 — 건수만 남아 캐시에서 거꾸로 복원해야 했다).
+    const rejected: { title: string; keyword?: string; category?: string; against: string; reason: string; monthlyVolume?: number }[] = [];
     for (const s of suggestions) {
       if (resolveSuggestionCategory(s.category, targetCategories) === null) {
-        rejected.push({ title: s.title, against: "(카테고리)", reason: `요청하지 않은 카테고리: ${s.category}` });
+        rejected.push({ title: s.title, keyword: s.keyword, category: s.category, against: "(카테고리)", reason: `요청하지 않은 카테고리: ${s.category}` });
         continue;
       }
       const match = findNearDuplicate({ title: s.title, keyword: s.keyword || null }, dedupePool);
@@ -271,6 +288,8 @@ async function handlePOST(req: Request) {
         const peer = peerTitleAccount.get(match.existingTitle);
         rejected.push({
           title: s.title,
+          keyword: s.keyword,
+          category: resolveSuggestionCategory(s.category, targetCategories) ?? s.category,
           against: peer ? `[${peer}] ${match.existingTitle}` : match.existingTitle,
           reason: match.reason,
         });
@@ -317,15 +336,15 @@ async function handlePOST(req: Request) {
       const isTrend =
         hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, existing) || season !== null;
       if (competition && competition.opportunityScore < 40 && !isTrend) {
-        rejected.push({ title: s.title, against: "(경쟁도)", reason: `경쟁 과열 ${competition.opportunityScore}점: ${competition.summary}` });
+        rejected.push({ title: s.title, keyword: s.keyword, category: resolveSuggestionCategory(s.category, targetCategories) ?? s.category, against: "(경쟁도)", reason: `경쟁 과열 ${competition.opportunityScore}점: ${competition.summary}` });
         continue;
       }
       if (volume && volume.monthlyTotal < MIN_VOLUME_ANY) {
-        rejected.push({ title: s.title, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 없음` });
+        rejected.push({ title: s.title, keyword: s.keyword, category: resolveSuggestionCategory(s.category, targetCategories) ?? s.category, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 없음`, monthlyVolume: volume.monthlyTotal });
         continue;
       }
       if (volume && volume.monthlyTotal < 500 && !isTrend) {
-        rejected.push({ title: s.title, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 부족(하한 500)` });
+        rejected.push({ title: s.title, keyword: s.keyword, category: resolveSuggestionCategory(s.category, targetCategories) ?? s.category, against: "(검색량)", reason: `월간 검색량 ${volume.monthlyTotal}건 — 수요 부족(하한 500)`, monthlyVolume: volume.monthlyTotal });
         continue;
       }
       gated.push(s);
@@ -518,6 +537,7 @@ async function handlePOST(req: Request) {
     return NextResponse.json({
       added: insertedIds.length,
       ids: insertedIds,
+      allocation,
       dedupeRejected: rejected,
       portfolio: summarizePortfolio(enriched),
       editorialFocus: editorialFocus ? {
