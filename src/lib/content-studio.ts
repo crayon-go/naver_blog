@@ -367,6 +367,13 @@ function containsEntity(value: string, context: ContentStudioContext): boolean {
     if (entityTokens.length > 1) {
       const matched = entityTokens.filter((token) => valueTokens.includes(token)).length;
       if (matched / entityTokens.length >= 0.6) return true;
+    } else {
+      // 붙여 쓴 검색어("이명소리")를 제목이 나눠 쓰면("삐 소리 … 이명 원인") 통째 비교로는 못 찾아,
+      // 10-08 차곡이는 후보 12개가 모두 탈락하고 템플릿 제목·도입부로 나갔다. 두 조각(각 2자 이상)이 다 있으면 인정한다.
+      const chars = [...entityCompact];
+      for (let cut = 2; cut <= chars.length - 2; cut++) {
+        if (valueCompact.includes(chars.slice(0, cut).join("")) && valueCompact.includes(chars.slice(cut).join(""))) return true;
+      }
     }
     return valueTokens.some((token) => token.length >= 4 && entityCompact.startsWith(normalizedDuplicateKey(token)));
   });

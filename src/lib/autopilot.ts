@@ -80,6 +80,7 @@ const KEYS = {
   enabled: "autopilot_enabled",
   hour: "autopilot_hour",
   lastRunDate: "autopilot_last_run_date", // 하루 1회 가드(이력은 별도 테이블 없이 settings로)
+  openRunDate: "autopilot_open_run_date", // 정시 실행이 시작돼 아직 안 끝났다 — 프로세스가 죽으면 남는다
 } as const;
 
 const DEFAULTS: AutopilotConfig = {
@@ -539,12 +540,29 @@ function todayLocal(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-async function tickAutopilot() {
+export async function tickAutopilot(run: () => Promise<void> = () => runAutopilotOnce()) {
   const cfg = getAutopilotConfig();
   if (!cfg.enabled) return;
 
   const today = todayLocal();
-  if (getRaw(KEYS.lastRunDate) === today) return; // 오늘 이미 돌았음.
+  if (getRaw(KEYS.lastRunDate) === today) {
+    // 10-08 소담이: 초안 5건을 만든 뒤 서버 재시작으로 끊겨 예약 등록을 못 하고 다음 날이 0건이 됐다.
+    // 오늘 정시 실행이 끝나지 못한 채 남아 있으면 한 번만 이어서 돈다(표시를 먼저 지워 재차 끊겨도 반복하지 않는다).
+    if (getRaw(KEYS.openRunDate) !== today || isAutopilotRunning()) return;
+    setSetting(KEYS.openRunDate, "");
+    logOperation({
+      kind: "publish",
+      status: "progress",
+      message: "자동 운전이 서버 재시작으로 중간에 끊겨 이어서 돌립니다 — 이미 만든 초안은 그대로 쓰고 남은 단계를 진행합니다.",
+    });
+    runState().running = true;
+    try {
+      await run();
+    } finally {
+      runState().running = false;
+    }
+    return;
+  }
 
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
@@ -568,11 +586,13 @@ async function tickAutopilot() {
 
   // 완주 여부와 무관하게 시작 시점에 기록 — 실패해도 같은 날 무한 재시도하지 않는다.
   setSetting(KEYS.lastRunDate, today);
+  setSetting(KEYS.openRunDate, today);
   runState().running = true;
   try {
-    await runAutopilotOnce();
+    await run();
   } finally {
     runState().running = false;
+    setSetting(KEYS.openRunDate, "");
   }
 }
 

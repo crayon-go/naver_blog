@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce } from "../src/lib/autopilot";
+import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce, tickAutopilot } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
@@ -1296,3 +1296,48 @@ for (const publishedOnly of [false, true]) {
     assert.equal(collections, publishedOnly ? 2 : 1, "deferred mode can run separately after the active scope finishes");
   });
 }
+
+function settingValue(key: string): string | undefined {
+  return (db().prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+}
+
+test("scheduled tick marks its run open until it ends, even when the run throws", async () => {
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_hour", "6");
+  let seen: string | undefined;
+  await tickAutopilot(async () => { seen = settingValue("autopilot_open_run_date"); });
+  assert.equal(seen, "2026-09-20");
+  assert.equal(settingValue("autopilot_open_run_date"), "");
+  assert.equal(settingValue("autopilot_last_run_date"), "2026-09-20");
+
+  setSetting("autopilot_last_run_date", "");
+  await assert.rejects(tickAutopilot(async () => { throw new Error("offline run failure"); }), /offline run failure/);
+  assert.equal(settingValue("autopilot_open_run_date"), "");
+});
+
+test("tick resumes today's run once when a restart left it open", async () => {
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_hour", "6");
+  setSetting("autopilot_last_run_date", "2026-09-20");
+  let runs = 0;
+  const run = async () => { runs++; };
+  await tickAutopilot(run);
+  assert.equal(runs, 0, "a run that finished is not repeated");
+
+  setSetting("autopilot_open_run_date", "2026-09-19");
+  await tickAutopilot(run);
+  assert.equal(runs, 0, "yesterday's leftover mark is ignored");
+
+  setSetting("autopilot_open_run_date", "2026-09-20");
+  await tickAutopilot(run);
+  assert.equal(runs, 1);
+  assert.equal(settingValue("autopilot_open_run_date"), "");
+  await tickAutopilot(run);
+  assert.equal(runs, 1, "resumes only once even if the resumed run is cut off again");
+  assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '자동 운전이 서버 재시작으로%'").get());
+
+  setSetting("autopilot_open_run_date", "2026-09-20");
+  setSetting("autopilot_enabled", "false");
+  await tickAutopilot(run);
+  assert.equal(runs, 1, "turning autopilot off also stops the resume");
+});

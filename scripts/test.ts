@@ -377,6 +377,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "content-studio: builds usable deterministic fallback choices", fn: testContentStudioFallback },
   { name: "content-studio: ranks a natural review above the generic formula", fn: testContentStudioGenericTitleRegression },
   { name: "content-studio: prefers titles that keep the topic angle", fn: testContentStudioTopicAngleTitle },
+  { name: "content-studio: accepts a compound keyword written apart in the title", fn: testContentStudioCompoundEntitySplit },
   { name: "experience: scene archetypes need the scene in the topic", fn: testExperienceTopicContextGate },
   { name: "section structure: generic H2 headings are repaired with topic words", fn: testSectionHeadingRepair },
   { name: "content-studio: extracts and strips stored intros", fn: testContentStudioIntroExtraction },
@@ -5452,6 +5453,19 @@ function testContentStudioGenericTitleRegression() {
     { id: "natural", text: "루테인을 직접 먹어본 뒤 달라진 점과 아쉬웠던 점", archetype: "경험고백형" },
   ], context);
   assert.ok(scored.find((item) => item.id === "bad")!.score < scored.find((item) => item.id === "natural")!.score);
+}
+
+function testContentStudioCompoundEntitySplit() {
+  // 2026-10-08 차곡이 실측: 키워드 '이명소리'에 후보 12개가 모두 'entity is required'로 탈락했다.
+  const context = contentStudioContext({ primaryQuery: "이명소리", entity: "이명소리", intent: "cause", topicTitle: "귀에서 삐 소리 날 때, 이명 원인과 집에서 할 일" });
+  const [split, together, missing] = scoreTitleCandidates([
+    { id: "split", text: "귀에서 삐 소리 날 때, 이명 원인과 집에서 할 일", archetype: "경험고백형" },
+    { id: "together", text: "이명소리 갑자기 커질 때, 집에서 먼저 확인할 것", archetype: "경험고백형" },
+    { id: "missing", text: "귀에서 삐 하고 울릴 때, 원인과 집에서 할 일", archetype: "경험고백형" },
+  ], context);
+  assert.ok(!split.rejectionReasons.includes("entity is required"));
+  assert.ok(!together.rejectionReasons.includes("entity is required"));
+  assert.ok(missing.rejectionReasons.includes("entity is required"));
 }
 
 function testContentStudioTopicAngleTitle() {
