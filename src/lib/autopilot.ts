@@ -582,7 +582,13 @@ interface AutopilotServices {
   waitForGenerationJob: typeof waitForGenerationJob;
   runSuggest: typeof runSuggest;
   runPublishViaJob: typeof runPublishViaJob;
+  /** 추천 오류 뒤 다시 시도하기 전 대기 — 테스트가 0으로 바꾼다. */
+  pauseBeforeSuggestRetry?: () => Promise<void>;
 }
+
+// 추천이 오류로 끝나면(Bedrock 503 등 일시 장애) 이만큼 쉬고 남은 재시도 횟수 안에서 다시 부른다.
+// 10-07 호두방정은 첫 호출의 503 한 번에 추천 단계가 통째로 끝나 그날 준비 0건이었다.
+const SUGGEST_RETRY_DELAY_MS = 60_000;
 
 // 발행 파이프라인을 한 번 끝까지 굴린다. 각 단계는 독립 try/catch — 한 단계가 실패해도 다음으로.
 // prepare 모드는 대상 날짜 없이 카테고리별 재고를 채우고 ④ 예약 등록을 건너뛴다.
@@ -663,7 +669,19 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         const need = shortfall();
         if (shortCount(need) === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
         const before = new Set(loadPendingTopics().map((topic) => topic.id));
-        const result = await services.runSuggest(need, typeof need === "number" ? [...exhausted] : []);
+        let result: Awaited<ReturnType<typeof runSuggest>>;
+        try {
+          result = await services.runSuggest(need, typeof need === "number" ? [...exhausted] : []);
+        } catch (err) {
+          if (attempt === 4) throw err;
+          logOperation({
+            kind: "publish",
+            status: "warn",
+            message: `자동 추천 오류 — ${SUGGEST_RETRY_DELAY_MS / 1000}초 뒤 다시 시도합니다(${attempt}/4): ${err instanceof Error ? err.message : String(err)}`,
+          });
+          await (services.pauseBeforeSuggestRetry?.() ?? new Promise<void>((resolve) => setTimeout(resolve, SUGGEST_RETRY_DELAY_MS)));
+          continue;
+        }
         const suggestedIds = Array.isArray(result) ? result : result.ids;
         const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
           topic.status === "queued" && suggestedIds.includes(topic.id)).slice(0, shortCount(need));

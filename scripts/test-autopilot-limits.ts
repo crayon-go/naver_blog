@@ -718,6 +718,38 @@ test("retries leave out categories that came back empty", async () => {
   assert.deepEqual(excludes, [[], ["마음"], ["마음", "부모"], ["마음", "부모"]]);
 });
 
+// 10-07 호두방정: 첫 추천 호출의 Bedrock 503 한 번에 추천 단계가 끝나 준비 0건이었다.
+test("a failed suggest call waits and retries within the attempt budget", async () => {
+  Array.from({ length: 4 }, () => ready());
+  const fake = fakeAutopilot();
+  let calls = 0;
+  let pauses = 0;
+  fake.services.pauseBeforeSuggestRetry = async () => { pauses++; };
+  fake.services.runSuggest = async () => {
+    calls++;
+    if (calls === 1) throw new Error("suggest 실패: HTTP 500 {\"error\":\"503 Bedrock is unable to process your request.\"}");
+    return { ids: [topic(), topic()], allocation: { test: 2 } };
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(calls, 2);
+  assert.equal(pauses, 1);
+  assert.equal(fake.drafts.length, 2);
+});
+
+test("suggest errors on every attempt end the stage after four tries", async () => {
+  Array.from({ length: 4 }, () => ready());
+  const fake = fakeAutopilot();
+  let calls = 0;
+  fake.services.pauseBeforeSuggestRetry = async () => {};
+  fake.services.runSuggest = async () => {
+    calls++;
+    throw new Error("offline suggest failure");
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.equal(calls, 4);
+  assert.equal(fake.drafts.length, 0);
+});
+
 test("array results from older suggest callers still work without exclusions", async () => {
   Array.from({ length: 4 }, () => ready());
   const fake = fakeAutopilot();
