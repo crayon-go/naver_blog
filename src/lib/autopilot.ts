@@ -1139,26 +1139,34 @@ function isPublishJobSummary(value: unknown): value is PublishJobSummary {
   );
 }
 
-// 다른 계정이 네이버 작업 중이면 이 만큼까지 기다렸다가 예약 등록한다(네이버 작업은 한 번에 한 계정).
-// 글 생성까지 끝낸 하루치 자동 운전을 남의 계정 하트 몇 분 때문에 통째로 실패시키지 않으려는 것.
-// 같은 프로세스 안의 충돌(수동 발행 등)은 기다리지 않는다 — 예전과 같이 실패로 기록한다.
+// 다른 네이버 작업(다른 계정이든 같은 계정의 이웃 작업이든)이 돌고 있으면 이만큼까지 기다렸다가 예약 등록한다.
+// 글 생성까지 끝낸 하루치 자동 운전을 하트·댓글 몇 분 때문에 통째로 실패시키지 않으려는 것.
+// 재시작 뒤 이어 실행은 아무 시각에나 돌아 같은 계정 이웃 작업과 겹칠 수 있다(2026-10-09).
+// 발행 작업 자체가 돌고 있으면(수동 발행) 기다리지 않는다 — 호출부가 먼저 실패로 기록한다.
 const FOREIGN_LOCK_WAIT_MS = 45 * 60 * 1000;
 const FOREIGN_LOCK_POLL_MS = 60 * 1000;
 
-async function runPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {
-  const deadline = Date.now() + FOREIGN_LOCK_WAIT_MS;
+export async function waitForNaverIdleBeforePublish(
+  sleep: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, FOREIGN_LOCK_POLL_MS)),
+  waitMs = FOREIGN_LOCK_WAIT_MS,
+): Promise<void> {
+  const deadline = Date.now() + waitMs;
   let announced = false;
-  while (!stopRequested() && Date.now() < deadline && !runningPublishJob() && currentNaverBlocker()?.account) {
+  while (!stopRequested() && Date.now() < deadline && !runningPublishJob() && currentNaverBlocker()) {
     if (!announced) {
       announced = true;
       logOperation({
         kind: "publish",
         status: "progress",
-        message: `자동 운전: 예약발행 대기 — ${naverConflictLabel()} 끝나길 기다립니다(최대 ${FOREIGN_LOCK_WAIT_MS / 60_000}분).`,
+        message: `자동 운전: 예약발행 대기 — ${naverConflictLabel()} 끝나길 기다립니다(최대 ${waitMs / 60_000}분).`,
       });
     }
-    await new Promise((resolve) => setTimeout(resolve, FOREIGN_LOCK_POLL_MS));
+    await sleep();
   }
+}
+
+async function runPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {
+  await waitForNaverIdleBeforePublish();
   return startPublishViaJob(scope);
 }
 

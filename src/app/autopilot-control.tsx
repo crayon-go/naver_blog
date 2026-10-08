@@ -20,6 +20,10 @@ interface TickerBootStatus {
   bootedAt: string | null;
   tickers: string[];
   staleModules: string[];
+  restartSafety?: {
+    busy: string[];
+    upcoming: { label: string; at: string; inMinutes: number }[];
+  };
 }
 
 interface OperationLogRow {
@@ -313,8 +317,29 @@ function TickerBootNotice({ boot }: { boot: TickerBootStatus }) {
         {boot.staleModules.length > 3 ? ` 외 ${boot.staleModules.length - 3}건` : ""}). 지금 상태로 두면 매일 자동실행은
         수정 전 코드로 돕니다.
       </div>
+      {boot.restartSafety && <RestartTiming safety={boot.restartSafety} />}
     </div>
   );
+}
+
+// 재시작하면 진행 중인 작업이 끊긴다(10-08 소담이 자동 운전 → 다음 날 발행 0건). 언제 해도 되는지 같이 알린다.
+function RestartTiming({ safety }: { safety: NonNullable<TickerBootStatus["restartSafety"]> }) {
+  const soon = safety.upcoming.map((item) => `${item.label} ${item.at}(${item.inMinutes}분 뒤)`).join(", ");
+  if (safety.busy.length > 0) {
+    return (
+      <div className="mt-1.5 font-semibold text-red-700 dark:text-red-300">
+        지금은 재시작하지 마세요 — 진행 중: {safety.busy.join(", ")}. 끝난 뒤 재시작하세요.
+      </div>
+    );
+  }
+  if (safety.upcoming.length > 0) {
+    return (
+      <div className="mt-1.5 font-semibold">
+        곧 시작하는 작업이 있습니다: {soon}. 지금 바로 재시작하거나, 그 작업이 끝난 뒤 재시작하세요.
+      </div>
+    );
+  }
+  return <div className="mt-1.5 font-semibold text-emerald-700 dark:text-emerald-300">지금 재시작해도 됩니다 — 진행 중이거나 40분 안에 시작할 작업이 없습니다.</div>;
 }
 
 function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; stale: boolean }) {

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce, tickAutopilot } from "../src/lib/autopilot";
+import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
@@ -16,10 +16,11 @@ import {
   releaseDraftImageLock,
   tryAcquireDraftImageLock,
 } from "../src/lib/draft-image-lock";
-import { currentNaverOperation, runNaverOperation } from "../src/lib/naver-operation-lock";
+import { currentNaverOperation, releaseNaverOperation, runNaverOperation, tryAcquireNaverOperation } from "../src/lib/naver-operation-lock";
 import { startImageGeneration } from "../src/lib/image-generation";
 import { logOperation } from "../src/lib/operation-log";
 import { backfillPostUrls } from "../src/lib/post-url-backfill";
+import { getRestartSafety } from "../src/lib/restart-safety";
 import type { BlogPostListItem } from "../src/lib/blog-post-list";
 
 const now = new Date(2026, 8, 20, 6);
@@ -1340,4 +1341,44 @@ test("tick resumes today's run once when a restart left it open", async () => {
   setSetting("autopilot_enabled", "false");
   await tickAutopilot(run);
   assert.equal(runs, 1, "turning autopilot off also stops the resume");
+});
+
+test("publish registration waits for this account's neighbor job instead of failing at once", async () => {
+  const lease = tryAcquireNaverOperation("neighbor-comment", "서로이웃 댓글");
+  assert.ok(lease);
+  let sleeps = 0;
+  await waitForNaverIdleBeforePublish(async () => {
+    sleeps++;
+    releaseNaverOperation(lease);
+  });
+  assert.equal(sleeps, 1);
+  assert.equal(currentNaverOperation(), undefined);
+  assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '자동 운전: 예약발행 대기%'").get());
+
+  let idleSleeps = 0;
+  await waitForNaverIdleBeforePublish(async () => { idleSleeps++; });
+  assert.equal(idleSleeps, 0, "no wait when Naver is idle");
+});
+
+test("restart notice names running work and runs about to start", () => {
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_hour", "6");
+  let safety = getRestartSafety(new Date(2026, 8, 20, 5, 40));
+  assert.deepEqual(safety.busy, []);
+  assert.equal(safety.upcoming.length, 1);
+  assert.match(safety.upcoming[0].label, /자동 운전$/);
+  assert.equal(safety.upcoming[0].at, "06:00");
+  assert.equal(safety.upcoming[0].inMinutes, 20);
+
+  setSetting("autopilot_last_run_date", "2026-09-20");
+  assert.equal(getRestartSafety(new Date(2026, 8, 20, 5, 40)).upcoming.length, 0, "today's run already started");
+
+  const lease = tryAcquireNaverOperation("neighbor-comment", "서로이웃 댓글");
+  assert.ok(lease);
+  try {
+    safety = getRestartSafety(new Date(2026, 8, 20, 5, 40));
+    assert.deepEqual(safety.busy, ["네이버 작업(서로이웃 댓글)"]);
+  } finally {
+    releaseNaverOperation(lease);
+  }
 });
