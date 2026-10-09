@@ -7,7 +7,7 @@ import {
   categorySuggestWeight,
   categoryWeeklyCap,
 } from "../src/lib/anthropic";
-import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
+import { POST as suggestTopics, usedKeywordList } from "../src/app/api/topics/suggest/route";
 import { selectTopicPortfolio } from "../src/lib/topic-strategy";
 import {
   buildRecentDiversityProfile,
@@ -135,6 +135,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       ...[null, "x", [1], ["unknown"], {}].map((excludeCategories) => JSON.stringify({ total: 3, excludeCategories })),
       JSON.stringify({ excludeCategories: [categories[0]] }),
       JSON.stringify({ counts: { [categories[0]]: 3 }, excludeCategories: [categories[0]] }),
+      ...[null, "x", [1], [""], ["  "], ["가".repeat(61)], Array.from({ length: 201 }, (_, i) => `k${i}`)]
+        .map((avoidKeywords) => JSON.stringify({ total: 3, avoidKeywords })),
     ];
     for (const body of bodies) {
       const response = await suggestTopics(new Request("http://localhost/api/topics/suggest", { method: "POST", body }));
@@ -149,6 +151,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       {}, { count: 2 }, { category: categories[0] }, { category: categories[0], count: 5 },
       { counts: Object.fromEntries(categories.map((cat) => [cat, 3])) }, { counts: { [categories[0]]: 1, [categories[1]]: 0 } },
       { total: 2, excludeCategories: [] }, { total: 2, excludeCategories: [categories[0], categories[1]] },
+      { total: 2, avoidKeywords: [] }, { total: 2, excludeCategories: [categories[0]], avoidKeywords: ["낮잠 시간"] },
+      { counts: { [categories[0]]: 2 }, avoidKeywords: ["서큘레이터"] },
     ];
     for (const body of bodies) {
       await assert.rejects(suggestTopics(new Request("http://localhost/api/topics/suggest", {
@@ -207,6 +211,16 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     assert.match(source, /const MIN_VOLUME_ANY = 30;/);
     assert.match(source, /volume\.monthlyTotal < 500/);
     assert.match(source, /competition\.opportunityScore < 40/);
+  } },
+  { name: "prompt keyword list folds the same keyword the way the dedupe gate does", fn: async () => {
+    assert.deepEqual(usedKeywordList([
+      { keyword: "낮잠 시간" }, { keyword: "낮잠시간" }, { keyword: " 서큘레이터 " }, { keyword: null }, { keyword: "" },
+      { keyword: "건강검진, 전날 음식" }, { keyword: "건강검진 전날음식" },
+    ]), ["낮잠 시간", "서큘레이터", "건강검진, 전날 음식"]);
+    // 다른 계정 주제도 프롬프트 목록에 들어가야 모델이 교차 중복을 피할 수 있다(10-09 차곡이).
+    const source = await fs.readFile(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+    assert.match(source, /usedKeywords: usedKeywordList\(\[\.\.\.existing, \.\.\.peerTopics\]\)/);
+    assert.ok(source.indexOf("const peerTopics = collectPeerTopics()") < source.indexOf("const userPrompt = buildPrompt("));
   } },
 ];
 

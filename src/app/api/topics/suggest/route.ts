@@ -25,7 +25,7 @@ import {
 } from "@/lib/topic-strategy";
 import { fetchBlogCompetition } from "@/lib/naver-blog-competition";
 import { explorationSeeds, underexploredGroups } from "@/lib/theme-coverage";
-import { findNearDuplicate } from "@/lib/topic-dedupe";
+import { findNearDuplicate, normalizeForDedupe } from "@/lib/topic-dedupe";
 import { recentTopicCountsByCategory } from "@/lib/topic-state";
 import { fetchKeywordVolumes, normalizeAdKeyword, type KeywordVolume } from "@/lib/naver-searchad";
 import {
@@ -80,7 +80,12 @@ interface SuggestRequest {
   // 자동 운전 재시도가 직전 회차에 전량 탈락한 카테고리를 다시 요청하지 않게 하려는 것 — 탈락은 토픽으로
   // 남지 않아 부족분이 그대로라, 재시도마다 같은 카테고리에 같은 몫이 가서 세 번 연속 0건이 났다.
   excludeCategories?: string[];
+  // 같은 자동 운전 실행의 앞 회차에서 탈락한 키워드. 프롬프트에 알려 같은 후보를 다시 내지 않게 한다
+  // (10-09 차곡이: 낮잠 시간·서큘레이터·백내장초기증상이 회차마다 다시 나와 다시 탈락).
+  avoidKeywords?: string[];
 }
+
+const MAX_AVOID_KEYWORDS = 200;
 
 interface Suggestion {
   title: string;
@@ -96,7 +101,14 @@ async function handlePOST(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "요청은 JSON 객체여야 합니다." }, { status: 400 });
   }
-  const { category, count, total, counts, excludeCategories } = body as SuggestRequest;
+  const { category, count, total, counts, excludeCategories, avoidKeywords } = body as SuggestRequest;
+  if ("avoidKeywords" in body) {
+    const valid = Array.isArray(avoidKeywords) && avoidKeywords.length <= MAX_AVOID_KEYWORDS &&
+      avoidKeywords.every((kw) => typeof kw === "string" && kw.trim().length > 0 && kw.length <= 60);
+    if (!valid) {
+      return NextResponse.json({ error: `avoidKeywords는 1~60자 문자열 배열(최대 ${MAX_AVOID_KEYWORDS}개)이어야 합니다.` }, { status: 400 });
+    }
+  }
   if ("excludeCategories" in body) {
     const valid = Array.isArray(excludeCategories) &&
       excludeCategories.every((cat) => typeof cat === "string" && SUGGEST_CATEGORIES.includes(cat));
@@ -193,6 +205,8 @@ async function handlePOST(req: Request) {
 
   // 1. 컨텍스트 수집
   const existing = collectExistingTopics();
+  // 이 서버가 운영하는 다른 블로그 계정이 다룬 주제 — 아래 중복 검사(peer-topics.ts)와 프롬프트 키워드 목록에 같이 쓴다.
+  const peerTopics = collectPeerTopics();
   const trends = await getTrends(false).catch(() => null);
   // 시즌 캘린더 — 다가오는 명절·시즌을 프롬프트에 알리고, 걸린 후보는 게이트를 우회시킨다(season-calendar.ts).
   const activeSeasons = activeSeasonEvents(recommendationDate);
@@ -240,6 +254,8 @@ async function handlePOST(req: Request) {
       perCategory: generationPerCategory,
       finalPerCategory: allocation,
       existing,
+      usedKeywords: usedKeywordList([...existing, ...peerTopics]),
+      avoidKeywords: avoidKeywords ?? [],
       trends,
       longtailByCategory,
       discoveredByCategory,
@@ -269,7 +285,6 @@ async function handlePOST(req: Request) {
     // 근접 중복 하드 차단 — 사실상 같은 제목/키워드의 재발행이 유사문서 필터를 부른다.
     // 기존 전체 토픽 + 이번 배치 내 상호 중복을 모두 검사한다.
     // 이 서버가 운영하는 다른 블로그 계정이 다룬 주제도 넣는다(교차 중복 차단, peer-topics.ts).
-    const peerTopics = collectPeerTopics();
     const peerTitleAccount = new Map(peerTopics.map((t) => [t.title, t.account]));
     const dedupePool: { title: string; keyword: string | null }[] = [
       ...existing.map((t) => ({ title: t.title, keyword: t.keyword })),
@@ -763,6 +778,11 @@ interface PromptInput {
   // 카테고리별 최종 저장 수량(성과 기반 차등 배분).
   finalPerCategory: Record<string, number>;
   existing: { title: string; category: string; keyword: string | null }[];
+  // 이 블로그 + 다른 계정이 이미 쓴 키워드 전부. 중복 검사는 키워드 완전 일치를 자르는데,
+  // "최근 다룬 글"은 이 블로그 60건만 보여줘서 다른 계정 글과의 중복을 모델이 피할 수 없었다
+  // (10-03~09 차곡이 탈락 71건 중 37건이 다른 계정 글과 중복).
+  usedKeywords: string[];
+  avoidKeywords: string[];
   trends: { items: TrendItem[] } | null;
   longtailByCategory: Record<string, string[]>;
   // 외부 검색 수요 발굴 결과(검색광고 연관키워드 + 자동완성) — 검색량·경쟁도가 붙어 있다.
@@ -907,8 +927,35 @@ function buildPrompt(input: PromptInput): string {
     }
   }
 
+  if (input.usedKeywords.length > 0) {
+    lines.push(
+      "", "---", "## 이미 쓴 키워드 (이 블로그 + 같은 운영자의 다른 블로그) — 같은 키워드는 자동 탈락",
+      "아래 키워드와 띄어쓰기만 다르고 같은 키워드는 중복으로 버려집니다. 같은 소재를 다른 각도로 쓰려면 <keyword> 자체를 바꾸세요(예: \"화병 증상\" → \"화병 자가진단\").",
+      input.usedKeywords.join(", ")
+    );
+  }
+  if (input.avoidKeywords.length > 0) {
+    lines.push(
+      "", "## 이번 실행 앞 회차에서 탈락한 키워드 (다시 내지 마세요)",
+      "중복·경쟁 과열·검색량 부족으로 이미 걸러졌습니다. 같은 키워드나 띄어쓰기만 바꾼 변형은 또 탈락합니다.",
+      input.avoidKeywords.join(", ")
+    );
+  }
+
   lines.push("", "---", "위 자료를 종합해, 소재가 골고루 다양하도록 시스템 프롬프트의 출력 형식 그대로 추천하세요.");
   return lines.join("\n");
+}
+
+// 중복 검사의 키워드 비교(normalizeForDedupe 후 공백 제거)와 같은 기준으로 한 번씩만.
+export function usedKeywordList(topics: { keyword: string | null }[]): string[] {
+  const seen = new Map<string, string>();
+  for (const { keyword } of topics) {
+    const trimmed = keyword?.trim();
+    if (!trimmed) continue;
+    const key = normalizeForDedupe(trimmed).replace(/ /g, "");
+    if (key && !seen.has(key)) seen.set(key, trimmed);
+  }
+  return [...seen.values()];
 }
 
 // 자동완성 시드 만들기 — 카테고리별 실데이터 인기검색어 + 최근 글 키워드 + 테마 힌트 단어.

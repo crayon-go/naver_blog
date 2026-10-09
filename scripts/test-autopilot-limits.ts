@@ -713,10 +713,36 @@ test("retries leave out categories that came back empty", async () => {
       { ids: [topic("queued", "몸")], allocation: { 몸: 1, 마음: 1 } },
       { ids: [], allocation: { 부모: 1 } },
     ];
-    return results[excludes.length - 1] ?? { ids: [], allocation: {} };
+    return results[excludes.length - 1] ?? { ids: [], allocation: { 리빙: 1 } };
   };
   await runAutopilotOnce(fake.services, now);
-  assert.deepEqual(excludes, [[], ["마음"], ["마음", "부모"], ["마음", "부모"]]);
+  assert.deepEqual(excludes, [[], ["마음"], ["마음", "부모"], ["마음", "부모", "리빙"]]);
+});
+
+// 10-09 차곡이: 같은 탈락 키워드가 회차마다 다시 나왔고, 4차는 제외가 전 카테고리를 덮어 LLM 호출 없이 끝났다.
+test("rejected keywords carry into later rounds and an all-excluded round resets exclusions once", async () => {
+  Array.from({ length: 4 }, () => ready());
+  const fake = fakeAutopilot();
+  const calls: { exclude: string[]; avoid: string[] }[] = [];
+  fake.services.runSuggest = async (need, exclude = [], avoid = []) => {
+    assert.equal(typeof need, "number");
+    calls.push({ exclude: [...exclude], avoid: [...avoid] });
+    const results: { ids: number[]; allocation: Record<string, number>; rejectedKeywords: string[] }[] = [
+      { ids: [], allocation: { 몸: 1, 마음: 1 }, rejectedKeywords: ["낮잠 시간", "서큘레이터"] },
+      { ids: [], allocation: { 몸: 0, 마음: 0 }, rejectedKeywords: [] },
+      { ids: [topic("queued", "몸")], allocation: { 몸: 1, 마음: 1 }, rejectedKeywords: ["낮잠 시간", "백내장초기증상"] },
+    ];
+    return results[calls.length - 1] ?? { ids: [], allocation: {}, rejectedKeywords: [] };
+  };
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(calls, [
+    { exclude: [], avoid: [] },
+    { exclude: ["몸", "마음"], avoid: ["낮잠 시간", "서큘레이터"] },
+    { exclude: [], avoid: ["낮잠 시간", "서큘레이터"] },
+    { exclude: ["마음"], avoid: ["낮잠 시간", "서큘레이터", "백내장초기증상"] },
+    { exclude: ["마음"], avoid: ["낮잠 시간", "서큘레이터", "백내장초기증상"] },
+  ]);
+  assert.equal(fake.drafts.length, 1);
 });
 
 // 10-07 호두방정: 첫 추천 호출의 Bedrock 503 한 번에 추천 단계가 끝나 준비 0건이었다.

@@ -685,13 +685,16 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       const shortCount = (need: number | Record<string, number>) =>
         typeof need === "number" ? need : Object.values(need).reduce((sum, n) => sum + n, 0);
       const exhausted = new Set<string>();
+      // 앞 회차 탈락 키워드는 매 회차 넘긴다 — 모델이 같은 후보를 다시 내 같은 게이트에 걸리던 것(10-09 차곡이).
+      const avoided = new Set<string>();
+      let exclusionsReset = false;
       for (let attempt = 1; attempt <= 4; attempt++) {
         const need = shortfall();
         if (shortCount(need) === 0 || stopRequested() || !canLaunchGeneration(generation)) break;
         const before = new Set(loadPendingTopics().map((topic) => topic.id));
         let result: Awaited<ReturnType<typeof runSuggest>>;
         try {
-          result = await services.runSuggest(need, typeof need === "number" ? [...exhausted] : []);
+          result = await services.runSuggest(need, typeof need === "number" ? [...exhausted] : [], [...avoided].slice(-200));
         } catch (err) {
           if (attempt === 4) throw err;
           logOperation({
@@ -707,7 +710,19 @@ export async function runAutopilotOnce(services: AutopilotServices = {
           topic.status === "queued" && suggestedIds.includes(topic.id)).slice(0, shortCount(need));
         selected = [...selected, ...added];
         counts.suggested += added.length;
+        if (!Array.isArray(result)) {
+          for (const keyword of result.rejectedKeywords ?? []) avoided.add(keyword);
+        }
         if (typeof need === "number" && !Array.isArray(result)) {
+          const allocated = Object.values(result.allocation ?? {}).reduce((sum, n) => sum + n, 0);
+          // 제외가 남은 카테고리를 전부 덮으면 회차가 LLM 호출 없이 헛돈다(10-09 차곡이 4차). 탈락 키워드는
+          // 이제 회피 목록으로 넘어가니 제외를 한 번 풀고, 이 헛돈 회차는 재시도 횟수에서 빼 준다.
+          if (allocated === 0 && exhausted.size > 0 && !exclusionsReset) {
+            exclusionsReset = true;
+            exhausted.clear();
+            attempt--;
+            continue;
+          }
           for (const [category, n] of Object.entries(result.allocation ?? {})) {
             if (n > 0 && !added.some((topic) => topic.category === category)) exhausted.add(category);
           }
@@ -920,6 +935,8 @@ export interface SuggestRunResult {
   ids: number[];
   /** 라우트가 이번 회차에 카테고리별로 배분한 몫 — 자동 운전 재시도가 전량 탈락 카테고리를 가린다. */
   allocation?: Record<string, number>;
+  /** 이번 회차에 중복·게이트로 탈락한 키워드 — 다음 회차 avoidKeywords로 넘긴다. */
+  rejectedKeywords?: string[];
 }
 
 interface SuggestRejected {
@@ -934,13 +951,20 @@ interface SuggestRejected {
 // 자기 자신의 /api/topics/suggest를 호출해 queued 토픽을 보충.
 // 숫자면 그 총량을 라우트가 카테고리 가중치로 나누고, 객체면 카테고리별로 정확히 그만큼만 뽑는다.
 // excludeCategories는 총량 요청에서만 — 그 카테고리 몫을 나머지로 돌린다.
-async function runSuggest(need: number | Record<string, number>, excludeCategories: string[] = []): Promise<SuggestRunResult | number[]> {
+async function runSuggest(
+  need: number | Record<string, number>,
+  excludeCategories: string[] = [],
+  avoidKeywords: string[] = []
+): Promise<SuggestRunResult | number[]> {
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(typeof need === "number"
-      ? { total: need, ...(excludeCategories.length ? { excludeCategories } : {}) }
-      : { counts: need }),
+    body: JSON.stringify({
+      ...(typeof need === "number"
+        ? { total: need, ...(excludeCategories.length ? { excludeCategories } : {}) }
+        : { counts: need }),
+      ...(avoidKeywords.length ? { avoidKeywords } : {}),
+    }),
   });
   if (!res.ok) throw new Error(`suggest 실패: HTTP ${res.status} ${await safeText(res)}`);
   const data = (await res.json().catch(() => ({}))) as {
@@ -951,7 +975,8 @@ async function runSuggest(need: number | Record<string, number>, excludeCategori
     dedupeRejected?: SuggestRejected[];
   };
   const added = data.added ?? 0;
-  const excludedNote = excludeCategories.length ? ` (앞 회차 전량 탈락 제외: ${excludeCategories.map(shortCategory).join(", ")})` : "";
+  const excludedNote = (excludeCategories.length ? ` (앞 회차 전량 탈락 제외: ${excludeCategories.map(shortCategory).join(", ")})` : "") +
+    (avoidKeywords.length ? ` (앞 회차 탈락 키워드 ${avoidKeywords.length}개 회피 요청)` : "");
   logOperation({
     kind: "publish",
     status: "progress",
@@ -965,7 +990,14 @@ async function runSuggest(need: number | Record<string, number>, excludeCategori
         ({ keyword: keyword || title, category, against, reason, monthlyVolume })),
     },
   });
-  return { ids: data.ids ?? [], allocation: data.allocation };
+  return {
+    ids: data.ids ?? [],
+    allocation: data.allocation,
+    rejectedKeywords: (data.dedupeRejected ?? [])
+      .filter((item) => item.against !== "(카테고리)")
+      .map((item) => (item.keyword || item.title || "").trim())
+      .filter((keyword) => keyword.length > 0 && keyword.length <= 60),
+  };
 }
 
 function shortCategory(category: string): string {
