@@ -142,7 +142,12 @@ function autopilotSummaryNote(detail: Record<string, unknown>): string | null {
     const n = Number(counts[key]);
     if (Number.isFinite(n) && n > 0) parts.push(`${label} ${n}`);
   }
-  return parts.length > 0 ? parts.join(" · ") : "변경 없음 (대상 날짜 몫이 이미 충분)";
+  if (parts.length > 0) return parts.join(" · ");
+  const targetDate = typeof detail.targetDate === "string" ? detail.targetDate : null;
+  const startedAt = typeof detail.startedAt === "string" ? new Date(detail.startedAt) : null;
+  if (!targetDate) return "변경 없음 (대상 날짜 몫이 이미 충분)";
+  const rest = startedAt && !Number.isNaN(startedAt.getTime()) ? restNote(startedAt, targetDate) : "";
+  return `변경 없음 (${targetDate} 몫이 이미 충분${rest})`;
 }
 
 export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {

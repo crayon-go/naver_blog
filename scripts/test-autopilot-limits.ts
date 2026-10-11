@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
+import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, listAutopilotRuns, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
@@ -577,6 +577,12 @@ test("rest days are listed for the panel and named in the start log when skipped
   assert.deepEqual(getAutopilotPreview(eve).restDays, restDaysAhead(eve));
   await runAutopilotOnce(fakeAutopilot(eve).services, eve);
   assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '자동 운전 시작 (대상 2026-10-12 · %휴무일 2026-10-11 건너뜀)'").get());
+  const restDay = new Date(2026, 9, 11, 7);
+  logOperation({ kind: "publish", status: "success", message: "자동 운전 종료", detail: {
+    jobKind: "autopilot", mode: "full", startedAt: restDay.toISOString(), endedAt: restDay.toISOString(), durationMs: 0,
+    targetDate: "2026-10-12", summary: { suggested: 0, drafted: 0, published: 0 },
+  } });
+  assert.equal(listAutopilotRuns(1)[0].note, "변경 없음 (2026-10-12 몫이 이미 충분 · 휴무일 2026-10-11 건너뜀)");
 });
 
 test("existing target schedules reduce work; day-after backlog and registered records stay untouched", async () => {
