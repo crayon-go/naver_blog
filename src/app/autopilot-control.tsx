@@ -40,6 +40,7 @@ interface AutopilotPreview {
   publishCandidates: number;
   dailyTarget: number;
   tomorrowScheduled: number;
+  restDays?: string[];
   queued: number;
   review: number;
   reviewDone: number;
@@ -358,6 +359,11 @@ function AutopilotPreviewBox({ preview, stale }: { preview: AutopilotPreview; st
         <PreviewStat label="검토 완료" value={preview.reviewDone} />
         <PreviewStat label="예약됨" value={preview.scheduled} />
       </div>
+      {preview.restDays && preview.restDays.length > 0 && (
+        <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+          발행 휴무일(주 1일 · 이 날은 예약 없음): {preview.restDays.map(formatRestDay).join(" · ")}
+        </div>
+      )}
       {preview.plan?.length > 0 ? (
         <div className="mt-2 space-y-1.5">
           {preview.plan.map((step) => (
@@ -399,6 +405,13 @@ function logTime(createdAt: string): string {
   const d = new Date(createdAt.includes("T") ? createdAt : `${createdAt.replace(" ", "T")}Z`);
   if (Number.isNaN(d.getTime())) return createdAt.slice(11, 16);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function formatRestDay(date: string): string {
+  const day = new Date(`${date}T00:00:00`);
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return `${date.slice(5)}(${"일월화수목금토"[day.getDay()]})${date === today ? " 오늘" : ""}`;
 }
 
 function PreviewStat({ label, value }: { label: string; value: number | string }) {

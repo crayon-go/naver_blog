@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
 import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
-import { nextPublishingDate, planAndPersistSchedules } from "../src/lib/scheduler";
+import { nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
 import { startPublishJob } from "../src/lib/publish-job";
@@ -557,12 +557,26 @@ test("9 queued -> exactly 6 generated/registered; repeated filled run is a no-op
   assert.deepEqual(fake.suggestions, []);
   assert.equal(finalLog().summary.drafted, 6);
   for (const value of Object.values(finalLog().stageElapsedMs)) assert.equal(typeof value, "number");
+  const lastMessage = () => (db().prepare("SELECT message FROM operation_logs WHERE kind = 'publish' AND message LIKE '자동 운전 %' ORDER BY id DESC LIMIT 1").get() as { message: string }).message;
+  assert.equal(lastMessage(), "자동 운전 종료");
   const snapshot = schedules();
   await runAutopilotOnce(fake.services, now);
   assert.deepEqual(schedules(), snapshot);
   assert.equal(fake.drafts.length, 6);
   assert.equal(fake.publishScopes.length, 1);
   assert.equal(finalLog().summary.published, 0);
+  // 10-11 호두방정 휴무일: 07:00 실행이 같은 초에 끝났는데 사유가 없어 '왜 예약이 없나'를 알 수 없었다.
+  assert.equal(lastMessage(), "자동 운전 종료 — 2026-09-21 몫 6건이 이미 예약돼 있어 할 일이 없었습니다");
+  assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '자동 운전 시작 (대상 2026-09-21 · %'").get());
+});
+
+test("rest days are listed for the panel and named in the start log when skipped", async () => {
+  assert.deepEqual(restDaysAhead(new Date(2026, 9, 5, 9), 14), ["2026-10-08", "2026-10-11"]);
+  const eve = new Date(2026, 9, 10, 7);
+  assert.equal(nextPublishingDate(eve), "2026-10-12");
+  assert.deepEqual(getAutopilotPreview(eve).restDays, restDaysAhead(eve));
+  await runAutopilotOnce(fakeAutopilot(eve).services, eve);
+  assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '자동 운전 시작 (대상 2026-10-12 · %휴무일 2026-10-11 건너뜀)'").get());
 });
 
 test("existing target schedules reduce work; day-after backlog and registered records stay untouched", async () => {

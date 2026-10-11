@@ -26,7 +26,7 @@ import { listOperationsBetween, listRecentOperations, logOperation, type Operati
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
-import { nextPublishingDate } from "./scheduler";
+import { nextPublishingDate, restDaysAhead } from "./scheduler";
 import { publishDayBudget, type PublishScope } from "./publish-scope";
 import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-state";
 import { SUGGEST_CATEGORIES, categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
@@ -56,6 +56,7 @@ export interface AutopilotPreview {
   publishCandidates: number; // Selected stock within targetDate's remaining budget.
   dailyTarget: number; // 메인 '하루 발행 설정' — 보충 기준
   tomorrowScheduled: number; // Count on targetDate (legacy API field name).
+  restDays: string[]; // 오늘부터 14일 안의 이 계정 발행 휴무일(주 1일, scheduler isRestDay)
   queued: number;
   review: number;
   reviewDone: number;
@@ -371,6 +372,7 @@ export function getAutopilotPreview(now: Date = new Date()): AutopilotPreview {
     publishCandidates,
     dailyTarget: daily,
     tomorrowScheduled,
+    restDays: restDaysAhead(now),
     queued: count("queued"),
     review: count("review"),
     reviewDone: count("review_done"),
@@ -638,7 +640,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       kind: "publish",
       status: "started",
       message: dayPlan
-        ? `자동 운전 시작 (하루 발행=${getSettings().daily_publish_count}건 기준)`
+        ? `자동 운전 시작 (대상 ${dayPlan.scope.targetDate} · 하루 발행=${getSettings().daily_publish_count}건 기준${restNote(now, dayPlan.scope.targetDate)})`
         : `글 준비 시작 — 카테고리별 ${PREPARE_PER_CATEGORY}건 기준 (예약 등록 제외)`,
       detail: { jobKind: "autopilot", mode, startedAt: new Date(startedAtMs).toISOString() },
     });
@@ -815,7 +817,9 @@ export async function runAutopilotOnce(services: AutopilotServices = {
 
     const stopped = stopRequested();
     const doneMessage = dayPlan
-      ? "자동 운전 종료"
+      ? counts.suggested + counts.drafted + counts.published === 0 && publishDayBudget(dayPlan.scope).remoteRemaining === 0
+        ? `자동 운전 종료 — ${dayPlan.scope.targetDate} 몫 ${dayPlan.scope.dailyLimit}건이 이미 예약돼 있어 할 일이 없었습니다`
+        : "자동 운전 종료"
       : `글 준비 완료 — 카테고리별 준비 ${selection.topicIds.length}건, '예약 등록'을 누르세요`;
     logOperation({
       kind: "publish",
@@ -838,6 +842,12 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     runState().executing = false;
     runState().mode = undefined;
   }
+}
+
+// 오늘~대상 날짜 사이의 휴무일. 휴무일 전날 실행은 이틀 뒤를 채우고 휴무일 당일 실행은 대개 할 일이 없다.
+function restNote(now: Date, targetDate: string): string {
+  const rest = restDaysAhead(now, 8).filter((date) => date < targetDate);
+  return rest.length ? ` · 휴무일 ${rest.join(", ")} 건너뜀` : "";
 }
 
 function logFail(stage: string, err: unknown) {

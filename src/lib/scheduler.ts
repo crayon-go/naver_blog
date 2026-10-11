@@ -138,6 +138,16 @@ export function nextPublishingDate(now: Date = new Date()): string {
   return ymd(day);
 }
 
+// 오늘부터 days일 안의 이 계정 휴무일 — 예약이 0건인 날이 휴무 때문인지 로그·패널에서 보이게 한다.
+export function restDaysAhead(now: Date = new Date(), days = 14): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < days; i++) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+    if (isRestDay(day)) out.push(ymd(day));
+  }
+  return out;
+}
+
 // 내일부터 휴무일을 건너뛴 발행일 count개 — 첫 항목은 nextPublishingDate와 같다.
 export function upcomingPublishingDates(now: Date = new Date(), count = 14): string[] {
   const dates: string[] = [];
