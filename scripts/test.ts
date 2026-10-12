@@ -5466,6 +5466,15 @@ function testContentStudioCompoundEntitySplit() {
   assert.ok(!split.rejectionReasons.includes("entity is required"));
   assert.ok(!together.rejectionReasons.includes("entity is required"));
   assert.ok(missing.rejectionReasons.includes("entity is required"));
+
+  // 2026-10-11 소담이 실측: 키워드 '곰팡이냄새제거'에 '곰팡이 냄새'를 쓴 후보 5개가 모두 탈락했다.
+  const suffixed = contentStudioContext({ primaryQuery: "곰팡이냄새제거", entity: "곰팡이냄새제거", intent: "how_to", topicTitle: "옷장 곰팡이 냄새, 환절기 꺼낸 옷 손질 요령" });
+  const [stem, other] = scoreTitleCandidates([
+    { id: "stem", text: "환절기 옷 꺼낸 날부터 사흘, 옷장 곰팡이 냄새 빼는 손질 순서", archetype: "시간순서형" },
+    { id: "other", text: "환절기 옷 꺼낸 날, 옷장 냄새 빼는 손질 순서", archetype: "시간순서형" },
+  ], suffixed);
+  assert.ok(!stem.rejectionReasons.includes("entity is required"));
+  assert.ok(other.rejectionReasons.includes("entity is required"));
 }
 
 function testContentStudioTopicAngleTitle() {

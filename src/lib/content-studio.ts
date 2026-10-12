@@ -356,10 +356,22 @@ function entityNames(context: ContentStudioContext): string[] {
     : [context.entity.canonicalName, ...(context.entity.aliases ?? [])];
 }
 
+// 검색어에 붙어 온 동작·패턴어. 10-11 소담이: 엔티티 "곰팡이냄새제거"라 "옷장 곰팡이 냄새 빼는 손질 순서" 같은
+// 제목 후보 5개가 '제거'가 없다는 이유로 전부 탈락해 템플릿 제목·도입부로 나갔다. 소재는 꼬리를 뗀 어간이다.
+const ENTITY_ACTION_SUFFIXES = [
+  "없애는법", "하는법", "먹는법", "보관법", "사용법", "부작용", "제거", "방법", "효능", "효과", "증상", "원인", "추천", "종류",
+];
+
+function entityVariants(name: string): string[] {
+  const compact = normalizedDuplicateKey(name);
+  const suffix = ENTITY_ACTION_SUFFIXES.find((s) => compact.endsWith(s) && compact.length - s.length >= 2);
+  return suffix ? [name, compact.slice(0, -suffix.length)] : [name];
+}
+
 function containsEntity(value: string, context: ContentStudioContext): boolean {
   const valueCompact = normalizedDuplicateKey(value);
   const valueTokens = tokens(value);
-  return entityNames(context).some((name) => {
+  return entityNames(context).flatMap(entityVariants).some((name) => {
     const entityCompact = normalizedDuplicateKey(name);
     if (!entityCompact) return false;
     if (valueCompact.includes(entityCompact)) return true;
