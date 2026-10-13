@@ -2,7 +2,7 @@
 // 10-08 16:10 재시작이 소담이 자동 운전 도중에 겹쳐 다음 날 발행이 0건이 됐고, 10-09 07:06 재시작도
 // 호두방정 자동 운전과 겹쳤다. 안내가 "재시작하라"만 말하고 언제가 안전한지는 말하지 않았기 때문이다.
 import { listAccounts, runWithAccount } from "./account-context";
-import { getAutopilotStatusRow, isAutopilotRunning } from "./autopilot";
+import { getAutopilotStatusRow, isAutopilotRunning, pendingAutopilotRetryAt } from "./autopilot";
 import { listScheduleViews } from "./automation-schedule";
 import { listJobs, type JobKind } from "./job-registry";
 import { kindLabel } from "./neighbor-job";
@@ -50,6 +50,8 @@ export function getRestartSafety(now: Date = new Date()): RestartSafety {
       }
       const autopilot = getAutopilotStatusRow();
       if (autopilot.enabled && autopilot.lastRunDate !== today) addUpcoming(`${account.label} 자동 운전`, autopilot.hour * 60);
+      const retryAt = autopilot.enabled ? pendingAutopilotRetryAt(today) : null;
+      if (retryAt) addUpcoming(`${account.label} 자동 운전 재시도`, Math.max(nowMinutes, retryAt.getHours() * 60 + retryAt.getMinutes()));
       for (const view of listScheduleViews(now)) {
         if (!view.enabled || view.lastRunDate === today || view.today.rest) continue;
         const [h, m] = (view.today.plannedAt ?? hhmm(view.hour * 60 + view.minute)).split(":").map(Number);

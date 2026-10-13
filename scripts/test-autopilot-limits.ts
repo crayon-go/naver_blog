@@ -792,9 +792,17 @@ test("suggest errors on every attempt end the stage after four tries", async () 
     calls++;
     throw new Error("offline suggest failure");
   };
-  await runAutopilotOnce(fake.services, now);
+  const result = await runAutopilotOnce(fake.services, now);
   assert.equal(calls, 4);
   assert.equal(fake.drafts.length, 0);
+  assert.deepEqual(result, { retryable: true });
+});
+
+test("an all-rejected shortfall is not an error and is not retried the same day", async () => {
+  Array.from({ length: 4 }, () => ready());
+  const fake = fakeAutopilot();
+  fake.services.runSuggest = async () => ({ ids: [], allocation: { test: 2 } });
+  assert.deepEqual(await runAutopilotOnce(fake.services, now), { retryable: false });
 });
 
 test("array results from older suggest callers still work without exclusions", async () => {
@@ -1360,6 +1368,52 @@ test("scheduled tick marks its run open until it ends, even when the run throws"
   setSetting("autopilot_last_run_date", "");
   await assert.rejects(tickAutopilot(async () => { throw new Error("offline run failure"); }), /offline run failure/);
   assert.equal(settingValue("autopilot_open_run_date"), "");
+});
+
+// 10-12 소담이: 16:00~16:05 Bedrock 503이 추천 재시도 4회를 다 태워 준비 0건, 다음 날 발행 0건이었다.
+test("a scheduled run left short by generation errors retries the same day at +30 and +60 minutes, then stops", async () => {
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_hour", "6");
+  let runs = 0;
+  const failing = async () => { runs++; return { retryable: true }; };
+  const retryCount = () => JSON.parse(settingValue("autopilot_retry") ?? "null")?.count;
+  await tickAutopilot(failing);
+  assert.equal(runs, 1);
+  assert.equal(retryCount(), 1);
+  const safety = getRestartSafety(new Date(now.getTime() + 10 * 60_000));
+  assert.ok(safety.upcoming.some((item) => /자동 운전 재시도$/.test(item.label) && item.at === "06:30" && item.inMinutes === 20));
+
+  await tickAutopilot(failing);
+  assert.equal(runs, 1, "not before the retry time");
+  mock.timers.setTime(now.getTime() + 30 * 60_000);
+  await tickAutopilot(failing);
+  assert.equal(runs, 2);
+  assert.equal(retryCount(), 2);
+  mock.timers.setTime(now.getTime() + 89 * 60_000);
+  await tickAutopilot(failing);
+  assert.equal(runs, 2);
+  mock.timers.setTime(now.getTime() + 90 * 60_000);
+  await tickAutopilot(failing);
+  assert.equal(runs, 3);
+  mock.timers.setTime(now.getTime() + 300 * 60_000);
+  await tickAutopilot(failing);
+  assert.equal(runs, 3, "two same-day retries at most");
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM operation_logs WHERE message LIKE '자동 운전 다시 시도%'").get() as { n: number }).n, 2);
+});
+
+test("a retry that throws is not repeated, and runs that are not retryable schedule nothing", async () => {
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_hour", "6");
+  await tickAutopilot(async () => ({ retryable: false }));
+  assert.equal(settingValue("autopilot_retry"), "");
+  setSetting("autopilot_retry", JSON.stringify({ date: "2026-09-20", count: 1, at: now.getTime() }));
+  await assert.rejects(tickAutopilot(async () => { throw new Error("offline retry failure"); }), /offline retry failure/);
+  let runs = 0;
+  await tickAutopilot(async () => { runs++; return { retryable: true }; });
+  assert.equal(runs, 0);
+  setSetting("autopilot_retry", JSON.stringify({ date: "2026-09-19", count: 1, at: now.getTime() }));
+  await tickAutopilot(async () => { runs++; return { retryable: true }; });
+  assert.equal(runs, 0, "yesterday's retry is ignored");
 });
 
 test("tick resumes today's run once when a restart left it open", async () => {

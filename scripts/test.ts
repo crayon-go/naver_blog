@@ -2963,7 +2963,7 @@ async function testAutopilotImageRecovery() {
     removeJob(jobKey("thumbnails", failed.draftId));
     let timedOutJob: ReturnType<typeof getOrCreateJob>["job"] | undefined;
     let timedOutLease: ReturnType<typeof tryAcquireDraftImageLock> = null;
-    let pendingRun: Promise<void> | undefined;
+    let pendingRun: ReturnType<typeof runAutopilotOnce> | undefined;
     try {
       pendingRun = runAutopilotOnce({
         ...services,

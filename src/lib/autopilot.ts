@@ -82,7 +82,47 @@ const KEYS = {
   hour: "autopilot_hour",
   lastRunDate: "autopilot_last_run_date", // 하루 1회 가드(이력은 별도 테이블 없이 settings로)
   openRunDate: "autopilot_open_run_date", // 정시 실행이 시작돼 아직 안 끝났다 — 프로세스가 죽으면 남는다
+  retry: "autopilot_retry", // {date, count, at} — 생성 오류로 몫을 못 채운 정시 실행의 같은 날 재시도
 } as const;
+
+// 10-12 소담이: 16:00~16:05 Bedrock 503이 추천 재시도 4회(약 4분)를 다 태워 준비 0건 → 다음 날 발행 0건.
+// 모델 쪽 오류로 대상 날짜 몫이 빈 채 끝나면 같은 날 이만큼 뒤에 한 번씩 더 돈다. 네이버 등록 실패는 대상이 아니다
+// (다시 접속하는 것 자체가 보호조치 위험이고, 등록 실패는 '확인 필요' 정리가 따로 다룬다).
+export const AUTOPILOT_RETRY_DELAYS_MIN = [30, 60];
+
+interface AutopilotRetry {
+  date: string;
+  count: number;
+  at: number | null;
+}
+
+function readRetry(): AutopilotRetry | null {
+  try {
+    const value = JSON.parse(getRaw(KEYS.retry) ?? "null") as AutopilotRetry | null;
+    return value && typeof value.date === "string" && Number.isInteger(value.count) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 오늘 남은 같은 날 재시도 시각 — 재시작 안내가 '곧 시작할 작업'으로 보여준다. */
+export function pendingAutopilotRetryAt(today: string): Date | null {
+  const retry = readRetry();
+  return retry?.date === today && retry.at != null ? new Date(retry.at) : null;
+}
+
+function scheduleRetry(today: string, count: number) {
+  const at = Date.now() + AUTOPILOT_RETRY_DELAYS_MIN[count - 1] * 60_000;
+  setSetting(KEYS.retry, JSON.stringify({ date: today, count, at }));
+  const time = new Date(at);
+  logOperation({
+    kind: "publish",
+    status: "progress",
+    message: `자동 운전이 생성 오류로 대상 날짜 몫을 못 채웠습니다 — ${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}에 다시 시도합니다(${count}/${AUTOPILOT_RETRY_DELAYS_MIN.length}).`,
+  });
+}
+
+type AutopilotRunResult = { retryable?: boolean } | void;
 
 const DEFAULTS: AutopilotConfig = {
   enabled: false, // 안전 기본값 — 명시적으로 켜야 돈다.
@@ -547,24 +587,42 @@ function todayLocal(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-export async function tickAutopilot(run: () => Promise<void> = () => runAutopilotOnce()) {
+export async function tickAutopilot(run: () => Promise<AutopilotRunResult> = () => runAutopilotOnce()) {
   const cfg = getAutopilotConfig();
   if (!cfg.enabled) return;
 
   const today = todayLocal();
   if (getRaw(KEYS.lastRunDate) === today) {
+    if (isAutopilotRunning()) return;
     // 10-08 소담이: 초안 5건을 만든 뒤 서버 재시작으로 끊겨 예약 등록을 못 하고 다음 날이 0건이 됐다.
     // 오늘 정시 실행이 끝나지 못한 채 남아 있으면 한 번만 이어서 돈다(표시를 먼저 지워 재차 끊겨도 반복하지 않는다).
-    if (getRaw(KEYS.openRunDate) !== today || isAutopilotRunning()) return;
-    setSetting(KEYS.openRunDate, "");
+    if (getRaw(KEYS.openRunDate) === today) {
+      setSetting(KEYS.openRunDate, "");
+      logOperation({
+        kind: "publish",
+        status: "progress",
+        message: "자동 운전이 서버 재시작으로 중간에 끊겨 이어서 돌립니다 — 이미 만든 초안은 그대로 쓰고 남은 단계를 진행합니다.",
+      });
+      runState().running = true;
+      try {
+        if ((await run())?.retryable && readRetry()?.date !== today) scheduleRetry(today, 1);
+      } finally {
+        runState().running = false;
+      }
+      return;
+    }
+    const retry = readRetry();
+    if (retry?.date !== today || retry.at == null || Date.now() < retry.at) return;
+    // 시작 전에 시각을 지운다 — 재시도가 또 끊기거나 throw해도 같은 회차를 반복하지 않는다.
+    setSetting(KEYS.retry, JSON.stringify({ ...retry, at: null }));
     logOperation({
       kind: "publish",
       status: "progress",
-      message: "자동 운전이 서버 재시작으로 중간에 끊겨 이어서 돌립니다 — 이미 만든 초안은 그대로 쓰고 남은 단계를 진행합니다.",
+      message: `자동 운전 다시 시도(${retry.count}/${AUTOPILOT_RETRY_DELAYS_MIN.length}) — 앞 실행이 생성 오류로 대상 날짜 몫을 못 채웠습니다.`,
     });
     runState().running = true;
     try {
-      await run();
+      if ((await run())?.retryable && retry.count < AUTOPILOT_RETRY_DELAYS_MIN.length) scheduleRetry(today, retry.count + 1);
     } finally {
       runState().running = false;
     }
@@ -594,9 +652,10 @@ export async function tickAutopilot(run: () => Promise<void> = () => runAutopilo
   // 완주 여부와 무관하게 시작 시점에 기록 — 실패해도 같은 날 무한 재시도하지 않는다.
   setSetting(KEYS.lastRunDate, today);
   setSetting(KEYS.openRunDate, today);
+  setSetting(KEYS.retry, "");
   runState().running = true;
   try {
-    await run();
+    if ((await run())?.retryable) scheduleRetry(today, 1);
   } finally {
     runState().running = false;
     setSetting(KEYS.openRunDate, "");
@@ -621,7 +680,7 @@ const SUGGEST_RETRY_DELAY_MS = 60_000;
 // prepare 모드는 대상 날짜 없이 카테고리별 재고를 채우고 ④ 예약 등록을 건너뛴다.
 export async function runAutopilotOnce(services: AutopilotServices = {
   startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
-}, now: Date = new Date(), options: { mode?: AutopilotMode } = {}) {
+}, now: Date = new Date(), options: { mode?: AutopilotMode } = {}): Promise<{ retryable: boolean } | undefined> {
   if (runState().executing) return;
   const mode = options.mode ?? "full";
   const label = mode === "prepare" ? "글 준비" : "자동 운전";
@@ -650,6 +709,8 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       detail: { jobKind: "autopilot", mode, startedAt: new Date(startedAtMs).toISOString() },
     });
     let hasFailures = false;
+    // 추천·초안·이미지(모델 호출) 단계의 오류 — 같은 날 재시도 판정용. 다른 작업 양보·후보 전량 탈락은 넣지 않는다.
+    let generationErrored = false;
     // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
     const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0, unallocated: 0, publishUnattempted: 0 };
 
@@ -659,6 +720,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       const recovered = await generateSelectedTopics(services, selected.filter((topic) => topic.draft_title?.trim() && topic.body_md?.trim()), generation, admitted);
       counts.draftFailed += recovered.failed;
       if (recovered.failed > 0 || generation.paused) hasFailures = true;
+      if (recovered.failed > 0) generationErrored = true;
       if (!generation.paused) {
         await drainOwnedGeneration(generation);
         selected = selected.filter((topic) => {
@@ -672,6 +734,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     } catch (err) {
       generation.paused = true;
       hasFailures = true;
+      generationErrored = true;
       logFail("미완료 이미지 재개", err);
     }
     stageElapsedMs.recovery = Date.now() - stageStarted;
@@ -748,6 +811,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       }
     } catch (err) {
       hasFailures = true;
+      generationErrored = true;
       logFail("자동 추천", err);
     }
     stageElapsedMs.suggestion = Date.now() - stageStarted;
@@ -761,9 +825,10 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         : await generateSelectedTopics(services, selected.filter((topic) => !(topic.draft_title?.trim() && topic.body_md?.trim())), generation, admitted);
       counts.drafted = drafts.total - drafts.failed;
       counts.draftFailed += drafts.failed;
-      if (drafts.failed > 0) hasFailures = true;
+      if (drafts.failed > 0) hasFailures = generationErrored = true;
     } catch (err) {
       hasFailures = true;
+      generationErrored = true;
       logFail("초안·썸네일 생성", err);
     }
     stageElapsedMs.generation = Date.now() - stageStarted;
@@ -842,6 +907,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         summary: counts,
       },
     });
+    return { retryable: !!dayPlan && !stopped && generationErrored && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
   } finally {
     await drainOwnedGeneration(generation);
     runState().executing = false;
