@@ -1065,7 +1065,8 @@ test("a full ready budget skips old incomplete stock even on the next run", asyn
   assert.deepEqual(statuses([saved, ...stock.map((row) => row.id)]), ["review", "review_done", "review_done"]);
 });
 
-test("failed recovery attempts stay within the initial budget and release at most that many new slots", async () => {
+// 10-16~20 Azure 장애: 복구가 전부 실패한 뒤 새 주제로 채우던 것이 하루 98건 폭주의 원인이었다 — 이제는 멈춘다.
+test("failed recovery attempts stay within the initial budget and stop new work when every recovery fails", async () => {
   setSetting("daily_publish_count", "2");
   const saved = Array.from({ length: 9 }, () => { const id = topic("review"); return { id, draftId: draft(id) }; });
   const fake = fakeAutopilot();
@@ -1091,9 +1092,9 @@ test("failed recovery attempts stay within the initial budget and release at mos
   };
   await runAutopilotOnce(fake.services, now);
   assert.deepEqual(recoveryIds, saved.slice(0, 2).map((row) => row.draftId));
-  assert.deepEqual(fake.suggestions, [2]);
-  assert.equal(fake.drafts.length, 2);
-  assert.equal(fake.worker.calls.length, 2);
+  assert.deepEqual(fake.suggestions, []);
+  assert.equal(fake.drafts.length, 0);
+  assert.equal(fake.worker.calls.length, 0);
   assert.deepEqual(statuses(saved.map((row) => row.id)), Array(9).fill("review"));
 });
 

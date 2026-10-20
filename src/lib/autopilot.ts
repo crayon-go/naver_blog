@@ -690,7 +690,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
   runState().stopRequested = false;
   const startedAtMs = Date.now();
   const stageElapsedMs: Record<string, number> = {};
-  const generation = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
+  const generation: GenerationRun = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
   try {
     // 자동 운전은 대상 날짜의 남은 몫까지, 글 준비는 카테고리별 목표로 이미 잘라 둔 선택 전부를 다룬다.
     const dayPlan = mode === "full" ? computeSuggestNeed(now) : null;
@@ -714,6 +714,8 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     let generationErrored = false;
     // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
     const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0, unallocated: 0, publishUnattempted: 0 };
+
+    if (dayPlan) generation.draftBudget = autopilotDraftBudget(getSettings().daily_publish_count);
 
     // Recovery attempts are bounded by the initial selection, not the backlog.
     let stageStarted = Date.now();
@@ -908,7 +910,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         summary: counts,
       },
     });
-    return { retryable: !!dayPlan && !stopped && generationErrored && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
+    return { retryable: !!dayPlan && !stopped && generationErrored && !generation.halted && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
   } finally {
     await drainOwnedGeneration(generation);
     runState().executing = false;
@@ -1111,10 +1113,66 @@ interface GenerationRun {
   paused: boolean;
   jobs: Set<Job>;
   leases: Set<DraftImageLease>;
+  // 이번 실행에서 새로 시작할 수 있는 초안 수(자동 운전만, 없으면 무제한). 기존 초안의 이미지 재개는 세지 않는다.
+  draftBudget?: number;
+  draftBudgetLogged?: boolean;
+  imageFailures?: number;
+  imageSuccesses?: number;
+  // 장애·상한으로 이번 실행의 생성을 멈춘 이유. 멈춘 실행은 재시도하지 않는다.
+  halted?: string;
+}
+
+// 10-16~20 Azure 이미지 장애 때 자동 운전이 실행마다 이미지 실패 글을 빼고 새 주제로 다시 채워
+// 하루 98건까지 초안을 썼다. 두 겹으로 막는다:
+//   ① 이미지가 성공 없이 연달아 실패하면 장애로 보고 그 실행의 새 추천·초안을 멈춘다
+//   ② 자동 운전의 새 초안은 24시간에 하루 발행 수 × AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH 건까지
+export const AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH = 2;
+const IMAGE_OUTAGE_FAILURES = 2;
+
+export function autopilotDraftBudget(dailyLimit: number): number {
+  const row = db().prepare(
+    `SELECT COUNT(*) AS n FROM operation_logs
+     WHERE kind = 'draft' AND status = 'started' AND created_at >= datetime('now', '-24 hours')`
+  ).get() as { n: number };
+  return Math.max(0, dailyLimit * AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH - row.n);
+}
+
+function haltGeneration(run: GenerationRun, reason: string) {
+  if (run.halted) return;
+  run.halted = reason;
+  logOperation({ kind: "publish", status: "warn", message: `생성 중단 — ${reason}` });
+}
+
+function takeDraftBudget(run: GenerationRun): boolean {
+  if (run.draftBudget === undefined) return true;
+  if (run.draftBudget > 0) {
+    run.draftBudget--;
+    return true;
+  }
+  if (!run.draftBudgetLogged) {
+    run.draftBudgetLogged = true;
+    logOperation({
+      kind: "publish",
+      status: "warn",
+      message: `새 초안 상한 도달 — 최근 24시간 자동 초안이 하루 발행 수의 ${AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH}배에 닿아 더 쓰지 않습니다(이미 쓴 글로 발행).`,
+    });
+  }
+  return false;
+}
+
+function noteImageResult(run: GenerationRun, ok: boolean) {
+  if (ok) {
+    run.imageSuccesses = (run.imageSuccesses ?? 0) + 1;
+    return;
+  }
+  run.imageFailures = (run.imageFailures ?? 0) + 1;
+  if (run.imageFailures >= IMAGE_OUTAGE_FAILURES && !run.imageSuccesses) {
+    haltGeneration(run, `이미지 생성이 성공 없이 ${run.imageFailures}번 연달아 실패했습니다(API 장애 추정). 이번 실행의 새 추천·초안을 멈추고 재시도하지 않습니다 — 상단 '이미지 생성 포함'을 끄면 글만으로 발행됩니다.`);
+  }
 }
 
 function canLaunchGeneration(run: GenerationRun): boolean {
-  if (run.paused) return false;
+  if (run.paused || run.halted) return false;
   if (stopRequested()) {
     run.paused = true;
     return false;
@@ -1180,10 +1238,12 @@ async function generateSelectedTopics(
         if (lease) run.leases.add(lease);
         await services.waitForGenerationJob(job, 13 * 60 * 1000, `이미지(draft ${draft.draft_id})`);
         if (reviewCompletionIssues(id).length > 0) throw new Error("필수 이미지가 아직 준비되지 않았습니다.");
+        noteImageResult(run, true);
         completed++;
       }
     } catch (err) {
       failed++;
+      if (stage === "images") noteImageResult(run, false);
       if (job?.status === "running" || err instanceof GenerationTimeoutError) run.paused = true;
       logFail(`초안·이미지(토픽 ${id})`, err);
     }
@@ -1198,6 +1258,7 @@ async function generateSelectedTopics(
           // Re-read at dispatch, outside the per-item catch: guard failures stop both queues.
           const draft = loadPendingTopics().find((topic) => topic.id === id);
           if (!draft || draft.status === "drafting" || reviewCompletionIssues(id).length === 0) continue;
+          if (stage === "draft" && !(draft.draft_title?.trim() && draft.body_md?.trim()) && !takeDraftBudget(run)) continue;
           const task = process(draft, stage).catch((err) => {
             run.paused = true;
             fatal = err;
@@ -1217,6 +1278,10 @@ async function generateSelectedTopics(
     await Promise.all([...active.draft, ...active.images]);
   }
   if (fatal) throw fatal;
+  // 상한을 다 쓴 실행은 뒤 단계(추천·보충)를 열지 않는다 — 이 시점엔 이미 시작한 초안·이미지가 다 끝났다.
+  if (run.draftBudget !== undefined && run.draftBudget <= 0 && !run.halted) {
+    run.halted = "새 초안 상한 도달";
+  }
   return { total: completed + failed, failed };
 }
 
