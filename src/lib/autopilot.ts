@@ -32,6 +32,7 @@ import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-sta
 import { SUGGEST_CATEGORIES, categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
+import { imageGenerationEnabled } from "./image-mode";
 import { currentDraftImageLease, currentDraftImageOperation, draftImageLeases, type DraftImageLease } from "./draft-image-lock";
 import { currentNaverBlocker, naverConflictLabel } from "./naver-operation-lock";
 import { missedWhileServerDown } from "./ticker-boot";
@@ -1161,6 +1162,11 @@ async function generateSelectedTopics(
           job = result.job;
           run.jobs.add(job);
           await services.waitForGenerationJob(job, 6 * 60 * 1000, `초안(토픽 ${id})`);
+        }
+        // 이미지 생성 미포함 모드: 초안만으로 준비 완료다(검토 관문이 이미지를 보지 않는다).
+        if (!imageGenerationEnabled() && reviewCompletionIssues(id).length === 0) {
+          completed++;
+          return;
         }
         queues.images.push(id);
       } else {

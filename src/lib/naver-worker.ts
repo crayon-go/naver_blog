@@ -21,6 +21,7 @@ import { logOperation } from "./operation-log";
 import { ensureNaverSession } from "./ensure-naver-session";
 import { parseNaverTags } from "./tags";
 import { dataPath } from "./data-path";
+import { imageGenerationEnabled } from "./image-mode";
 import type { PublishSummary } from "./publish-summary";
 import { PUBLISH_LEAD_TIME_MS, publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import fs from "node:fs";
@@ -404,20 +405,24 @@ function imageUrlToLocalPath(url: string | null): string | null {
 //   - 각 본문 소제목 블록 뒤 → 그 섹션 본문 이미지
 //   - 중간 소제목 1곳 뒤 → 스티커 1개
 //   - 마무리 섹션 마지막 문장 직전 → 스티커 1개
-// 본문 이미지/대표이미지가 하나도 없으면 null(통짜 paste).
+// 이미지 생성 미포함 모드(image-mode.ts)면 이미지는 필수가 아니다 — 있는 이미지는 쓰고,
+// 이미지가 없는 소제목 자리에는 스티커를 넣어 글 호흡을 유지한다.
 export function buildBodyBlocks(
   bodyMd: string,
-  bodyImagesPayload: string | null
+  bodyImagesPayload: string | null,
+  imagesRequired = imageGenerationEnabled()
 ): BodyBlockInput[] | null {
-  if (!bodyImagesPayload) throw new Error("발행 필수 이미지 정보가 없습니다.");
+  if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
-  let images: BodyImagesPayload["images"];
+  let images: BodyImagesPayload["images"] = [];
   try {
-    images = (JSON.parse(bodyImagesPayload) as BodyImagesPayload).images ?? [];
+    if (bodyImagesPayload) images = (JSON.parse(bodyImagesPayload) as BodyImagesPayload).images ?? [];
   } catch {
-    throw new Error("발행 이미지 정보가 손상됐습니다.");
+    if (imagesRequired) throw new Error("발행 이미지 정보가 손상됐습니다.");
   }
-  const requiredSections = [-1, ...extractBodyHeadings(bodyMd).filter((heading) => !heading.isClosing).map((heading) => heading.sectionIndex)];
+  const requiredSections = imagesRequired
+    ? [-1, ...extractBodyHeadings(bodyMd).filter((heading) => !heading.isClosing).map((heading) => heading.sectionIndex)]
+    : [];
   for (const sectionIndex of requiredSections) {
     const image = images.find((item) => item.sectionIndex === sectionIndex && item.status === "done" && item.imageUrl);
     if (!image || !imageUrlToLocalPath(image.imageUrl)) {
@@ -461,8 +466,9 @@ export function buildBodyBlocks(
         continue;
       }
       const img = bySection.get(b.sectionIndex);
-      if (img) after.push({ type: "image", filePath: img });
-      if (b.sectionIndex === midSection) {
+      // 이미지가 없는 섹션(미포함 모드)은 이미지 자리에 스티커 — 중간 스티커와 겹치면 한 개만.
+      after.push(img ? { type: "image", filePath: img } : { type: "sticker" });
+      if (img && b.sectionIndex === midSection) {
         after.push({ type: "sticker" });
       }
     }

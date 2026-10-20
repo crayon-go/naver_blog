@@ -12,6 +12,7 @@ import {
 import { dataPath } from "./data-path";
 import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
+import { imageGenerationEnabled } from "./image-mode";
 import {
   emitFinal,
   emitProgress,
@@ -428,7 +429,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
           JSON.stringify(quality.titleCandidates),
           studioSelection ? JSON.stringify(studioSelection) : null
         );
-      conn.prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ?").run(topic.id);
+      // 이미지 생성 미포함 모드면 이미지 단계를 건너뛰고 바로 검토로 넘긴다(image-mode.ts).
+      conn.prepare("UPDATE topics SET status = ? WHERE id = ?").run(imageGenerationEnabled() ? "thumbnailing" : "review", topic.id);
       return { draftId: Number(result.lastInsertRowid), oldDraftIds: oldDrafts.map((draft) => draft.id) };
     });
     const { draftId, oldDraftIds } = replaceDrafts.immediate();

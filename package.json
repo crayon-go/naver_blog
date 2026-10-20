@@ -14,6 +14,7 @@
     "test:editorial": "NODE_ENV=test tsx --test scripts/test-editorial-focus.ts scripts/test-editorial-writing.ts",
     "test:publish": "NODE_ENV=test tsx --test scripts/test-publish-summary.ts",
     "test:images": "NODE_ENV=test tsx --test scripts/test-azure-image.ts",
+    "test:image-mode": "NODE_ENV=test tsx --test scripts/test-image-mode.ts",
     "test:profiles": "NODE_ENV=test tsx --test scripts/test-bedrock-profile.ts",
     "test:autopilot": "NODE_ENV=test tsx --test scripts/test-autopilot-limits.ts scripts/test-suggestion-total.ts",
     "test:session": "NODE_ENV=test tsx --test scripts/test-session-identity.ts",

@@ -1,6 +1,7 @@
 import { db, type BodyImagesPayload, type TopicStatus } from "./db";
 import { extractBodyHeadings } from "./markdown";
 import { dataPath } from "./data-path";
+import { imageGenerationEnabled } from "./image-mode";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -62,6 +63,8 @@ export function reviewCompletionIssues(topicId: number): string[] {
 
   // 품질·안전 점수는 검토완료 게이트에서 제외한다. 품질은 생성 단계에서 프롬프트로 확보하고,
   // 검토완료는 발행이 실제로 깨지는 조건(초안 유무·이미지)만 막아 자동화 흐름을 끊지 않는다.
+  // 이미지 생성 미포함 모드면 이미지는 조건이 아니다 — 발행이 스티커로 채운다(image-mode.ts).
+  if (!imageGenerationEnabled()) return issues;
 
   const imagePayload = parseJson<BodyImagesPayload>(row.images_payload);
   const images = Array.isArray(imagePayload?.images) ? imagePayload.images : [];

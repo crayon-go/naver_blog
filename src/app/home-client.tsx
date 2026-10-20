@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { AutopilotControl } from "./autopilot-control";
 import { AutomationStatusPanel } from "./automation-status-panel";
 import { NaverSessionControl } from "./naver-session-control";
+import { fetchImageGenerationEnabled } from "./image-mode-toggle";
 import {
   buildDashboardStats,
   DashboardSummary,
@@ -122,7 +123,8 @@ export default function HomeClient({
     void apiFetch("/api/autopilot/prepare", { cache: "no-store", signal: AbortSignal.timeout(15_000) })
       .then((res): Promise<{ running?: boolean }> | { running?: boolean } => (res.ok ? res.json() : {}))
       .catch((): { running?: boolean } => ({}))
-      .then((status) => {
+      .then(async (status) => ({ status, imagesEnabled: await fetchImageGenerationEnabled() }))
+      .then(({ status, imagesEnabled }) => {
         if (cancelled || status.running) return;
         for (const t of topics) {
           if (creatingRef.current.has(t.id)) continue;
@@ -130,6 +132,17 @@ export default function HomeClient({
           if (t.status === "drafting") {
             ranIds.add(t.id);
             generateDraft(t.id);
+          } else if (t.status === "thumbnailing" && t.draft_id != null && !imagesEnabled) {
+            // 이미지 생성 미포함 모드: 이미지 job을 붙이지 않고 검토로 넘겨 바로 검토 완료를 시도한다.
+            ranIds.add(t.id);
+            void apiFetch(`/api/topics/${t.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "review" }),
+            })
+              .then(() => markReviewDone(t.id))
+              .catch(() => {})
+              .finally(() => fetchTopics());
           } else if (t.status === "thumbnailing" && t.draft_id != null) {
             ranIds.add(t.id);
             const abort = new AbortController();
@@ -390,7 +403,8 @@ export default function HomeClient({
       }
       // 초안은 성공. 썸네일 단계가 실패해도 초안(review)은 살아 있으므로 경고만 한다.
       try {
-        await runThumbnailPhase(topicId, draftIdForThumbs, abort);
+        // 이미지 생성 미포함 모드면 서버가 이미 review로 넘겼다 — 이미지 없이 바로 검토 완료로.
+        if (await fetchImageGenerationEnabled()) await runThumbnailPhase(topicId, draftIdForThumbs, abort);
         await markReviewDone(topicId);
       } catch (thumbErr) {
         const te = thumbErr as Error;

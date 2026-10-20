@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Plus, Settings2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { accountHref, useAccount } from "@/lib/account-client";
+import { ImageModeToggle } from "../image-mode-toggle";
 
 export interface AccountBarItem {
   key: string;
@@ -59,6 +60,7 @@ export default function AccountBar({ accounts }: { accounts: AccountBarItem[] })
           )
         )}
         <div className="ml-auto flex items-center gap-1">
+          <ImageModeToggle />
           {currentItem && !currentItem.isDefault && (
             <button
               type="button"

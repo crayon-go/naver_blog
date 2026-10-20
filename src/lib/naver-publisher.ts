@@ -557,6 +557,8 @@ async function fillBodyBlocks(
   await page.waitForTimeout(300);
 
   const isMac = process.platform === "darwin";
+  // 한 글 안에서는 같은 스티커를 되도록 다시 쓰지 않는다(이미지 미포함 모드는 스티커가 6~7개라 반복이 눈에 띈다).
+  const usedStickers = new Set<number>();
   const toEnd = async () => {
     await page.keyboard.press(isMac ? "Meta+End" : "Control+End");
     await page.waitForTimeout(150);
@@ -586,7 +588,7 @@ async function fillBodyBlocks(
       } else if (ins.type === "sticker") {
         onStep?.(`fill-body:sticker:${i + 1}/${blocks.length}`);
         await applyCenterAlignAtCaret(page);
-        await insertStickerAtCaret(page).catch((e) => {
+        await insertStickerAtCaret(page, usedStickers).catch((e) => {
           console.warn(`[publisher] 스티커 삽입 실패(블록 ${i}):`, e);
         });
       }
@@ -596,7 +598,7 @@ async function fillBodyBlocks(
 }
 
 // 스티커 패널을 열고 기본 팩에서 랜덤 스티커 1개를 caret 위치에 삽입한다.
-async function insertStickerAtCaret(page: Page) {
+async function insertStickerAtCaret(page: Page, used: Set<number> = new Set()) {
   const stickerSel = "button.se-sidebar-element-sticker:visible";
   // 패널이 이미 열려 스티커가 보이면 재사용, 아니면 버튼 클릭으로 연다. (최대 2회 시도)
   // 스티커 툴바 버튼 — 클래스 변경 대비 폴백 셀렉터.
@@ -626,7 +628,8 @@ async function insertStickerAtCaret(page: Page) {
   const stickers = page.locator(stickerSel);
   const count = await stickers.count();
   if (count === 0) throw new Error("스티커 목록을 찾지 못했습니다.");
-  const idx = pickStickerIndex(count);
+  const idx = pickStickerIndex(count, used);
+  used.add(idx);
   console.log(`[publisher] 스티커 선택 index=${idx} visibleCount=${count}`);
   await stickers.nth(idx).click();
   await page.waitForTimeout(700);
@@ -635,9 +638,11 @@ async function insertStickerAtCaret(page: Page) {
   await page.waitForTimeout(500);
 }
 
-function pickStickerIndex(count: number): number {
-  const allowed = STICKER_ALLOWED_INDEXES;
-  const candidates = allowed.filter((idx) => idx >= 0 && idx < count);
+export function pickStickerIndex(count: number, used: ReadonlySet<number> = new Set()): number {
+  const allowed = STICKER_ALLOWED_INDEXES.filter((idx) => idx >= 0 && idx < count);
+  // 안 쓴 후보가 남아 있으면 그중에서, 다 썼으면 전체 후보에서 다시 고른다.
+  const fresh = allowed.filter((idx) => !used.has(idx));
+  const candidates = fresh.length > 0 ? fresh : allowed;
   if (candidates.length === 0) return Math.floor(Math.random() * Math.min(count, 24));
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
