@@ -39,7 +39,9 @@ const STICKER_ALLOWED_INDEXES = [0, 1, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 23];
 // 블록 분할 발행(bodyBlocks)으로 소제목·인사말 사이사이에 사진·스티커를 배치한다.
 export type BlockInsert =
   | { type: "sticker" }
-  | { type: "image"; filePath: string };
+  | { type: "image"; filePath: string }
+  // 쇼핑 커넥트 상품 링크 — 소개 한 문장 + 링크 주소(네이버가 상품 카드로 바꾼다, affiliate-links.ts).
+  | { type: "link"; url: string; lead?: string };
 
 export interface BodyBlockInput {
   html: string;
@@ -65,11 +67,15 @@ export interface NaverPublishInput {
   // 본문 끝에 붙일 관련글 URL 목록. 각 URL을 타이핑+Enter → 네이버가 썸네일 카드로 변환(가운데 정렬).
   // 비어있으면 아무것도 안 붙인다. (마크다운 블록 ❌ — 링크 주소만)
   relatedUrls?: string[];
+  // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 쇼핑 커넥트 대가성 문구를 넣는다.
+  closingNote?: string;
   // 디버그: headed=true면 화면 띄움
   headed?: boolean;
   // 1단계 안전장치: 최종 '발행' 버튼은 누르지 않고 패널 열린 상태에서 멈춤.
   // CLI에서 dry-run 검증할 때 true로.
   stopBeforeFinalSubmit?: boolean;
+  // stopBeforeFinalSubmit일 때만 쓰인다. 발행 경로에서는 부르지 않는다.
+  inspectBeforeStop?: (page: Page) => Promise<void>;
   onStep?: (step: string) => void;
 }
 
@@ -174,6 +180,18 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       await typeRelatedUrls(page, relatedUrls);
     }
 
+    if (input.closingNote?.trim()) {
+      if (relatedUrls.length === 0) {
+        step("focus-body-end");
+        const paraCount = await page
+          .evaluate(() => document.querySelectorAll(".se-section-text .se-text-paragraph").length)
+          .catch(() => 0);
+        await focusBodyEnd(page, paraCount);
+      }
+      step("type-closing-note");
+      await typeClosingNote(page, input.closingNote.trim());
+    }
+
     if (input.mode === "draft") {
       step("save-draft");
       // 도움말 패널이 다시 떴을 수 있으니 한 번 더 정리하고 click
@@ -219,6 +237,8 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
 
     if (input.stopBeforeFinalSubmit) {
       step("stop-before-final");
+      // 점검 스크립트용 — 최종 버튼 앞 상태의 에디터를 들여다본다(카드 변환 확인·스크린샷 등).
+      if (input.inspectBeforeStop) await input.inspectBeforeStop(page).catch((e) => console.warn("[publisher] 점검 훅 실패:", e));
       // 5초 헤드 모드면 사용자 검증 대기
       if (input.headed) await page.waitForTimeout(5_000);
       // 세션 갱신 (가능한 한 오래 살리기)
@@ -486,6 +506,30 @@ async function typeRelatedUrls(page: Page, urls: string[]) {
   await page.waitForTimeout(2_000);
 }
 
+// 본문 중간(caret 위치)에 소개 문장 한 줄 + 링크 주소. 주소 줄에서 Enter를 치면 SE3가 그 문단을
+// 썸네일 카드(oglink)로 바꾼다(typeRelatedUrls와 같은 동작). 변환을 기다린 뒤 다음 블록을 이어 붙인다.
+async function typeLinkCard(page: Page, url: string, lead?: string) {
+  const isMac = process.platform === "darwin";
+  if (lead?.trim()) {
+    await page.keyboard.type(lead.trim(), { delay: 12 });
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+  }
+  await page.keyboard.type(url, { delay: 15 });
+  await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(3_000); // oglink 변환 대기
+}
+
+// 글 맨 마지막 한 줄(caret은 본문 끝). 앞 요소와 붙지 않게 빈 줄을 둔다.
+async function typeClosingNote(page: Page, note: string) {
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(note, { delay: 12 });
+  await page.waitForTimeout(500);
+}
+
 async function applyCenterAlignAtCaret(page: Page) {
   // contenteditable의 현재 paragraph 상태를 먼저 가운데로 바꾼다.
   await page.evaluate(() => {
@@ -585,6 +629,10 @@ async function fillBodyBlocks(
         onStep?.(imageStep);
         await applyCenterAlignAtCaret(page);
         await triggerImageUpload(page, ins.filePath, onStep, imageStep);
+      } else if (ins.type === "link") {
+        onStep?.(`fill-body:link:${i + 1}/${blocks.length}`);
+        await applyCenterAlignAtCaret(page);
+        await typeLinkCard(page, ins.url, ins.lead);
       } else if (ins.type === "sticker") {
         onStep?.(`fill-body:sticker:${i + 1}/${blocks.length}`);
         await applyCenterAlignAtCaret(page);

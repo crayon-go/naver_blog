@@ -22,6 +22,7 @@ import { ensureNaverSession } from "./ensure-naver-session";
 import { parseNaverTags } from "./tags";
 import { dataPath } from "./data-path";
 import { imageGenerationEnabled } from "./image-mode";
+import { AFFILIATE_DISCLOSURE, prepareAffiliateLinks, type AffiliatePick } from "./affiliate-links";
 import type { PublishSummary } from "./publish-summary";
 import { PUBLISH_LEAD_TIME_MS, publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import fs from "node:fs";
@@ -78,10 +79,19 @@ export interface WorkerOptions {
 }
 
 
+export interface WorkerServices {
+  publishToNaver: typeof publishToNaver;
+  backfillPostUrls: typeof backfillPostUrls;
+  ensureNaverSession: typeof ensureNaverSession;
+  resolveNaverCategoryNo: typeof resolveNaverCategoryNo;
+  // 쇼핑 커넥트 상품 링크 준비. 없으면(오프라인 테스트) 링크 없이 발행한다 — 운영 기본값에는 항상 있다.
+  prepareAffiliateLinks?: typeof prepareAffiliateLinks;
+}
+
 export async function runScheduledRegistrations(
   hooks: WorkerHooks = {},
   options: WorkerOptions = {},
-  services = { publishToNaver, backfillPostUrls, ensureNaverSession, resolveNaverCategoryNo }
+  services: WorkerServices = { publishToNaver, backfillPostUrls, ensureNaverSession, resolveNaverCategoryNo, prepareAffiliateLinks }
 ): Promise<WorkerSummary> {
   const conn = db();
   const scope = options.scope;
@@ -185,6 +195,17 @@ export async function runScheduledRegistrations(
     });
   }
 
+  // 쇼핑 커넥트 상품 링크 2개(필수) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
+  // 못 채운 글은 아래에서 실패로 남겨 다음 실행이 다시 준비한다(그 글만 빠지고 배치는 계속).
+  const affiliate = services.prepareAffiliateLinks && registrable.length > 0 && !options.signal?.aborted
+    ? await services.prepareAffiliateLinks(registrable.map((it) => ({
+      draftId: it.draft_id,
+      title: it.draft_title,
+      category: it.topic_category,
+      bodyMd: it.draft_body_md ?? "",
+    })))
+    : null;
+
   for (const it of registrable) {
     // 취소 요청을 받았으면 다음 항목을 시작하지 않는다(진행 중 1건은 이미 끝난 상태).
     if (options.signal?.aborted) {
@@ -235,8 +256,13 @@ export async function runScheduledRegistrations(
       const bodyMd = it.draft_body_md ?? "";
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
-      // 블록 분할 발행: 인사말 뒤 스티커+대표이미지, 소제목별 본문이미지/스티커.
-      const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload);
+      const prepared = affiliate?.get(it.draft_id);
+      if (affiliate && !Array.isArray(prepared)) {
+        throw new Error(`쇼핑 커넥트 상품 링크 준비 실패: ${prepared?.message ?? "결과 없음"}`);
+      }
+      const picks = Array.isArray(prepared) ? prepared : undefined;
+      // 블록 분할 발행: 인사말 뒤 스티커+대표이미지, 소제목별 본문이미지/스티커 + 상품 링크.
+      const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? []);
       // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
       const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
 
@@ -249,6 +275,7 @@ export async function runScheduledRegistrations(
         categoryNo,
         thumbnailFilePath: thumbPath,
         relatedUrls,
+        closingNote: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
         visibility: "전체공개",
         mode: "reserve",
         scheduledAt: new Date(it.scheduled_at),
@@ -293,7 +320,12 @@ export async function runScheduledRegistrations(
           topicId: it.topic_id,
           draftId: it.draft_id,
           scheduleId: it.schedule_id,
-          detail: { url: result.url, lastStep: result.lastStep },
+          detail: {
+            url: result.url,
+            lastStep: result.lastStep,
+            affiliate: picks?.map(({ keyword, productId, productName, commissionRate, url, reused }) =>
+              ({ keyword, productId, productName, commissionRate, url, reused })),
+          },
         });
         summary.success++;
         consecutiveFailures = 0;
@@ -410,7 +442,8 @@ function imageUrlToLocalPath(url: string | null): string | null {
 export function buildBodyBlocks(
   bodyMd: string,
   bodyImagesPayload: string | null,
-  imagesRequired = imageGenerationEnabled()
+  imagesRequired = imageGenerationEnabled(),
+  affiliate: readonly AffiliatePick[] = []
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -446,6 +479,7 @@ export function buildBodyBlocks(
     .filter((b) => b.sectionIndex >= 0 && !closingSections.has(b.sectionIndex))
     .map((b) => b.sectionIndex);
   const midSection = bodyIdx.length >= 2 ? bodyIdx[Math.floor(bodyIdx.length / 2)] : -999;
+  const links = placeAffiliateLinks(affiliate, bodyIdx);
 
   const out: BodyBlockInput[] = [];
   for (const b of blocks) {
@@ -456,6 +490,8 @@ export function buildBodyBlocks(
       if (repPath) coverInserts.push({ type: "image", filePath: repPath });
       out.push({ html: mdToHtml(intro.before), after: coverInserts });
       if (intro.after.trim()) out.push({ html: mdToHtml(intro.after) });
+      const introLinks = links.get(-1);
+      if (introLinks) out.push({ html: "", after: introLinks });
       continue;
     } else {
       // 본문 섹션: 섹션 이미지 + (중간/마지막이면) 스티커
@@ -471,9 +507,23 @@ export function buildBodyBlocks(
       if (img && b.sectionIndex === midSection) {
         after.push({ type: "sticker" });
       }
+      after.push(...(links.get(b.sectionIndex) ?? []));
     }
     out.push({ html: mdToHtml(b.md), after: after.length ? after : undefined });
   }
+  return out;
+}
+
+// 상품 링크를 소제목 블록 뒤에 배치한다. 저장 뒤 본문이 바뀌어 소제목이 없으면 본문 1/3·2/3 지점으로,
+// 본문 소제목이 아예 없으면 도입부 뒤(-1)로.
+function placeAffiliateLinks(picks: readonly AffiliatePick[], bodyIdx: readonly number[]): Map<number, BlockInsert[]> {
+  const out = new Map<number, BlockInsert[]>();
+  picks.forEach((pick, i) => {
+    const target = bodyIdx.includes(pick.sectionIndex)
+      ? pick.sectionIndex
+      : bodyIdx.length ? bodyIdx[Math.min(bodyIdx.length - 1, Math.floor(((i % 2) + 1) * bodyIdx.length / 3))] : -1;
+    out.set(target, [...(out.get(target) ?? []), { type: "link", url: pick.url, lead: pick.lead }]);
+  });
   return out;
 }
 
