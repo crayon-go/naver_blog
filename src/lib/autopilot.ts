@@ -1057,6 +1057,7 @@ async function runSuggest(
     allocation?: Record<string, number>;
     skipped?: string;
     dedupeRejected?: SuggestRejected[];
+    usage?: Record<string, unknown>;
   };
   const added = data.added ?? 0;
   const excludedNote = (excludeCategories.length ? ` (앞 회차 전량 탈락 제외: ${excludeCategories.map(shortCategory).join(", ")})` : "") +
@@ -1069,6 +1070,7 @@ async function runSuggest(
     // 탈락 후보의 키워드·사유·검색량 — 0건 회차를 건수만으로는 진단할 수 없었다(10-06은 캐시에서 거꾸로 복원).
     detail: {
       allocation: data.allocation ?? null,
+      usage: data.usage ?? null,
       excludeCategories,
       rejected: (data.dedupeRejected ?? []).map(({ keyword, title, category, against, reason, monthlyVolume }) =>
         ({ keyword: keyword || title, category, against, reason, monthlyVolume })),

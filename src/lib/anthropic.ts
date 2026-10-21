@@ -1,5 +1,5 @@
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
-import type { ThinkingConfigParam } from "@anthropic-ai/sdk/resources/messages";
+import type { Message, MessageCreateParamsNonStreaming, ThinkingConfigParam } from "@anthropic-ai/sdk/resources/messages";
 import { blogName, greeting } from "./blog-identity";
 
 let _client: AnthropicBedrock | null = null;
@@ -36,13 +36,39 @@ export const COMMENT_MODEL_ID =
   process.env.ANTHROPIC_DEFAULT_SONNET_MODEL ??
   "global.anthropic.claude-sonnet-5";
 
-// 짧은 출력(댓글·헬스체크)용 최저 thinking 설정. Sonnet 5.5는 "disabled"를 400으로 거부하고
-// "between_tools"만 받는다(2026-09-30 Bedrock 실측). 설치된 SDK(0.95) 타입에는 아직 없지만
-// 요청 본문은 그대로 전달된다.
+// 짧은 출력(댓글·헬스체크)용 최저 thinking 설정. 받는 값이 모델마다 다르다:
+//   - Sonnet 5.5: "disabled"를 400으로 거부하고 "between_tools"만 받는다(2026-09-30 Bedrock 실측)
+//   - Haiku 5.5: "between_tools"는 Sonnet 5.5 전용이라 거부하고 "disabled"를 받는다
+// application profile ARN만으로는 어떤 모델인지 알 수 없어, thinking 때문에 400이면 다음 값으로
+// 한 번 더 보내고 통한 값을 모델 ID별로 기억한다. between_tools는 설치된 SDK(0.95) 타입에 없어 캐스트한다.
 export const MIN_THINKING = { type: "between_tools" } as unknown as ThinkingConfigParam;
+const MIN_THINKING_OPTIONS: ThinkingConfigParam[] = [MIN_THINKING, { type: "disabled" }];
+const minThinkingIndex = new Map<string, number>();
+
+export async function createWithMinThinking(
+  params: Omit<MessageCreateParamsNonStreaming, "thinking">,
+  options?: Parameters<AnthropicBedrock["messages"]["create"]>[1]
+): Promise<Message> {
+  for (let i = minThinkingIndex.get(params.model) ?? 0; ; i++) {
+    try {
+      const message = await anthropic().messages.create({ ...params, thinking: MIN_THINKING_OPTIONS[i] }, options);
+      minThinkingIndex.set(params.model, i);
+      return message;
+    } catch (error) {
+      const rejectedThinking = (error as { status?: unknown }).status === 400 &&
+        /thinking/i.test(error instanceof Error ? error.message : String(error));
+      if (!rejectedThinking || i + 1 >= MIN_THINKING_OPTIONS.length) throw error;
+    }
+  }
+}
 
 export const CONTENT_STUDIO_MODEL_ID =
   process.env.BEDROCK_CONTENT_STUDIO_MODEL_ID ?? COMMENT_MODEL_ID;
+
+// 주제 추천. 후보는 뒤에서 검색량·경쟁·중복 검사가 다시 거르므로 Opus가 아니어도 된다
+// (2026-10-21 비용 절감 — 운영은 .env.local의 Sonnet 5.5 프로필). 비우면 초안 모델을 따른다.
+export const SUGGEST_MODEL_ID =
+  process.env.BEDROCK_SUGGEST_MODEL_ID ?? DRAFT_MODEL_ID;
 
 // 필명·인사말이 환경변수에서 오므로 상수가 아니라 함수다(모듈 로드 시점에 굳으면
 // 테스트가 필명을 바꿔 끼울 수 없고, 값 없이 로드되는 경로에서 빈 이름이 박힌다).

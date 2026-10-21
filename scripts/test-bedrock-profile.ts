@@ -76,3 +76,56 @@ for (const scenario of cases) {
     assert.equal(child.status, 0, child.stderr || child.stdout);
   });
 }
+
+// 2026-10-21 비용 절감: 주제 추천 모델을 따로 고르고, 댓글·헬스체크의 thinking 끄기 값을 모델에 맞춘다.
+function runOffline(script: string, env: Record<string, string>) {
+  const child = spawnSync(process.execPath, ["--require", "tsx/cjs", "--eval", script], {
+    cwd: fileURLToPath(new URL("../", import.meta.url)),
+    env: { NODE_ENV: "test", AWS_BEARER_TOKEN_BEDROCK: "offline-dummy-token", ...env },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr || child.stdout);
+}
+
+test("suggestion model follows the writer unless set on its own", () => {
+  const script = `
+    const assert = require("node:assert/strict");
+    const { DRAFT_MODEL_ID, SUGGEST_MODEL_ID } = require("./src/lib/anthropic.ts");
+    assert.equal(DRAFT_MODEL_ID, process.env.EXPECT_WRITER);
+    assert.equal(SUGGEST_MODEL_ID, process.env.EXPECT_SUGGEST);
+  `;
+  runOffline(script, { BEDROCK_MODEL_ID: writer, EXPECT_WRITER: writer, EXPECT_SUGGEST: writer });
+  runOffline(script, { BEDROCK_MODEL_ID: writer, BEDROCK_SUGGEST_MODEL_ID: sonnet, EXPECT_WRITER: writer, EXPECT_SUGGEST: sonnet });
+});
+
+test("minimal thinking falls back to disabled once per model and remembers it", () => {
+  runOffline(`
+    const assert = require("node:assert/strict");
+    const sent = [];
+    // Haiku 5.5는 between_tools(Sonnet 5.5 전용)를 거부하고, Sonnet 5.5는 disabled를 거부한다.
+    globalThis.fetch = async (input, init) => {
+      const model = decodeURIComponent(new URL(String(input)).pathname).split("/model/")[1].replace("/invoke", "");
+      const thinking = JSON.parse(String(init.body)).thinking.type;
+      sent.push(model.endsWith("haiku") ? "haiku:" + thinking : "sonnet:" + thinking);
+      const rejected = model.endsWith("haiku") ? thinking === "between_tools" : thinking === "disabled";
+      if (rejected) {
+        return Response.json({ message: "thinking.type " + thinking + " is not supported for this model" }, { status: 400 });
+      }
+      return Response.json({
+        id: "offline-message", type: "message", role: "assistant", model,
+        content: [{ type: "text", text: "offline" }], stop_reason: "end_turn",
+        stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+      });
+    };
+    const { createWithMinThinking } = require("./src/lib/anthropic.ts");
+    const ask = (model) => createWithMinThinking({ model, max_tokens: 16, messages: [{ role: "user", content: "offline" }] });
+    (async () => {
+      assert.equal((await ask("test-haiku")).content[0].text, "offline");
+      await ask("test-haiku");
+      await ask("test-sonnet");
+      assert.deepEqual(sent, ["haiku:between_tools", "haiku:disabled", "haiku:disabled", "sonnet:between_tools"]);
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
+  `, {});
+});

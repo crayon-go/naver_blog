@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import { anthropic, COMMENT_MODEL_ID, MIN_THINKING } from "./anthropic";
+import { COMMENT_MODEL_ID, createWithMinThinking } from "./anthropic";
 import { findSimilarComment } from "./comment-dedupe";
 import { isSafeCommentText } from "./neighbor-template-quality";
 
@@ -62,12 +62,12 @@ export const AI_COMMENT_SKIP = "SKIP" as const;
 /** avoid: 이미 쓰인 비슷한 댓글 — 다시 만들 때 겹치지 않게 알려준다. */
 export async function generateAiComment(snippet: PostSnippet, avoid: string[] = []): Promise<string | typeof AI_COMMENT_SKIP | null> {
   try {
-    const res = await anthropic().messages.create({
+    const res = await createWithMinThinking({
       model: COMMENT_MODEL_ID,
       // 댓글은 60~100자면 충분하고 200자 넘으면 아래에서 버린다. Sonnet 5 이후 thinking이
       // 기본 on이라 max_tokens(=thinking+텍스트 합계)를 300으로 두면 thinking이 다 먹고
-      // 댓글이 잘린다(실측 stop_reason=max_tokens). 짧은 답에 thinking은 불필요 → 끈다.
-      thinking: MIN_THINKING,
+      // 댓글이 잘린다(실측 stop_reason=max_tokens). 짧은 답에 thinking은 불필요 → 끈다
+      // (끄는 값은 모델마다 달라 createWithMinThinking이 고른다).
       max_tokens: 300,
       system: COMMENT_SYSTEM_PROMPT,
       messages: [

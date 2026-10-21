@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { db, getSettings } from "@/lib/db";
 import {
   anthropic,
-  DRAFT_MODEL_ID,
+  SUGGEST_MODEL_ID,
   SUGGEST_CATEGORIES,
   allocateCategoryCounts,
   categoryGuide,
@@ -266,7 +266,7 @@ async function handlePOST(req: Request) {
     });
 
     const stream = anthropic().messages.stream({
-      model: DRAFT_MODEL_ID,
+      model: SUGGEST_MODEL_ID,
       // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+응답 합계 상한 →
       // 추천 목록이 잘리면 파싱 실패로 전량 폐기되므로 thinking 몫을 얹어둔다.
       max_tokens: 32000,
@@ -274,6 +274,15 @@ async function handlePOST(req: Request) {
       messages: [{ role: "user", content: userPrompt }],
     });
     const message = await stream.finalMessage();
+    // 추천 호출만 토큰 기록이 없어 비용을 추정으로만 말했다(2026-10-21) — 자동 추천 로그에 남긴다.
+    const llmUsage = {
+      model: message.model,
+      inputTokens: message.usage.input_tokens,
+      outputTokens: message.usage.output_tokens,
+      cacheReadTokens: message.usage.cache_read_input_tokens ?? null,
+      cacheCreateTokens: message.usage.cache_creation_input_tokens ?? null,
+      stopReason: message.stop_reason,
+    };
     const text = message.content.find((b) => b.type === "text");
     if (!text || text.type !== "text") throw new Error("응답 텍스트 없음");
 
@@ -554,6 +563,7 @@ async function handlePOST(req: Request) {
       ids: insertedIds,
       allocation,
       dedupeRejected: rejected,
+      usage: llmUsage,
       portfolio: summarizePortfolio(enriched),
       editorialFocus: editorialFocus ? {
         id: editorialFocus.id,
