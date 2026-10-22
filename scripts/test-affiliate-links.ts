@@ -197,3 +197,14 @@ test("worker skips a draft whose links failed and adds links + disclosure to the
   const failed = conn.prepare("SELECT error_message FROM publish_schedules WHERE draft_id = ?").get(ids[0]) as { error_message: string };
   assert.match(failed.error_message, /쇼핑 커넥트 상품 링크 준비 실패: 상품 없음/);
 });
+
+test("URL lines wait for the real card before the next keystrokes", async () => {
+  // 3초 고정 대기 때문에 변환이 늦은 날 다음 주소 첫 글자가 앞 줄에 붙었다(2026-10-22, "…976h" / "ttps://…").
+  const source = fs.readFileSync(path.join(process.cwd(), "src/lib/naver-publisher.ts"), "utf8");
+  const typeRelated = source.slice(source.indexOf("async function typeRelatedUrls"), source.indexOf("async function enterAndWaitForCard"));
+  const typeLink = source.slice(source.indexOf("async function typeLinkCard"), source.indexOf("async function typeClosingNote"));
+  for (const body of [typeRelated, typeLink]) {
+    assert.match(body, /enterAndWaitForCard\(page\)/);
+    assert.doesNotMatch(body, /press\("Enter"\);\s*await page\.waitForTimeout\(3_000\)/);
+  }
+});

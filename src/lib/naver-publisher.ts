@@ -500,10 +500,31 @@ async function typeRelatedUrls(page: Page, urls: string[]) {
     await page.keyboard.type(urls[i], { delay: 15 });
     await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
     await page.waitForTimeout(300);
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(3_000); // oglink 변환 대기
+    await enterAndWaitForCard(page);
   }
   await page.waitForTimeout(2_000);
+}
+
+// 주소 줄에서 Enter → 카드(oglink)가 실제로 생길 때까지 기다린다(최대 12초).
+// 예전엔 3초 고정 대기였는데, 변환이 늦은 날 다음 주소를 치는 도중 카드가 끼어들며 커서가 밀려
+// 다음 주소 첫 글자가 앞 줄에 붙었다("…976h" / "ttps://…", 2026-10-22 실측 36개 중 2개 + 사용자 제보 2개).
+// 카드가 안 생기면(주소가 카드로 안 바뀌는 경우) 예전처럼 3초만 쉬고 넘어간다.
+async function enterAndWaitForCard(page: Page) {
+  const countCards = () => page.evaluate(() =>
+    [...document.querySelectorAll("[class*='oglink']")].filter((el) => /(^|\s)se-component(\s|$)/.test(el.className)).length
+  ).catch(() => 0);
+  const before = await countCards();
+  await page.keyboard.press("Enter");
+  const deadline = Date.now() + 12_000;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(400);
+    if ((await countCards()) > before) {
+      await page.waitForTimeout(800); // 카드 삽입 뒤 커서가 새 줄로 자리 잡을 시간
+      return;
+    }
+  }
+  console.warn("[publisher] 링크 카드 변환을 12초 안에 확인하지 못했습니다 — 그대로 진행합니다.");
+  await page.waitForTimeout(3_000);
 }
 
 // 본문 중간(caret 위치)에 소개 문장 한 줄 + 링크 주소. 주소 줄에서 Enter를 치면 SE3가 그 문단을
@@ -518,8 +539,7 @@ async function typeLinkCard(page: Page, url: string, lead?: string) {
   await page.keyboard.type(url, { delay: 15 });
   await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
   await page.waitForTimeout(300);
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(3_000); // oglink 변환 대기
+  await enterAndWaitForCard(page);
 }
 
 // 글 맨 마지막 한 줄(caret은 본문 끝). 앞 요소와 붙지 않게 빈 줄을 둔다.
