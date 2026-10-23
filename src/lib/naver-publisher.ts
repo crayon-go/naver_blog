@@ -32,7 +32,40 @@ import { sessionPath } from "./data-path";
 import { saveSessionState } from "./naver-session";
 
 
+// 기본 묶음(motion2d_01, 빨강·초록·노랑 캐릭터) — 캐릭터 묶음 탭을 못 찾을 때만 쓴다.
 const STICKER_ALLOWED_INDEXES = [0, 1, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 23];
+
+// 캐릭터 스티커 묶음(스티커 패널 탭, se-tab-button 텍스트)과 건강 글에 안 어울려 빼는 칸(행 우선, 3열) — 2026-10-23 probe.
+// 글마다 두 묶음을 골라 번갈아 쓴다(사용자: 기본 빨강·초록·노랑 말고 옆으로 넘기면 나오는 귀여운 캐릭터를 적극 활용).
+export const CHARACTER_STICKER_PACKS: Record<string, { exclude: number[] }> = {
+  cafe_004: { exclude: [7, 11, 16, 17, 18, 20] }, // 여우·곰 — NO NO·SORRY·STRESSED·우는·화난·물음표 제외
+  cafe_005: { exclude: [] }, // 응원 문구 캐릭터(건강이 최고!·힘내요·토닥토닥…)
+  cafe_001: { exclude: [] }, // 하얀 고양이
+  cafe_002: { exclude: [9] }, // 곰·고양이 문구(화이팅!·잘했어!…) — 우는 얼굴 제외
+  clip_001: { exclude: [4, 5] }, // 분홍 강아지 — 슬퍼요·불꽃 제외
+};
+
+export interface StickerPlan {
+  packs: string[];
+  used: Map<string, Set<number>>;
+  next: number;
+}
+
+export function createStickerPlan(random: () => number = Math.random): StickerPlan {
+  const names = Object.keys(CHARACTER_STICKER_PACKS);
+  const first = names[Math.floor(random() * names.length)];
+  const rest = names.filter((name) => name !== first);
+  return { packs: [first, rest[Math.floor(random() * rest.length)]], used: new Map(), next: 0 };
+}
+
+/** 묶음 안에서 아직 안 쓴 칸(제외 칸 빼고). 다 썼으면 제외 칸만 빼고 다시. */
+export function pickPackStickerIndex(pack: string, count: number, used: ReadonlySet<number> = new Set(), random: () => number = Math.random): number {
+  const exclude = new Set(CHARACTER_STICKER_PACKS[pack]?.exclude ?? []);
+  const allowed = Array.from({ length: count }, (_, i) => i).filter((i) => !exclude.has(i));
+  const fresh = allowed.filter((i) => !used.has(i));
+  const candidates = fresh.length > 0 ? fresh : allowed.length > 0 ? allowed : [0];
+  return candidates[Math.floor(random() * candidates.length)];
+}
 
 // 본문 블록 — 블록 HTML을 paste한 뒤, 블록 끝(caret 위치)에 부가요소를 순서대로 삽입.
 // after 배열 순서대로 스티커/이미지를 넣는다. (예: 인사말 블록 뒤 → 스티커 → 대표이미지)
@@ -682,7 +715,7 @@ async function fillBodyBlocks(
 
   const isMac = process.platform === "darwin";
   // 한 글 안에서는 같은 스티커를 되도록 다시 쓰지 않는다(이미지 미포함 모드는 스티커가 6~7개라 반복이 눈에 띈다).
-  const usedStickers = new Set<number>();
+  const stickerPlan = createStickerPlan();
   const toEnd = async () => {
     await page.keyboard.press(isMac ? "Meta+End" : "Control+End");
     await page.waitForTimeout(150);
@@ -712,7 +745,7 @@ async function fillBodyBlocks(
       } else if (ins.type === "sticker") {
         onStep?.(`fill-body:sticker:${i + 1}/${blocks.length}`);
         await applyCenterAlignAtCaret(page);
-        await insertStickerAtCaret(page, usedStickers).catch((e) => {
+        await insertStickerAtCaret(page, stickerPlan).catch((e) => {
           console.warn(`[publisher] 스티커 삽입 실패(블록 ${i}):`, e);
         });
       }
@@ -721,8 +754,29 @@ async function fillBodyBlocks(
   }
 }
 
-// 스티커 패널을 열고 기본 팩에서 랜덤 스티커 1개를 caret 위치에 삽입한다.
-async function insertStickerAtCaret(page: Page, used: Set<number> = new Set()) {
+// 본문 끝(caret 위치) 바로 앞 요소가 스티커인지 — 빈 줄은 건너뛰고 본다. 스티커는 연속해서 넣지 않는다
+// (2026-10-23 사용자 지적: 의미 없이 3개씩 연달아 나온 글. 중간 소제목이 빠진 글에서 스티커끼리 붙었다).
+async function previousIsSticker(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const comps = [...document.querySelectorAll("[class*='se-component']")]
+      .filter((el) => /(^|\s)se-component(\s|$)/.test(el.className) && !el.closest(".se-section-documentTitle, .se-documentTitle"));
+    for (let i = comps.length - 1; i >= 0; i--) {
+      const el = comps[i];
+      const empty = /(^|\s)se-text(\s|$)/.test(el.className) && !(el.textContent ?? "").replace(/[\s\u200b]/g, "");
+      if (empty) continue;
+      return /(^|\s)se-sticker(\s|$)/.test(el.className);
+    }
+    return false;
+  }).catch(() => false);
+}
+
+// 스티커 패널을 열고 이 글의 캐릭터 묶음(plan)에서 스티커 1개를 caret 위치에 삽입한다.
+// 묶음 탭을 못 찾으면 지금 보이는 묶음(기본)에서 고른다.
+async function insertStickerAtCaret(page: Page, plan: StickerPlan = createStickerPlan()) {
+  if (await previousIsSticker(page)) {
+    console.log("[publisher] 바로 앞이 스티커라 이번 스티커는 건너뜁니다.");
+    return;
+  }
   const stickerSel = "button.se-sidebar-element-sticker:visible";
   // 패널이 이미 열려 스티커가 보이면 재사용, 아니면 버튼 클릭으로 연다. (최대 2회 시도)
   // 스티커 툴바 버튼 — 클래스 변경 대비 폴백 셀렉터.
@@ -749,12 +803,27 @@ async function insertStickerAtCaret(page: Page, used: Set<number> = new Set()) {
       .then(() => true)
       .catch(() => false);
   }
+  const pack = plan.packs[plan.next++ % plan.packs.length];
+  const tab = page.locator("button.se-tab-button", { hasText: pack }).first();
+  if ((await tab.count()) > 0) {
+    await tab.scrollIntoViewIfNeeded().catch(() => {});
+    // 탭 줄이 넘쳐 안 보이면 '다음'으로 넘긴 뒤 다시 누른다.
+    await tab.click({ timeout: 4_000 }).catch(async () => {
+      await page.locator("button.se-panel-tab-next-button").first().click().catch(() => {});
+      await tab.click({ timeout: 4_000 }).catch(() => {});
+    });
+    await page.waitForTimeout(1_000);
+  }
+  const selected = ((await page.locator("button.se-tab-button.se-is-selected").first().textContent().catch(() => "")) ?? "").trim();
+  const usePack = selected === pack ? pack : "default";
   const stickers = page.locator(stickerSel);
   const count = await stickers.count();
   if (count === 0) throw new Error("스티커 목록을 찾지 못했습니다.");
-  const idx = pickStickerIndex(count, used);
+  const used = plan.used.get(usePack) ?? new Set<number>();
+  plan.used.set(usePack, used);
+  const idx = usePack === "default" ? pickStickerIndex(count, used) : pickPackStickerIndex(usePack, count, used);
   used.add(idx);
-  console.log(`[publisher] 스티커 선택 index=${idx} visibleCount=${count}`);
+  console.log(`[publisher] 스티커 선택 pack=${usePack} index=${idx} visibleCount=${count}`);
   await stickers.nth(idx).click();
   await page.waitForTimeout(700);
   // 패널 닫기 (다음 paste/삽입에 방해되지 않게)

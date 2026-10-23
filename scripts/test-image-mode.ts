@@ -6,7 +6,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { db } from "../src/lib/db";
 import { imageGenerationEnabled, setImageGenerationEnabled } from "../src/lib/image-mode";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
-import { pickStickerIndex } from "../src/lib/naver-publisher";
+import { CHARACTER_STICKER_PACKS, createStickerPlan, pickPackStickerIndex, pickStickerIndex } from "../src/lib/naver-publisher";
 import { reviewCompletionIssues } from "../src/lib/topic-state";
 
 // 이미지 생성 미포함 모드(2026-10-20 Azure 이미지 API 차단): 이미지 없이 검토 완료·발행이 되는지.
@@ -97,4 +97,29 @@ test("stickers do not repeat within a post until every candidate is used", () =>
     used.add(idx);
   }
   assert.ok(used.has(pickStickerIndex(30, used)), "after exhausting, reuse an allowed sticker");
+});
+
+test("each post alternates two different character packs, skipping excluded and used cells", () => {
+  for (let seed = 0; seed < 20; seed++) {
+    const values = [seed / 20, ((seed * 7) % 20) / 20];
+    const plan = createStickerPlan(() => values.shift() ?? 0);
+    assert.equal(plan.packs.length, 2);
+    assert.notEqual(plan.packs[0], plan.packs[1]);
+    assert.ok(plan.packs.every((pack) => pack in CHARACTER_STICKER_PACKS));
+  }
+  const used = new Set<number>();
+  const excluded = new Set(CHARACTER_STICKER_PACKS.cafe_004.exclude);
+  for (let i = 0; i < 28 - excluded.size; i++) {
+    const idx = pickPackStickerIndex("cafe_004", 28, used);
+    assert.ok(!excluded.has(idx), `excluded sticker ${idx} used`);
+    assert.ok(!used.has(idx), `sticker ${idx} repeated before exhausting the pack`);
+    used.add(idx);
+  }
+  assert.ok(!excluded.has(pickPackStickerIndex("cafe_004", 28, used)), "after exhausting, still never an excluded cell");
+});
+
+test("stickers are never inserted right after another sticker", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "src/lib/naver-publisher.ts"), "utf8");
+  const insert = source.slice(source.indexOf("async function insertStickerAtCaret"), source.indexOf("export function pickStickerIndex"));
+  assert.ok(insert.indexOf("previousIsSticker(page)") > 0 && insert.indexOf("previousIsSticker(page)") < insert.indexOf("toolbarSels"), "checked before the panel opens");
 });
