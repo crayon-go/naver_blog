@@ -39,9 +39,7 @@ const STICKER_ALLOWED_INDEXES = [0, 1, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 23];
 // 블록 분할 발행(bodyBlocks)으로 소제목·인사말 사이사이에 사진·스티커를 배치한다.
 export type BlockInsert =
   | { type: "sticker" }
-  | { type: "image"; filePath: string }
-  // 쇼핑 커넥트 상품 링크 — 소개 한 문장 + 링크 주소(네이버가 상품 카드로 바꾼다, affiliate-links.ts).
-  | { type: "link"; url: string; lead?: string };
+  | { type: "image"; filePath: string };
 
 export interface BodyBlockInput {
   html: string;
@@ -69,6 +67,8 @@ export interface NaverPublishInput {
   relatedUrls?: string[];
   // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 쇼핑 커넥트 대가성 문구를 넣는다.
   closingNote?: string;
+  // 발행 패널을 열기 전 본문 검사 — 원고의 소제목·링크 주소가 에디터에 다 있어야 한다. 빠지면 던진다(발행 안 함).
+  verifyBody?: { headings: string[]; links: string[] };
   // 디버그: headed=true면 화면 띄움
   headed?: boolean;
   // 1단계 안전장치: 최종 '발행' 버튼은 누르지 않고 패널 열린 상태에서 멈춤.
@@ -190,6 +190,11 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       }
       step("type-closing-note");
       await typeClosingNote(page, input.closingNote.trim());
+    }
+
+    if (input.verifyBody) {
+      step("verify-body");
+      await verifyEditorBody(page, input.verifyBody, input.closingNote?.trim());
     }
 
     if (input.mode === "draft") {
@@ -527,19 +532,26 @@ async function enterAndWaitForCard(page: Page) {
   await page.waitForTimeout(3_000);
 }
 
-// 본문 중간(caret 위치)에 소개 문장 한 줄 + 링크 주소. 주소 줄에서 Enter를 치면 SE3가 그 문단을
-// 썸네일 카드(oglink)로 바꾼다(typeRelatedUrls와 같은 동작). 변환을 기다린 뒤 다음 블록을 이어 붙인다.
-async function typeLinkCard(page: Page, url: string, lead?: string) {
-  const isMac = process.platform === "darwin";
-  if (lead?.trim()) {
-    await page.keyboard.type(lead.trim(), { delay: 12 });
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(200);
+// 에디터 본문을 원고와 대조한다. 공백을 지우고 비교한다(소제목은 표·줄바꿈으로 감싸져 들어간다).
+// 2026-10-23: 링크 입력 단계가 뒤이은 소제목을 지운 글이 그대로 발행됐다 — 원인이 무엇이든 여기서 막는다.
+async function verifyEditorBody(page: Page, expect: { headings: string[]; links: string[] }, closingNote?: string) {
+  const found = await page.evaluate(() => ({
+    text: (document.querySelector(".se-section-text")?.closest("[class*='se-content'], .se-components-wrap, body") ?? document.body).textContent ?? "",
+    html: document.body.innerHTML,
+  }));
+  const squash = (value: string) => value.replace(/\s+/g, "");
+  const text = squash(found.text);
+  const missingHeadings = expect.headings.filter((heading) => !text.includes(squash(heading)));
+  // 붙여 넣은 <a>는 SE3가 span.se-link[data-href]로 바꿔 둔다 — 주소 문자열이 아니라 링크 속성으로 확인한다.
+  const missingLinks = expect.links.filter((url) => !found.html.includes(`href="${url}"`));
+  const missingNote = closingNote && !text.includes(squash(closingNote));
+  if (missingHeadings.length || missingLinks.length || missingNote) {
+    throw new Error(`본문 확인 실패(발행 안 함): ${[
+      missingHeadings.length ? `빠진 소제목 ${missingHeadings.length}개(${missingHeadings.map((h) => h.slice(0, 20)).join(" | ")})` : "",
+      missingLinks.length ? `빠진 상품 링크 ${missingLinks.length}개` : "",
+      missingNote ? "대가성 문구 없음" : "",
+    ].filter(Boolean).join(", ")}`);
   }
-  await page.keyboard.type(url, { delay: 15 });
-  await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
-  await page.waitForTimeout(300);
-  await enterAndWaitForCard(page);
 }
 
 // 글 맨 마지막 한 줄(caret은 본문 끝). 앞 요소와 붙지 않게 빈 줄을 둔다.
@@ -649,10 +661,6 @@ async function fillBodyBlocks(
         onStep?.(imageStep);
         await applyCenterAlignAtCaret(page);
         await triggerImageUpload(page, ins.filePath, onStep, imageStep);
-      } else if (ins.type === "link") {
-        onStep?.(`fill-body:link:${i + 1}/${blocks.length}`);
-        await applyCenterAlignAtCaret(page);
-        await typeLinkCard(page, ins.url, ins.lead);
       } else if (ins.type === "sticker") {
         onStep?.(`fill-body:sticker:${i + 1}/${blocks.length}`);
         await applyCenterAlignAtCaret(page);

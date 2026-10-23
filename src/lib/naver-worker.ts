@@ -276,6 +276,11 @@ export async function runScheduledRegistrations(
         thumbnailFilePath: thumbPath,
         relatedUrls,
         closingNote: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
+        // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크가 있으면 발행하지 않는다.
+        verifyBody: {
+          headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
+          links: picks?.map((pick) => pick.url) ?? [],
+        },
         visibility: "전체공개",
         mode: "reserve",
         scheduledAt: new Date(it.scheduled_at),
@@ -491,7 +496,7 @@ export function buildBodyBlocks(
       out.push({ html: mdToHtml(intro.before), after: coverInserts });
       if (intro.after.trim()) out.push({ html: mdToHtml(intro.after) });
       const introLinks = links.get(-1);
-      if (introLinks) out.push({ html: "", after: introLinks });
+      if (introLinks) out.push({ html: affiliateHtml(introLinks) });
       continue;
     } else {
       // 본문 섹션: 섹션 이미지 + (중간/마지막이면) 스티커
@@ -507,24 +512,39 @@ export function buildBodyBlocks(
       if (img && b.sectionIndex === midSection) {
         after.push({ type: "sticker" });
       }
-      after.push(...(links.get(b.sectionIndex) ?? []));
     }
-    out.push({ html: mdToHtml(b.md), after: after.length ? after : undefined });
+    // 상품 링크는 그 소제목 본문과 함께 붙여 넣는다(아래 affiliateHtml 주석).
+    const sectionLinks = links.get(b.sectionIndex);
+    out.push({ html: mdToHtml(b.md) + (sectionLinks ? affiliateHtml(sectionLinks) : ""), after: after.length ? after : undefined });
   }
   return out;
 }
 
 // 상품 링크를 소제목 블록 뒤에 배치한다. 저장 뒤 본문이 바뀌어 소제목이 없으면 본문 1/3·2/3 지점으로,
 // 본문 소제목이 아예 없으면 도입부 뒤(-1)로.
-function placeAffiliateLinks(picks: readonly AffiliatePick[], bodyIdx: readonly number[]): Map<number, BlockInsert[]> {
-  const out = new Map<number, BlockInsert[]>();
+function placeAffiliateLinks(picks: readonly AffiliatePick[], bodyIdx: readonly number[]): Map<number, AffiliatePick[]> {
+  const out = new Map<number, AffiliatePick[]>();
   picks.forEach((pick, i) => {
     const target = bodyIdx.includes(pick.sectionIndex)
       ? pick.sectionIndex
       : bodyIdx.length ? bodyIdx[Math.min(bodyIdx.length - 1, Math.floor(((i % 2) + 1) * bodyIdx.length / 3))] : -1;
-    out.set(target, [...(out.get(target) ?? []), { type: "link", url: pick.url, lead: pick.lead }]);
+    out.set(target, [...(out.get(target) ?? []), pick]);
   });
   return out;
+}
+
+// 상품 링크 HTML — 소개 문장 + '상품명 보러가기' 글자 링크. 소제목 본문과 한 번에 붙여 넣는다.
+// 예전엔 주소를 타이핑해 카드(oglink)로 바꿨는데, 서버 실행에서는 카드 변환이 늦거나 실패하며 그 문단과
+// 뒤이어 붙여 넣은 소제목까지 지워져 글마다 소제목 2개가 빠졌다(2026-10-23, ai_daily·차곡이 공개 글 16건).
+function affiliateHtml(picks: readonly AffiliatePick[]): string {
+  return picks.map((pick) => {
+    const name = pick.productName.length > 32 ? `${pick.productName.slice(0, 32).trim()}…` : pick.productName;
+    return `<p>${escapeHtml(pick.lead)}</p><p><a href="${escapeHtml(pick.url)}">👉 ${escapeHtml(name)} 보러가기</a></p>`;
+  }).join("");
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function splitBeforeLastNonEmptyLine(md: string): { before: string; after: string } {

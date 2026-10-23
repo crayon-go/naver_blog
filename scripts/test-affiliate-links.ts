@@ -156,19 +156,26 @@ const picks: AffiliatePick[] = [
   { keyword: "보온병", productId: 2, productName: "p2", storeName: null, commissionRate: 7, url: "https://naver.me/b", reused: true, sectionIndex: 1, lead: "보온병이에요." },
 ];
 
-test("links land after their sections, never in the closing section", () => {
+// 2026-10-23: 주소를 타이핑해 카드로 바꾸던 방식은 서버 실행에서 뒤이은 소제목까지 지웠다 → 소제목 HTML에 함께 붙여 넣는다.
+const linkCount = (blocks: { html: string }[]) => blocks.reduce((n, block) => n + (block.html.match(/<a href="https:\/\/naver\.me\//g) ?? []).length, 0);
+
+test("links are pasted inside their sections' HTML, never in the closing section", () => {
   const blocks = buildBodyBlocks(md, null, false, picks)!;
-  const linkBlocks = blocks.filter((block) => block.after?.some((insert) => insert.type === "link"));
+  const linkBlocks = blocks.filter((block) => block.html.includes("naver.me"));
   assert.equal(linkBlocks.length, 2);
-  assert.match(linkBlocks[0].html, /검사 전날/);
-  assert.match(linkBlocks[1].html, /미리 준비할/);
-  assert.deepEqual(linkBlocks[0].after?.map((insert) => insert.type), ["sticker", "link"]);
+  assert.match(linkBlocks[0].html, /검사 전날[\s\S]*흰죽이에요\.[\s\S]*<a href="https:\/\/naver\.me\/a">👉 p1 보러가기<\/a>/);
+  assert.match(linkBlocks[1].html, /미리 준비할[\s\S]*<a href="https:\/\/naver\.me\/b">/);
+  assert.deepEqual(linkBlocks[0].after?.map((insert) => insert.type), ["sticker"], "no typed inserts after the paste");
+  assert.ok(!blocks.at(-2)!.html.includes("naver.me") && !blocks.at(-1)!.html.includes("naver.me"), "closing stays clean");
 
   const moved = buildBodyBlocks(md, null, false, picks.map((pick) => ({ ...pick, sectionIndex: 9 })))!;
-  assert.equal(moved.flatMap((block) => block.after ?? []).filter((insert) => insert.type === "link").length, 2, "stale sections are redistributed");
+  assert.equal(linkCount(moved), 2, "stale sections are redistributed");
 
   const noSections = buildBodyBlocks("안녕하세요.\n본문뿐입니다.", null, false, picks)!;
-  assert.equal(noSections.at(-1)?.after?.filter((insert) => insert.type === "link").length, 2);
+  assert.equal(linkCount(noSections), 2);
+
+  const escaped = buildBodyBlocks(md, null, false, [{ ...picks[0], productName: "<b>\"특가\"</b> 상품" }])!;
+  assert.match(escaped.map((block) => block.html).join(""), /&lt;b&gt;&quot;특가&quot;&lt;\/b&gt; 상품 보러가기/);
 });
 
 test("worker skips a draft whose links failed and adds links + disclosure to the rest", async () => {
@@ -194,17 +201,18 @@ test("worker skips a draft whose links failed and adds links + disclosure to the
   assert.equal(published.length, 1, "the draft without links is never sent to Naver");
   assert.equal(published[0].closingNote, AFFILIATE_DISCLOSURE);
   assert.equal(JSON.stringify(published[0].bodyBlocks).match(/naver\.me/g)?.length, 2);
+  const verify = (published[0] as { verifyBody?: { headings: string[]; links: string[] } }).verifyBody;
+  assert.deepEqual(verify?.links, picks.map((pick) => pick.url), "publisher checks both links before publishing");
+  assert.ok(verify?.headings.includes("미리 준비할 것") && verify.headings.includes("마무리"));
   const failed = conn.prepare("SELECT error_message FROM publish_schedules WHERE draft_id = ?").get(ids[0]) as { error_message: string };
   assert.match(failed.error_message, /쇼핑 커넥트 상품 링크 준비 실패: 상품 없음/);
 });
 
-test("URL lines wait for the real card before the next keystrokes", async () => {
+test("related URL lines wait for the real card, and the body is verified before the publish panel", async () => {
   // 3초 고정 대기 때문에 변환이 늦은 날 다음 주소 첫 글자가 앞 줄에 붙었다(2026-10-22, "…976h" / "ttps://…").
   const source = fs.readFileSync(path.join(process.cwd(), "src/lib/naver-publisher.ts"), "utf8");
   const typeRelated = source.slice(source.indexOf("async function typeRelatedUrls"), source.indexOf("async function enterAndWaitForCard"));
-  const typeLink = source.slice(source.indexOf("async function typeLinkCard"), source.indexOf("async function typeClosingNote"));
-  for (const body of [typeRelated, typeLink]) {
-    assert.match(body, /enterAndWaitForCard\(page\)/);
-    assert.doesNotMatch(body, /press\("Enter"\);\s*await page\.waitForTimeout\(3_000\)/);
-  }
+  assert.match(typeRelated, /enterAndWaitForCard\(page\)/);
+  assert.doesNotMatch(typeRelated, /press\("Enter"\);\s*await page\.waitForTimeout\(3_000\)/);
+  assert.ok(source.indexOf('step("verify-body")') > 0 && source.indexOf('step("verify-body")') < source.indexOf('step("open-publish-panel")'));
 });
