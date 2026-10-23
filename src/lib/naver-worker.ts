@@ -23,6 +23,10 @@ import { parseNaverTags } from "./tags";
 import { dataPath } from "./data-path";
 import { imageGenerationEnabled } from "./image-mode";
 import { AFFILIATE_DISCLOSURE, prepareAffiliateLinks, type AffiliatePick } from "./affiliate-links";
+
+// 상품 링크 넣는 방식: card = 소개 문장만 붙여 넣고 발행기가 그 아래에 주소를 쳐 상품 카드로 바꾼다,
+// text = 소개 문장 + '상품명 보러가기' 글자 링크를 함께 붙여 넣는다(카드가 계속 안 될 때의 마지막 방식).
+export type AffiliateMode = "card" | "text";
 import type { PublishSummary } from "./publish-summary";
 import { PUBLISH_LEAD_TIME_MS, publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import fs from "node:fs";
@@ -262,35 +266,53 @@ export async function runScheduledRegistrations(
       }
       const picks = Array.isArray(prepared) ? prepared : undefined;
       // 블록 분할 발행: 인사말 뒤 스티커+대표이미지, 소제목별 본문이미지/스티커 + 상품 링크.
-      const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? []);
-      // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
-      const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
-
-      const result = await services.publishToNaver({
-        blogId: requireBlogId(),
-        title: it.draft_title,
-        bodyHtml: html,
-        bodyBlocks: bodyBlocks ?? undefined,
-        tags,
-        categoryNo,
-        thumbnailFilePath: thumbPath,
-        relatedUrls,
-        closingNote: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
-        // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크가 있으면 발행하지 않는다.
-        verifyBody: {
-          headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
-          links: picks?.map((pick) => pick.url) ?? [],
-        },
-        visibility: "전체공개",
-        mode: "reserve",
-        scheduledAt: new Date(it.scheduled_at),
-        headed: options.headed ?? false,
-        onStep: (step) => hooks.onItemStep?.({
-          schedule_id: it.schedule_id,
-          draft_id: it.draft_id,
-          step,
-        }),
-      });
+      // 상품 링크가 있으면 카드 방식으로 두 번, 그래도 본문 검사에 걸리면 글자 링크 방식으로 한 번 더 입력한다.
+      // 검사는 최종 버튼 전이라 에디터를 새로 열어 다시 입력해도 중복 글이 생기지 않는다(2026-10-23 사용자 결정: 실패 없이 제대로 올린다).
+      const attempts: (AffiliateMode | null)[] = picks?.length ? ["card", "card", "text"] : [null];
+      const minCards = (mode: AffiliateMode | null) => mode === "card" ? (picks?.length ?? 0) + relatedUrls.length : undefined;
+      let result!: Awaited<ReturnType<typeof services.publishToNaver>>;
+      for (const [attempt, mode] of attempts.entries()) {
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], mode ?? "card");
+        // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
+        const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
+        result = await services.publishToNaver({
+          blogId: requireBlogId(),
+          title: it.draft_title,
+          bodyHtml: html,
+          bodyBlocks: bodyBlocks ?? undefined,
+          tags,
+          categoryNo,
+          thumbnailFilePath: thumbPath,
+          relatedUrls,
+          affiliateCards: mode === "card" ? picks?.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
+          closingNote: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
+          // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크·카드가 있으면 다시 입력한다.
+          verifyBody: {
+            headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
+            links: picks?.map((pick) => pick.url) ?? [],
+            minCards: minCards(mode),
+          },
+          visibility: "전체공개",
+          mode: "reserve",
+          scheduledAt: new Date(it.scheduled_at),
+          headed: options.headed ?? false,
+          onStep: (step) => hooks.onItemStep?.({
+            schedule_id: it.schedule_id,
+            draft_id: it.draft_id,
+            step,
+          }),
+        });
+        if (result.ok || result.lastStep !== "verify-body" || attempt === attempts.length - 1) break;
+        logOperation({
+          kind: "publish",
+          status: "warn",
+          message: `본문 확인에 걸려 다시 입력합니다(${attempt + 2}/${attempts.length}${attempts[attempt + 1] === "text" ? ", 글자 링크 방식" : ""}): ${it.draft_title}`,
+          topicId: it.topic_id,
+          draftId: it.draft_id,
+          scheduleId: it.schedule_id,
+          detail: { error: result.error, mode },
+        });
+      }
 
       if (result.ok && result.unverified) {
         // 최종 버튼은 눌렸다 — 다시 등록하면 중복 글이 생길 수 있어 '확인 필요'로 남긴다.
@@ -448,7 +470,8 @@ export function buildBodyBlocks(
   bodyMd: string,
   bodyImagesPayload: string | null,
   imagesRequired = imageGenerationEnabled(),
-  affiliate: readonly AffiliatePick[] = []
+  affiliate: readonly AffiliatePick[] = [],
+  affiliateMode: AffiliateMode = "card"
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -496,7 +519,7 @@ export function buildBodyBlocks(
       out.push({ html: mdToHtml(intro.before), after: coverInserts });
       if (intro.after.trim()) out.push({ html: mdToHtml(intro.after) });
       const introLinks = links.get(-1);
-      if (introLinks) out.push({ html: affiliateHtml(introLinks) });
+      if (introLinks) out.push({ html: affiliateHtml(introLinks, affiliateMode) });
       continue;
     } else {
       // 본문 섹션: 섹션 이미지 + (중간/마지막이면) 스티커
@@ -515,7 +538,7 @@ export function buildBodyBlocks(
     }
     // 상품 링크는 그 소제목 본문과 함께 붙여 넣는다(아래 affiliateHtml 주석).
     const sectionLinks = links.get(b.sectionIndex);
-    out.push({ html: mdToHtml(b.md) + (sectionLinks ? affiliateHtml(sectionLinks) : ""), after: after.length ? after : undefined });
+    out.push({ html: mdToHtml(b.md) + (sectionLinks ? affiliateHtml(sectionLinks, affiliateMode) : ""), after: after.length ? after : undefined });
   }
   return out;
 }
@@ -533,13 +556,18 @@ function placeAffiliateLinks(picks: readonly AffiliatePick[], bodyIdx: readonly 
   return out;
 }
 
-// 상품 링크 HTML — 소개 문장 + '상품명 보러가기' 글자 링크. 소제목 본문과 한 번에 붙여 넣는다.
-// 예전엔 주소를 타이핑해 카드(oglink)로 바꿨는데, 서버 실행에서는 카드 변환이 늦거나 실패하며 그 문단과
-// 뒤이어 붙여 넣은 소제목까지 지워져 글마다 소제목 2개가 빠졌다(2026-10-23, ai_daily·차곡이 공개 글 16건).
-function affiliateHtml(picks: readonly AffiliatePick[]): string {
+// 상품 링크 HTML — 소제목 본문과 한 번에 붙여 넣는다. card 방식은 소개 문장만(카드는 발행기가 본문을 다 넣은 뒤
+// 그 문장 아래에 만든다), text 방식은 소개 문장 + '상품명 보러가기' 글자 링크.
+// 본문 중간에서 주소를 쳐 카드를 만든 뒤 이어서 붙여 넣던 예전 방식은 서버 실행에서 카드 변환이 늦을 때
+// 뒤이은 소제목까지 지웠다(2026-10-23, ai_daily·차곡이 공개 글 16건 — 글마다 소제목 2개 누락).
+// 문단 모양은 mdToHtml 본문 문단과 같게(가운데 정렬) — 소개 문장만 왼쪽으로 붙어 보이지 않게.
+const AFFILIATE_P = '<p style="margin:0 0 16px;line-height:1.9;color:#1f2937;text-align:center;">';
+
+function affiliateHtml(picks: readonly AffiliatePick[], mode: AffiliateMode): string {
   return picks.map((pick) => {
+    if (mode === "card") return `${AFFILIATE_P}${escapeHtml(pick.lead)}</p>`;
     const name = pick.productName.length > 32 ? `${pick.productName.slice(0, 32).trim()}…` : pick.productName;
-    return `<p>${escapeHtml(pick.lead)}</p><p><a href="${escapeHtml(pick.url)}">👉 ${escapeHtml(name)} 보러가기</a></p>`;
+    return `${AFFILIATE_P}${escapeHtml(pick.lead)}</p>${AFFILIATE_P}<a href="${escapeHtml(pick.url)}">👉 ${escapeHtml(name)} 보러가기</a></p>`;
   }).join("");
 }
 

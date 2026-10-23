@@ -67,8 +67,11 @@ export interface NaverPublishInput {
   relatedUrls?: string[];
   // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 쇼핑 커넥트 대가성 문구를 넣는다.
   closingNote?: string;
-  // 발행 패널을 열기 전 본문 검사 — 원고의 소제목·링크 주소가 에디터에 다 있어야 한다. 빠지면 던진다(발행 안 함).
-  verifyBody?: { headings: string[]; links: string[] };
+  // 쇼핑 커넥트 상품 카드 — 본문을 다 붙여 넣은 뒤 소개 문장(lead) 바로 아래에 주소를 쳐서 카드로 바꾼다.
+  affiliateCards?: { lead: string; url: string }[];
+  // 발행 패널을 열기 전 본문 검사 — 원고의 소제목·링크 주소(·카드 수)가 에디터에 다 있어야 한다. 빠지면 던진다
+  // (최종 버튼 전이라 worker가 에디터를 새로 열어 다시 입력한다).
+  verifyBody?: { headings: string[]; links: string[]; minCards?: number };
   // 디버그: headed=true면 화면 띄움
   headed?: boolean;
   // 1단계 안전장치: 최종 '발행' 버튼은 누르지 않고 패널 열린 상태에서 멈춤.
@@ -155,6 +158,12 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       // 블록 분할 발행: 블록 paste → 각 블록 뒤에 스티커/이미지 삽입.
       // (대표이미지·스티커도 bodyBlocks.after로 들어오므로 별도 삽입 안 함)
       await fillBodyBlocks(page, input.bodyBlocks, step);
+      // 상품 카드는 본문을 다 넣은 뒤에 넣는다. 카드 변환을 기다리는 동안 뒤에 아무것도 입력하지 않아야
+      // 변환이 늦을 때 뒤이은 소제목까지 지워지는 일이 없다(2026-10-23 사고).
+      for (const [i, card] of (input.affiliateCards ?? []).entries()) {
+        step(`insert-affiliate-card:${i + 1}`);
+        await insertCardAfterLead(page, card.lead, card.url);
+      }
     } else {
       await fillBodyHtml(page, input.bodyHtml);
       // 통짜 paste 경로에서만 대표이미지를 맨 앞에 삽입(하위호환).
@@ -510,31 +519,68 @@ async function typeRelatedUrls(page: Page, urls: string[]) {
   await page.waitForTimeout(2_000);
 }
 
+// 소개 문장 문단 끝에 실제 마우스로 커서를 두고(SE3는 JS 포커스를 안 받는다) 새 줄에 주소 → 카드.
+// 문단을 못 찾거나 카드가 안 생기면 false — 본문 검사(verifyEditorBody)가 잡아 worker가 다시 입력한다.
+async function insertCardAfterLead(page: Page, lead: string, url: string): Promise<boolean> {
+  const point = await page.evaluate((text: string) => {
+    const target = text.replace(/\s+/g, "");
+    const paras = [...document.querySelectorAll(".se-text-paragraph")];
+    const para = paras.find((el) => (el.textContent ?? "").replace(/\s+/g, "") === target) ??
+      paras.find((el) => (el.textContent ?? "").replace(/\s+/g, "").includes(target));
+    if (!para) return null;
+    para.scrollIntoView({ block: "center" });
+    const range = document.createRange();
+    range.selectNodeContents(para);
+    const rects = [...range.getClientRects()];
+    const last = rects[rects.length - 1] ?? para.getBoundingClientRect();
+    return { x: last.right - 1, y: last.top + last.height / 2 };
+  }, lead);
+  if (!point) {
+    console.warn(`[publisher] 상품 카드 자리(소개 문장)를 찾지 못했습니다: ${lead.slice(0, 30)}`);
+    return false;
+  }
+  await page.mouse.click(point.x, point.y);
+  await page.waitForTimeout(300);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  const isMac = process.platform === "darwin";
+  await page.keyboard.type(url, { delay: 15 });
+  await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
+  await page.waitForTimeout(300);
+  return enterAndWaitForCard(page);
+}
+
+function countCardsIn(page: Page): Promise<number> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("[class*='oglink']")].filter((el) => /(^|\s)se-component(\s|$)/.test(el.className)).length
+  ).catch(() => 0);
+}
+
 // 주소 줄에서 Enter → 카드(oglink)가 실제로 생길 때까지 기다린다(최대 12초).
 // 예전엔 3초 고정 대기였는데, 변환이 늦은 날 다음 주소를 치는 도중 카드가 끼어들며 커서가 밀려
 // 다음 주소 첫 글자가 앞 줄에 붙었다("…976h" / "ttps://…", 2026-10-22 실측 36개 중 2개 + 사용자 제보 2개).
 // 카드가 안 생기면(주소가 카드로 안 바뀌는 경우) 예전처럼 3초만 쉬고 넘어간다.
-async function enterAndWaitForCard(page: Page) {
-  const countCards = () => page.evaluate(() =>
-    [...document.querySelectorAll("[class*='oglink']")].filter((el) => /(^|\s)se-component(\s|$)/.test(el.className)).length
-  ).catch(() => 0);
-  const before = await countCards();
+async function enterAndWaitForCard(page: Page): Promise<boolean> {
+  const before = await countCardsIn(page);
   await page.keyboard.press("Enter");
   const deadline = Date.now() + 12_000;
   while (Date.now() < deadline) {
     await page.waitForTimeout(400);
-    if ((await countCards()) > before) {
+    if ((await countCardsIn(page)) > before) {
       await page.waitForTimeout(800); // 카드 삽입 뒤 커서가 새 줄로 자리 잡을 시간
-      return;
+      return true;
     }
   }
   console.warn("[publisher] 링크 카드 변환을 12초 안에 확인하지 못했습니다 — 그대로 진행합니다.");
   await page.waitForTimeout(3_000);
+  return false;
 }
 
 // 에디터 본문을 원고와 대조한다. 공백을 지우고 비교한다(소제목은 표·줄바꿈으로 감싸져 들어간다).
 // 2026-10-23: 링크 입력 단계가 뒤이은 소제목을 지운 글이 그대로 발행됐다 — 원인이 무엇이든 여기서 막는다.
-async function verifyEditorBody(page: Page, expect: { headings: string[]; links: string[] }, closingNote?: string) {
+async function verifyEditorBody(page: Page, expect: { headings: string[]; links: string[]; minCards?: number }, closingNote?: string) {
+  const cards = await countCardsIn(page);
   const found = await page.evaluate(() => ({
     text: (document.querySelector(".se-section-text")?.closest("[class*='se-content'], .se-components-wrap, body") ?? document.body).textContent ?? "",
     html: document.body.innerHTML,
@@ -545,11 +591,13 @@ async function verifyEditorBody(page: Page, expect: { headings: string[]; links:
   // 붙여 넣은 <a>는 SE3가 span.se-link[data-href]로 바꿔 둔다 — 주소 문자열이 아니라 링크 속성으로 확인한다.
   const missingLinks = expect.links.filter((url) => !found.html.includes(`href="${url}"`));
   const missingNote = closingNote && !text.includes(squash(closingNote));
-  if (missingHeadings.length || missingLinks.length || missingNote) {
-    throw new Error(`본문 확인 실패(발행 안 함): ${[
+  const missingCards = expect.minCards != null && cards < expect.minCards ? expect.minCards - cards : 0;
+  if (missingHeadings.length || missingLinks.length || missingNote || missingCards) {
+    throw new Error(`본문 확인 실패: ${[
       missingHeadings.length ? `빠진 소제목 ${missingHeadings.length}개(${missingHeadings.map((h) => h.slice(0, 20)).join(" | ")})` : "",
       missingLinks.length ? `빠진 상품 링크 ${missingLinks.length}개` : "",
       missingNote ? "대가성 문구 없음" : "",
+      missingCards ? `카드 ${missingCards}개 부족(${cards}/${expect.minCards})` : "",
     ].filter(Boolean).join(", ")}`);
   }
 }

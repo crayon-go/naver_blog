@@ -159,8 +159,15 @@ const picks: AffiliatePick[] = [
 // 2026-10-23: 주소를 타이핑해 카드로 바꾸던 방식은 서버 실행에서 뒤이은 소제목까지 지웠다 → 소제목 HTML에 함께 붙여 넣는다.
 const linkCount = (blocks: { html: string }[]) => blocks.reduce((n, block) => n + (block.html.match(/<a href="https:\/\/naver\.me\//g) ?? []).length, 0);
 
-test("links are pasted inside their sections' HTML, never in the closing section", () => {
+test("card mode pastes only the lead; the publisher adds cards after the whole body is in", () => {
   const blocks = buildBodyBlocks(md, null, false, picks)!;
+  assert.equal(linkCount(blocks), 0);
+  assert.match(blocks.find((block) => block.html.includes("검사 전날"))!.html, />흰죽이에요\.<\/p>$/);
+  assert.match(blocks.find((block) => block.html.includes("미리 준비할"))!.html, />보온병이에요\.<\/p>$/);
+});
+
+test("text mode pastes lead + text link inside their sections' HTML, never in the closing section", () => {
+  const blocks = buildBodyBlocks(md, null, false, picks, "text")!;
   const linkBlocks = blocks.filter((block) => block.html.includes("naver.me"));
   assert.equal(linkBlocks.length, 2);
   assert.match(linkBlocks[0].html, /검사 전날[\s\S]*흰죽이에요\.[\s\S]*<a href="https:\/\/naver\.me\/a">👉 p1 보러가기<\/a>/);
@@ -168,13 +175,13 @@ test("links are pasted inside their sections' HTML, never in the closing section
   assert.deepEqual(linkBlocks[0].after?.map((insert) => insert.type), ["sticker"], "no typed inserts after the paste");
   assert.ok(!blocks.at(-2)!.html.includes("naver.me") && !blocks.at(-1)!.html.includes("naver.me"), "closing stays clean");
 
-  const moved = buildBodyBlocks(md, null, false, picks.map((pick) => ({ ...pick, sectionIndex: 9 })))!;
+  const moved = buildBodyBlocks(md, null, false, picks.map((pick) => ({ ...pick, sectionIndex: 9 })), "text")!;
   assert.equal(linkCount(moved), 2, "stale sections are redistributed");
 
-  const noSections = buildBodyBlocks("안녕하세요.\n본문뿐입니다.", null, false, picks)!;
+  const noSections = buildBodyBlocks("안녕하세요.\n본문뿐입니다.", null, false, picks, "text")!;
   assert.equal(linkCount(noSections), 2);
 
-  const escaped = buildBodyBlocks(md, null, false, [{ ...picks[0], productName: "<b>\"특가\"</b> 상품" }])!;
+  const escaped = buildBodyBlocks(md, null, false, [{ ...picks[0], productName: "<b>\"특가\"</b> 상품" }], "text")!;
   assert.match(escaped.map((block) => block.html).join(""), /&lt;b&gt;&quot;특가&quot;&lt;\/b&gt; 상품 보러가기/);
 });
 
@@ -188,7 +195,7 @@ test("worker skips a draft whose links failed and adds links + disclosure to the
       .run(draftId, new Date(Date.now() + (n + 1) * 3_600_000).toISOString());
     return draftId;
   });
-  const published: { bodyBlocks?: unknown; closingNote?: string }[] = [];
+  const published: { bodyBlocks?: unknown; closingNote?: string; affiliateCards?: { lead: string; url: string }[]; verifyBody?: { headings: string[]; links: string[]; minCards?: number } }[] = [];
   const summary = await runScheduledRegistrations({}, {}, {
     async publishToNaver(input) { published.push(input); return { ok: true as const, lastStep: "offline" }; },
     async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
@@ -200,10 +207,10 @@ test("worker skips a draft whose links failed and adds links + disclosure to the
   assert.equal(summary.failed, 1);
   assert.equal(published.length, 1, "the draft without links is never sent to Naver");
   assert.equal(published[0].closingNote, AFFILIATE_DISCLOSURE);
-  assert.equal(JSON.stringify(published[0].bodyBlocks).match(/naver\.me/g)?.length, 2);
-  const verify = (published[0] as { verifyBody?: { headings: string[]; links: string[] } }).verifyBody;
-  assert.deepEqual(verify?.links, picks.map((pick) => pick.url), "publisher checks both links before publishing");
-  assert.ok(verify?.headings.includes("미리 준비할 것") && verify.headings.includes("마무리"));
+  assert.deepEqual(published[0].affiliateCards, picks.map((pick) => ({ lead: pick.lead, url: pick.url })), "cards are added after the body");
+  assert.deepEqual(published[0].verifyBody?.links, picks.map((pick) => pick.url), "publisher checks both links before publishing");
+  assert.ok(published[0].verifyBody?.headings.includes("미리 준비할 것") && published[0].verifyBody.headings.includes("마무리"));
+  assert.ok((published[0].verifyBody?.minCards ?? 0) >= 2);
   const failed = conn.prepare("SELECT error_message FROM publish_schedules WHERE draft_id = ?").get(ids[0]) as { error_message: string };
   assert.match(failed.error_message, /쇼핑 커넥트 상품 링크 준비 실패: 상품 없음/);
 });
@@ -215,4 +222,32 @@ test("related URL lines wait for the real card, and the body is verified before 
   assert.match(typeRelated, /enterAndWaitForCard\(page\)/);
   assert.doesNotMatch(typeRelated, /press\("Enter"\);\s*await page\.waitForTimeout\(3_000\)/);
   assert.ok(source.indexOf('step("verify-body")') > 0 && source.indexOf('step("verify-body")') < source.indexOf('step("open-publish-panel")'));
+});
+
+test("a body-check miss re-enters the post: cards twice, then text links — never left unpublished", async () => {
+  setImageGenerationEnabled(false);
+  const conn = db();
+  const topicId = Number(conn.prepare("INSERT INTO topics (title, category, status) VALUES ('retry', 'test', 'scheduled')").run().lastInsertRowid);
+  const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, '재시도 글', ?, '[]')").run(topicId, md).lastInsertRowid);
+  conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', 'pending')")
+    .run(draftId, new Date(Date.now() + 3 * 3_600_000).toISOString());
+  const calls: { affiliateCards?: unknown; bodyBlocks?: unknown }[] = [];
+  const summary = await runScheduledRegistrations({}, {}, {
+    async publishToNaver(input) {
+      calls.push(input);
+      return calls.length < 3
+        ? { ok: false as const, lastStep: "verify-body", error: "본문 확인 실패: 빠진 소제목 1개" }
+        : { ok: true as const, lastStep: "offline" };
+    },
+    async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
+    async ensureNaverSession() { return { ok: true as const, message: "offline", reloggedIn: false }; },
+    resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
+    async prepareAffiliateLinks() { return new Map<number, AffiliatePick[] | Error>([[draftId, picks]]); },
+  });
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].affiliateCards && calls[1].affiliateCards, "two card attempts");
+  assert.equal(calls[2].affiliateCards, undefined, "last attempt uses text links");
+  assert.equal(JSON.stringify(calls[2].bodyBlocks).match(/naver\.me/g)?.length, 2);
+  assert.equal(summary.success, 1);
+  assert.equal(summary.failed, 0);
 });
