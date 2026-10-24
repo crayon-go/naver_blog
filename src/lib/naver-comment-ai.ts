@@ -19,9 +19,14 @@ const COMMENT_SYSTEM_PROMPT = `당신은 네이버 블로그를 즐겨 보는 40
 - 광고/홍보 티 금지: "제 블로그도", "맞팔", "반사", "서이추" 같은 말 ❌.
 - 과장된 감탄("대박", "미쳤다")과 이모지 남발 ❌. 이모지는 0~1개.
 - 의료·건강 글이면 효능을 단정하는 말 ❌ ("저도 한번 챙겨봐야겠네요" 정도로).
-- 부고·장례·투병·사고·이별 등 슬프거나 힘든 소식 글이면 댓글을 달지 않습니다. 이 경우 정확히 SKIP 이라고만 출력.
-- 광고·판매 목적이 뚜렷한 글(공동구매, 분양, 대출 등)도 SKIP.
-- 따옴표나 머리말 없이 댓글 본문만 출력.`;
+- 부고·장례·투병·사고·이별 등 슬프거나 힘든 소식 글, 광고·판매 목적이 뚜렷한 글(협찬·공동구매·분양·대출 등),
+  정치·논쟁 글, 본문이 거의 없는 글에는 댓글을 달지 않습니다.
+
+출력 형식(반드시 지킬 것):
+- 댓글을 달 때: <comment>댓글 본문</comment> 하나만.
+- 달지 않을 때: <skip/> 하나만.
+- 태그 밖에는 아무것도 쓰지 마세요. 판단 이유·설명·인사말·"댓글을 작성하겠습니다" 같은 말은 절대 쓰지 마세요.
+  댓글 본문은 블로그 글쓴이에게 바로 보이는 문장입니다.`;
 
 export interface PostSnippet {
   title: string;
@@ -59,46 +64,67 @@ export async function extractPostSnippet(page: Page): Promise<PostSnippet | null
 //   null       — 생성 실패(LLM 오류 등). 이 글은 건너뛸 것.
 export const AI_COMMENT_SKIP = "SKIP" as const;
 
+// 2026-10-24: Haiku 5.5로 바꾼 뒤 모델이 판단 설명을 댓글 앞에 붙이거나("이 글은 … 자연스러운 편입니다"),
+// 건너뛸 글에 "광고성 글이라 댓글을 달지 않겠습니다. SKIP"을 써서 그대로 남의 블로그에 달렸다(3계정 약 60건).
+// 이제 <comment> 안만 쓰고, SKIP은 어디에 있든 건너뛰며, 설명 표현이 섞이면 버린다.
+const META_TEXT = /댓글(을|은|이|로|에)?\s*(달|작성|쓰|남기)|작성하겠|작성했|작성합니다|규칙에 따라|조건에 따라|시스템|본문을 붙여|글 내용이 비어|SKIP|<\/?\w+|자연스러운 편|조심해서 작성|단정하지 않도록/i;
+
+/** 모델 출력에서 댓글 본문만 꺼낸다. SKIP이면 AI_COMMENT_SKIP, 형식이 틀렸거나 설명이 섞였으면 null. */
+export function parseCommentOutput(raw: string): string | typeof AI_COMMENT_SKIP | null {
+  const text = raw.trim();
+  if (/<skip\s*\/?>/i.test(text) || /(^|[^A-Za-z])SKIP([^A-Za-z]|$)/.test(text)) return AI_COMMENT_SKIP;
+  const match = text.match(/<comment>([\s\S]*?)<\/comment>/i);
+  if (!match) return null;
+  const comment = match[1].replace(/\s+/g, " ").trim().replace(/^["'“”]|["'“”]$/g, "");
+  if (comment.length < 10 || comment.length > 200 || META_TEXT.test(comment)) return null;
+  return comment;
+}
+
+// 본문이 이보다 짧으면 짚을 내용이 없다 — 모델을 부르지 않고 건너뛴다.
+const MIN_EXCERPT_CHARS = 40;
+// 형식이 틀리거나 설명이 섞인 출력은 버리고 이만큼까지 다시 받는다(첫 생성 포함).
+const FORMAT_ATTEMPTS = 2;
+
 /** avoid: 이미 쓰인 비슷한 댓글 — 다시 만들 때 겹치지 않게 알려준다. */
 export async function generateAiComment(snippet: PostSnippet, avoid: string[] = []): Promise<string | typeof AI_COMMENT_SKIP | null> {
-  try {
-    const res = await createWithMinThinking({
-      model: COMMENT_MODEL_ID,
-      // 댓글은 60~100자면 충분하고 200자 넘으면 아래에서 버린다. Sonnet 5 이후 thinking이
-      // 기본 on이라 max_tokens(=thinking+텍스트 합계)를 300으로 두면 thinking이 다 먹고
-      // 댓글이 잘린다(실측 stop_reason=max_tokens). 짧은 답에 thinking은 불필요 → 끈다
-      // (끄는 값은 모델마다 달라 createWithMinThinking이 고른다).
-      max_tokens: 300,
-      system: COMMENT_SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content:
-            `글 제목: ${snippet.title}\n\n글 내용(앞부분):\n${snippet.excerpt}\n\n이 글에 남길 댓글 한 개를 작성해주세요.` +
-            (avoid.length
-              ? `\n\n아래 댓글은 이미 다른 곳에 달았습니다. 소재와 표현을 바꿔 겹치지 않게 써주세요.\n${avoid.map((text) => `- ${text}`).join("\n")}`
-              : ""),
-        },
-      ],
-    },
-      // 댓글 1건은 항목 제한(90초) 안에서 최대 5번 다시 만든다. SDK 기본값(10분·재시도 2회)이면
-      // 한 번만 걸려도 항목 제한을 넘기므로 호출마다 짧게 끊는다(10-03 점검).
-      { timeout: 25_000, maxRetries: 1 }
-    );
-    const text = res.content
-      .filter((block) => block.type === "text")
-      .map((block) => (block as { text: string }).text)
-      .join("")
-      .trim()
-      .replace(/^["'“”]|["'“”]$/g, "");
-    // SKIP 판정 — 길이 검사보다 먼저. '생성 실패'로 섞이면 연속 실패 차단기를 잘못 건드린다.
-    if (/^SKIP\b/i.test(text)) return AI_COMMENT_SKIP;
-    // 비정상 출력(빈 문자열, 지나치게 김) 방어.
-    if (!text || text.length < 10 || text.length > 200) return null;
-    return text;
-  } catch {
-    return null;
+  if (snippet.excerpt.replace(/\s+/g, "").length < MIN_EXCERPT_CHARS) return AI_COMMENT_SKIP;
+  for (let attempt = 1; attempt <= FORMAT_ATTEMPTS; attempt++) {
+    try {
+      const res = await createWithMinThinking({
+        model: COMMENT_MODEL_ID,
+        // 댓글은 60~100자면 충분하고 200자 넘으면 아래에서 버린다. Sonnet 5 이후 thinking이
+        // 기본 on이라 max_tokens(=thinking+텍스트 합계)를 300으로 두면 thinking이 다 먹고
+        // 댓글이 잘린다(실측 stop_reason=max_tokens). 짧은 답에 thinking은 불필요 → 끈다
+        // (끄는 값은 모델마다 달라 createWithMinThinking이 고른다).
+        max_tokens: 300,
+        system: COMMENT_SYSTEM_PROMPT,
+        messages: [
+          {
+            role: "user",
+            content:
+              `글 제목: ${snippet.title}\n\n글 내용(앞부분):\n${snippet.excerpt}\n\n이 글에 남길 댓글을 <comment></comment> 안에만 쓰세요(달지 않을 글이면 <skip/>).` +
+              (avoid.length
+                ? `\n\n아래 댓글은 이미 다른 곳에 달았습니다. 소재와 표현을 바꿔 겹치지 않게 써주세요.\n${avoid.map((text) => `- ${text}`).join("\n")}`
+                : ""),
+          },
+        ],
+      },
+        // 댓글 1건은 항목 제한(90초) 안에서 최대 5번 다시 만든다. SDK 기본값(10분·재시도 2회)이면
+        // 한 번만 걸려도 항목 제한을 넘기므로 호출마다 짧게 끊는다(10-03 점검).
+        { timeout: 25_000, maxRetries: 1 }
+      );
+      const text = res.content
+        .filter((block) => block.type === "text")
+        .map((block) => (block as { text: string }).text)
+        .join("");
+      // SKIP 판정이 길이·형식 검사보다 먼저 — '생성 실패'로 섞이면 연속 실패 차단기를 잘못 건드린다.
+      const parsed = parseCommentOutput(text);
+      if (parsed) return parsed;
+    } catch {
+      return null;
+    }
   }
+  return null;
 }
 
 /** AI 댓글을 연속으로 못 만들면 작업을 끊는 기준 — Bedrock 장애·인증 만료면 글을 계속 열어봐야 헛방문이다. */

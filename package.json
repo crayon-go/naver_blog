@@ -16,6 +16,7 @@
     "test:images": "NODE_ENV=test tsx --test scripts/test-image-gateway.ts",
     "test:image-mode": "NODE_ENV=test tsx --test scripts/test-image-mode.ts",
     "test:affiliate": "NODE_ENV=test tsx --test scripts/test-affiliate-links.ts",
+    "test:comments": "NODE_ENV=test tsx --test scripts/test-comment-output.ts",
     "test:profiles": "NODE_ENV=test tsx --test scripts/test-bedrock-profile.ts",
     "test:autopilot": "NODE_ENV=test tsx --test scripts/test-autopilot-limits.ts scripts/test-suggestion-total.ts scripts/test-generation-breaker.ts",
     "test:session": "NODE_ENV=test tsx --test scripts/test-session-identity.ts",
