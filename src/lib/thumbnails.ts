@@ -2,99 +2,99 @@
 //   - 대표 이미지 1장 (sectionIndex = -1) — 제목 텍스트 오버레이 합성
 //   - 본문 H2 소제목마다 1장 (sectionIndex = 0..) — "마무리" 섹션 제외
 //
-// 생성 모델: gpt-image-2.5-sunburst 우선, 실패/타임아웃 시 gpt-image-1.5로 폴백.
+// 생성: FTL Lab APIM 게이트웨이(image-gateway.ts). 주 배포(기본 gpt-image-2.5-sunburst) 우선,
+// 실패/타임아웃 시 대체 배포(FTLLAB_IMAGE_FALLBACK_DEPLOYMENT, 운영은 gpt-image-2.5-flare)로 한 번 더.
 // 모든 이미지 1024×1024(정사각형) JPEG, sanitizeAiTraces 후처리(메타·비가시워터마크 제거), 가시 워터마크 없음.
 
 import sharp from "sharp";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { applyTitleOverlay } from "./thumbnail-overlay";
-import { resolveAzureImageConfig } from "./azure-image-config";
+import OpenAI from "openai";
+import type { ImagesResponse } from "openai/resources/images";
+import { imageGatewayClient, redactKey, resolveImageGatewayConfig, type ImageGatewayConfig } from "./image-gateway";
 import { dataPath } from "./data-path";
 
 const FETCH_TIMEOUT = 30_000;
-// gpt-image-1.5: 보통 30~60초/장. 안전 여유 2분.
-const AZURE15_TIMEOUT = 120_000;
-// 주 모델: 기존 10분 타임아웃 유지.
-const AZURE2_TIMEOUT = 600_000;
+// 대체 배포: 보통 30~60초/장. 안전 여유 2분.
+const FALLBACK_TIMEOUT = 120_000;
+// 주 배포: 기존 10분 타임아웃 유지.
+const PRIMARY_TIMEOUT = 600_000;
 
-// Azure 이미지 생성 저수준 호출 — prompt를 받아 raw 이미지 버퍼를 반환.
-async function callAzureImageRaw(
+// 이미지 생성 저수준 호출 — prompt를 받아 raw 이미지 버퍼를 반환. 배포명은 본문 model, 실제 처리 배포는
+// 응답 헤더 x-ms-deployment-name(없으면 요청한 배포명). 대체 배포만 429에 한 번 8초 뒤 다시 시도한다.
+async function callImageRaw(
   prompt: string,
-  version: "1.5" | "2",
-  config: NonNullable<ReturnType<typeof resolveAzureImageConfig>>
+  role: "primary" | "fallback",
+  config: ImageGatewayConfig
 ): Promise<{ buffer: Buffer; modelUsed: string } | null> {
-  const { key, isV1 } = config;
-  const deployment = version === "2" ? config.primaryDeployment : config.fallbackDeployment;
+  const deployment = role === "primary" ? config.primaryDeployment : config.fallbackDeployment;
+  if (!deployment) return null;
+  const timeout = role === "primary" ? PRIMARY_TIMEOUT : FALLBACK_TIMEOUT;
+  const client = imageGatewayClient(config);
 
-  const timeoutMs = version === "2" ? AZURE2_TIMEOUT : AZURE15_TIMEOUT;
-
-  const baseBody: Record<string, unknown> = {
-    prompt,
-    n: 1,
-    size: "1024x1024",
-  };
-  if (isV1) baseBody.model = deployment;
-
-  const url = config.generationUrl(deployment);
-
-  const body = JSON.stringify(baseBody);
-
-  const MAX_ATTEMPTS = version === "2" ? 1 : 2;
+  const MAX_ATTEMPTS = role === "primary" ? 1 : 2;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "api-key": key },
-      body,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    if (res.status === 429 && attempt < MAX_ATTEMPTS) {
-      await new Promise((r) => setTimeout(r, 8000));
-      continue;
+    // stream을 안 보내는 호출이라 응답은 항상 ImagesResponse다(SDK 오버로드가 합집합으로 잡는다).
+    let generated: { data: ImagesResponse; response: Response };
+    try {
+      generated = await client.images.generate({
+        model: deployment,
+        prompt,
+        n: 1,
+        size: "1024x1024",
+        ...(config.quality ? { quality: config.quality } : {}),
+      }, { timeout }).withResponse() as { data: ImagesResponse; response: Response };
+    } catch (error) {
+      if (error instanceof OpenAI.APIError && error.status === 429 && attempt < MAX_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, 8000));
+        continue;
+      }
+      if (error instanceof OpenAI.APIError && error.status) {
+        const detail = error.error ? JSON.stringify(error.error) : error.message;
+        throw new Error(`HTTP ${error.status}: ${redactKey(detail, config.key).slice(0, 200)}`);
+      }
+      throw error;
     }
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status}: ${errText.replaceAll(key, "[REDACTED]").slice(0, 200)}`);
-    }
 
-    const data = (await res.json()) as { data?: { b64_json?: string; url?: string }[] };
-    const item = data.data?.[0];
+    const modelUsed = generated.response.headers.get("x-ms-deployment-name") || deployment;
+    const item = generated.data.data?.[0];
     if (!item) throw new Error("응답에 이미지 데이터 없음");
 
-    if (item.b64_json) return { buffer: Buffer.from(item.b64_json, "base64"), modelUsed: deployment };
+    if (item.b64_json) return { buffer: Buffer.from(item.b64_json, "base64"), modelUsed };
     if (item.url) {
       const img = await fetch(item.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
       // 오류 페이지를 이미지로 저장하면 sharp에서 엉뚱한 사유로 실패한다.
       if (!img.ok) throw new Error(`이미지 다운로드 HTTP ${img.status}`);
-      return { buffer: Buffer.from(await img.arrayBuffer()), modelUsed: deployment };
+      return { buffer: Buffer.from(await img.arrayBuffer()), modelUsed };
     }
     throw new Error("응답에 b64_json/url 모두 없음");
   }
   return null;
 }
 
-// 설정된 주 모델 우선, 실패/타임아웃 시 기존 1.5 배포로 폴백해 raw 버퍼를 얻는다.
+// 설정된 주 배포 우선, 실패/타임아웃 시 대체 배포로 폴백해 raw 버퍼를 얻는다.
 async function generateRawWithFallback(
   prompt: string
 ): Promise<{ buffer: Buffer; modelUsed: string; fallbackFrom?: string } | null> {
-  const config = resolveAzureImageConfig();
+  const config = resolveImageGatewayConfig();
   if (!config) return null;
   const primaryModel = config.primaryDeployment;
   try {
-    const result = await callAzureImageRaw(prompt, "2", config);
+    const result = await callImageRaw(prompt, "primary", config);
     if (result) return { ...result };
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    console.warn(`[thumbnails] ${primaryModel} 실패, ${config.fallbackDeployment}로 폴백:`, message.replaceAll(config.key, "[REDACTED]"));
+    const message = redactKey(e instanceof Error ? e.message : String(e), config.key);
+    if (!config.fallbackDeployment) throw new Error(message);
+    console.warn(`[thumbnails] ${primaryModel} 실패, ${config.fallbackDeployment}로 폴백:`, message);
   }
   // 폴백
   try {
-    const fallback = await callAzureImageRaw(prompt, "1.5", config);
+    const fallback = await callImageRaw(prompt, "fallback", config);
     return fallback ? { ...fallback, fallbackFrom: primaryModel } : null;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(message.replaceAll(config.key, "[REDACTED]"));
+    throw new Error(redactKey(message, config.key));
   }
 }
 
@@ -146,7 +146,7 @@ export async function generateOneImage(
     try {
       generated = await generateRawWithFallback(prompt);
     } catch (e) {
-      // Azure 안전 필터 거절(HTTP 400 "rejected by the safety system") — 같은 프롬프트를 다시 보내면
+      // 안전 필터 거절(HTTP 400 "rejected by the safety system") — 같은 프롬프트를 다시 보내면
       // 같은 답이 온다(2026-09-09 '과식 소화불량' 대표 이미지: 원본·재시도 모두 거절). 제목·본문 요약을
       // 뺀 중립 장면 프롬프트로 1회 더 시도한다. 대표 이미지 제목은 코드 오버레이라 프롬프트에 없어도 된다.
       if (!isSafetyRejection(e)) throw e;
@@ -155,7 +155,7 @@ export async function generateOneImage(
       if (generated) generated = { ...generated, fallbackFrom: [generated.fallbackFrom, "safety-prompt"].filter(Boolean).join("+") };
     }
     if (!generated) {
-      return { sectionIndex, heading, status: "failed", error: "Azure 자격증명 없음 또는 생성 실패" };
+      return { sectionIndex, heading, status: "failed", error: "이미지 게이트웨이 설정(FTLLAB_APIM_KEY·FTLLAB_APIM_BASE_URL) 없음 또는 생성 실패" };
     }
     // 비가시 워터마크·메타 제거
     let processed = await sanitizeAiTraces(generated.buffer);

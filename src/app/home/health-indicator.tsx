@@ -16,7 +16,7 @@ export interface ServiceHealth {
 
 export const HEALTH_ENDPOINTS = [
   "bedrock",
-  "azure-openai",
+  "image-gateway",
   "naver",
   "google-trends",
 ] as const;
