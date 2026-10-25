@@ -194,14 +194,16 @@ test("unrelated posts still get two links: model failure falls back to category 
   assert.deepEqual(picks.map((p) => p.productId), [1, 2]);
 });
 
-test("a single keyword can supply both products; fewer than two throws", async () => {
+test("a single keyword can supply both products; one product is used alone; none means Brand Connect failed", async () => {
   const picks = await planAffiliateLinks(
     { draftId: 4, title: "t", category: "c", bodyMd: md },
     fakeClient({ 흰죽: [product(1, 5), product(2, 9)] }).client,
     ask([{ keyword: "흰죽", sectionIndex: 0 }])
   );
   assert.deepEqual(picks.map((p) => p.productId).sort(), [1, 2]);
-  await assert.rejects(planAffiliateLinks({ draftId: 5, title: "t", category: "c", bodyMd: md }, fakeClient({}).client, ask([])), /검색 결과가 비어/);
+  const only = await planAffiliateLinks({ draftId: 16, title: "t", category: "c", bodyMd: md }, fakeClient({ 텀블러: [product(9, 5)] }).client, ask([]));
+  assert.deepEqual(only.map((p) => p.productId), [9], "a lone search result is still used");
+  await assert.rejects(planAffiliateLinks({ draftId: 5, title: "t", category: "c", bodyMd: md }, fakeClient({}).client, ask([])), /검색이 모두 실패하거나 비어/);
 });
 
 test("stored links are reused without opening Brand Connect; open failure fails each draft", async () => {
@@ -253,7 +255,7 @@ test("text mode pastes lead + text link inside their sections' HTML, never in th
   assert.match(escaped.map((block) => block.html).join(""), /&lt;b&gt;&quot;특가&quot;&lt;\/b&gt; 상품 보러가기/);
 });
 
-test("every published post carries two products: a draft without links waits for the next run", async () => {
+test("when Brand Connect fails, the post is still published without products; the rest get links", async () => {
   setImageGenerationEnabled(false);
   const conn = db();
   const ids = [1, 2].map((n) => {
@@ -271,16 +273,20 @@ test("every published post carries two products: a draft without links waits for
     resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
     async prepareAffiliateLinks() { return new Map<number, AffiliatePick[] | Error>([[ids[0], new Error("상품 없음")], [ids[1], picks]]); },
   });
-  assert.equal(summary.success, 1);
-  assert.equal(summary.failed, 1);
-  assert.equal(published.length, 1, "a post without its two products is never sent to Naver");
+  assert.equal(summary.success, 2);
+  assert.equal(summary.failed, 0);
+  assert.equal(published.length, 2, "posting never waits for Brand Connect");
+  const withoutLinks = published.shift()!;
+  assert.equal(withoutLinks.closingNote, undefined, "no disclosure without products");
+  assert.equal(withoutLinks.affiliateCards, undefined);
+  assert.deepEqual(withoutLinks.verifyBody?.links, []);
   assert.equal(published[0].closingNote, AFFILIATE_DISCLOSURE);
   assert.deepEqual(published[0].affiliateCards, picks.map((pick) => ({ lead: pick.lead, url: pick.url })), "cards are added after the body");
   assert.deepEqual(published[0].verifyBody?.links, picks.map((pick) => pick.url), "publisher checks both links before publishing");
   assert.ok(published[0].verifyBody?.headings.includes("미리 준비할 것") && published[0].verifyBody.headings.includes("마무리"));
   assert.ok((published[0].verifyBody?.minCards ?? 0) >= 2);
-  const failed = conn.prepare("SELECT error_message FROM publish_schedules WHERE draft_id = ?").get(ids[0]) as { error_message: string };
-  assert.match(failed.error_message, /쇼핑 커넥트 상품 링크 준비 실패: 상품 없음/, "kept for the next run");
+  const warned = conn.prepare("SELECT message FROM operation_logs WHERE draft_id = ? AND status = 'warn'").get(ids[0]) as { message: string };
+  assert.match(warned.message, /상품 없이 등록/);
 });
 
 test("related URL lines wait for the real card, and the body is verified before the publish panel", async () => {
@@ -331,4 +337,15 @@ test("plans chosen under the old commission rule are re-chosen", async () => {
   let opened = 0;
   await prepareAffiliateLinks([draft], async () => { opened++; return fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] }).client; }, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));
   assert.equal(opened, 1, "an unversioned (old-rule) plan is not reused");
+});
+
+test("three search errors in a row stop early as a Brand Connect failure", async () => {
+  let calls = 0;
+  const client: BrandConnectClient = {
+    async search() { calls++; throw new Error("403 AccessDenied"); },
+    async issue(id) { return `https://naver.me/i${id}`; },
+    async close() {},
+  };
+  await assert.rejects(planAffiliateLinks({ draftId: 17, title: "t", category: "c", bodyMd: md }, client, ask([{ keyword: "행주", sectionIndex: 0 }])), /연달아 실패/);
+  assert.equal(calls, 6, "three keywords × (try + one retry), then stop");
 });

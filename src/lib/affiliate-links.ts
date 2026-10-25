@@ -5,9 +5,10 @@
 // 있으면 그대로, 없으면 '링크 발급'(naver.me 단축 링크).
 // 2026-10-25 사용자 결정: 수수료는 선택 기준에서 뺀다 — 수수료가 높아도 글과 무관하면(오리탕 글에 강아지 간식,
 // 낙상 글에 임산부 양말, 전기판넬 글에 축사 판넬) 아무도 사지 않는다. 리뷰·평점도 보지 않는다.
-// 글마다 무조건 2개(사용자 결정): 검색어별 맞는 상품 → 같은 검색 결과의 다음 상품 → 카테고리 기본 검색어 →
-// 어느 글에나 붙는 공통 검색어 → 그래도 모자라면 판정과 관계없이 검색 결과 상위 상품. 판정 호출이 실패하면
-// 검색 순서로만 고른다. 검색 오류는 한 번 더, 브랜드커넥트 접속은 간격을 두고 세 번까지 시도한다.
+// 검색이 되면 글마다 2개(사용자 결정 — 관련도가 낮아도 넣는다): 검색어별 맞는 상품 → 같은 검색 결과의 다음 상품
+// → 카테고리 기본 검색어 → 어느 글에나 붙는 공통 검색어 → 그래도 모자라면 판정과 관계없이 검색 결과 상위 상품.
+// 판정 호출이 실패하면 검색 순서로만 고른다. 검색 오류는 한 번 더, 브랜드커넥트 접속은 간격을 두고 세 번까지.
+// 브랜드커넥트 쪽 문제(접속 불가·차단·검색 실패)로 상품을 하나도 못 가져오면 던지고, 워커가 상품 없이 글을 올린다.
 // 대가성 문구(AFFILIATE_DISCLOSURE)는 글 맨 마지막에 넣는다.
 //
 // 브랜드커넥트 API는 화면 앱처럼 로그인한 Chrome 페이지 안에서 부른다(같은 지문·쿠키). 필수 조건 실측(2026-10-22):
@@ -270,7 +271,7 @@ export function loadAffiliatePlan(draft: Pick<AffiliateDraft, "draftId" | "title
   try {
     const stored = JSON.parse(fs.readFileSync(planPath(draft.draftId), "utf8")) as StoredPlan;
     if (stored.version !== PLAN_VERSION || stored.bodyHash !== bodyHash(draft.title, draft.bodyMd)) return null;
-    return Array.isArray(stored.picks) && stored.picks.length >= AFFILIATE_LINKS_PER_POST ? stored.picks : null;
+    return Array.isArray(stored.picks) && stored.picks.length > 0 ? stored.picks : null;
   } catch {
     return null;
   }
@@ -303,13 +304,22 @@ export async function planAffiliateLinks(
     taken.names.add(normalizeName(product.productName));
   };
   const enough = () => chosen.length >= AFFILIATE_LINKS_PER_POST;
+  // 검색 '오류'(빈 결과가 아니라)가 연달아 나면 브랜드커넥트 쪽 문제다 — 남은 검색어를 헛돌지 않고 바로 포기한다.
+  let searchErrors = 0;
   // ① 검색어마다 맞는 상품(관련도 1 이상) 하나씩 — 모델 검색어, 모자라면 카테고리 기본 검색어까지.
   for (const candidate of queue) {
     if (enough()) break;
     // 검색 오류는 한 번 더(빈 결과는 그대로 다음 검색어로).
-    const items = await client.search(candidate.keyword)
-      .catch(() => client.search(candidate.keyword))
-      .catch(() => [] as BrandConnectProduct[]);
+    let items: BrandConnectProduct[];
+    try {
+      items = await client.search(candidate.keyword).catch(() => client.search(candidate.keyword));
+      searchErrors = 0;
+    } catch (error) {
+      if (++searchErrors >= 3) {
+        throw new Error(`쇼핑 커넥트 검색이 연달아 실패했습니다(브랜드커넥트 문제 추정): ${error instanceof Error ? error.message : String(error)}`);
+      }
+      continue;
+    }
     const top = usableTop(items);
     if (top.length === 0) continue;
     const grades = await ask(JUDGE_SYSTEM, buildJudgePrompt(draft, candidate.keyword, top))
@@ -331,8 +341,9 @@ export async function planAffiliateLinks(
     const product = pickRelevant(top, grades, taken, 0);
     if (product) take(candidate, product);
   }
-  if (!enough()) {
-    throw new Error(`쇼핑 커넥트 검색 결과가 비어 상품을 ${AFFILIATE_LINKS_PER_POST}개 찾지 못했습니다(찾은 상품 ${chosen.length}개, 검색어 ${queue.map((c) => c.keyword).join(", ")}).`);
+  // 검색 결과 전체에 상품이 하나뿐이면 그 하나라도 넣는다. 하나도 없으면 브랜드커넥트 쪽 문제로 본다.
+  if (chosen.length === 0) {
+    throw new Error(`쇼핑 커넥트 검색이 모두 실패하거나 비어 상품을 못 가져왔습니다(검색어 ${queue.map((c) => c.keyword).join(", ")}).`);
   }
   const picks: AffiliatePick[] = [];
   for (const { candidate, product } of chosen) {

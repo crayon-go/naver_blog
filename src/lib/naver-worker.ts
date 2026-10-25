@@ -261,11 +261,18 @@ export async function runScheduledRegistrations(
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
       const prepared = affiliate?.get(it.draft_id);
-      // 글마다 상품 2개는 필수(2026-10-25 사용자 결정). 검색 결과가 하나라도 있으면 affiliate-links.ts가 반드시 2개를
-      // 채우고 접속 실패도 몇 번 다시 시도한다 — 여기 오는 건 브랜드커넥트 장애뿐이라, 상품 없이 올리지 않고
-      // 이 글은 다음 실행에서 상품과 함께 올린다.
+      // 검색만 되면 관련도가 낮아도 상품 2개를 채운다(affiliate-links.ts). 여기 오는 건 브랜드커넥트 쪽 문제(접속
+      // 불가·차단·검색 실패)로 상품을 못 가져온 경우 — 그때는 상품 없이 글을 예정대로 올린다(2026-10-25 사용자 결정).
       if (affiliate && !Array.isArray(prepared)) {
-        throw new Error(`쇼핑 커넥트 상품 링크 준비 실패: ${prepared?.message ?? "결과 없음"}`);
+        logOperation({
+          kind: "publish",
+          status: "warn",
+          message: `쇼핑 커넥트 상품을 못 가져와 상품 없이 등록합니다(브랜드커넥트 문제): ${it.draft_title}`,
+          topicId: it.topic_id,
+          draftId: it.draft_id,
+          scheduleId: it.schedule_id,
+          detail: { error: prepared?.message ?? "결과 없음" },
+        });
       }
       const picks = Array.isArray(prepared) ? prepared : undefined;
       // 블록 분할 발행: 인사말 뒤 스티커+대표이미지, 소제목별 본문이미지/스티커 + 상품 링크.
