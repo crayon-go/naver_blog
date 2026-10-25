@@ -63,7 +63,7 @@ export interface AffiliatePick {
 }
 
 // 선택 규칙이 바뀌면 올린다 — 예전 규칙(수수료 최고)으로 고른 저장분은 다시 고른다.
-const PLAN_VERSION = 2;
+const PLAN_VERSION = 3;
 
 interface StoredPlan {
   version?: number;
@@ -192,7 +192,7 @@ function bodySectionsOf(bodyMd: string): { sectionIndex: number; heading: string
     .map((heading) => ({
       sectionIndex: heading.sectionIndex,
       heading: heading.heading,
-      text: (texts.get(heading.sectionIndex) ?? "").replace(/^#+.*$/m, "").replace(/[>*_`#\-:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+      text: (texts.get(heading.sectionIndex) ?? "").replace(/^#+.*$/m, "").replace(/[>*_`#\-:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240),
     }));
 }
 
@@ -208,7 +208,8 @@ export function buildCandidatePrompt(draft: AffiliateDraft): string {
     "",
     "네이버 쇼핑에서 이 글 독자가 실제로 살 만한 상품 검색어 4개를 고르세요.",
     "- 검색어는 2~12자 일반명사(브랜드명·모델명 금지). 그대로 쇼핑 검색에 넣습니다.",
-    "- 글이 권하거나 글의 상황에 필요한 물건. 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
+    "- 글이 권하거나 글의 상황에 필요한 물건. 본문에 직접 나온 준비물·도구·식품이 있으면 그것을 먼저 고르세요.",
+    "- 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
     "- 의약품·주류·담배는 금지. 직접 관련 상품이 없으면 글 주제와 이어지는 생활용품을 고르세요.",
     "- sectionIndex: 그 상품을 소개할 소제목 번호(위 목록 중). 앞의 두 개는 서로 다른 소제목이면 좋습니다.",
     "- lead: 그 자리에서 상품을 소개하는 한 문장(20~45자, 존댓말). 효능·효과 단정, 과장, 가격·할인 언급 금지.",
@@ -240,6 +241,9 @@ export function parseCandidates(raw: string, bodySections: readonly number[]): A
   return out;
 }
 
+// 상품 소개 문장(카드 바로 위) 모델 — 클릭을 부르는 문장이라 제목·도입부 모델(Sonnet)을 쓴다(2026-10-25).
+const AFFILIATE_COPY_MODEL_ID = process.env.BEDROCK_AFFILIATE_COPY_MODEL_ID ?? CONTENT_STUDIO_MODEL_ID;
+
 // 상품 검색어 고르기 모델. 제목·도입부 모델과 따로 둔다 — 제목 모델을 올려도 이건 Haiku로 유지(2026-10-25 사용자 결정).
 const AFFILIATE_MODEL_ID = process.env.BEDROCK_AFFILIATE_MODEL_ID ?? CONTENT_STUDIO_MODEL_ID;
 
@@ -247,6 +251,60 @@ const defaultAsk: AskModel = async (system, prompt) => {
   const res = await createWithMinThinking(
     { model: AFFILIATE_MODEL_ID, max_tokens: 1200, system, messages: [{ role: "user", content: prompt }] },
     { timeout: 30_000, maxRetries: 1 }
+  );
+  return res.content.filter((block) => block.type === "text").map((block) => (block as { text: string }).text).join("");
+};
+
+// 상품 소개 문장 — 상품을 고른 뒤 실제 상품명과 들어갈 소제목 내용을 보고 쓴다(카드 바로 위, 2026-10-25).
+// 블로그 수익 목표에 쇼핑 구매 수수료가 더해져, 독자가 카드를 눌러 보고 싶게 만드는 문장이 필요하다.
+// 단 사실성 지침(가짜 사용 후기 금지)·표시광고(효능 단정·가격 금지)를 지킨다. 형식이 틀리거나 금지 표현이 있으면
+// 검색어를 고를 때 받은 짧은 문장을 그대로 쓴다.
+const COPY_SYSTEM = "당신은 네이버 생활건강 블로그 편집자입니다. 글 흐름 안에서 상품 카드 바로 위에 들어갈 소개 문장을 씁니다. JSON만 출력합니다.";
+const COPY_BANNED = /가격|할인|최저가|특가|한정|세일|효과|효능|치료|개선|예방|완화|인생템|강추|무조건|꼭 사|써보니|써봤|사용해 보니|샀더니|구매했|우리 집|저희 집|제가 직접|<|>|https?:/;
+
+export function buildCopyPrompt(title: string, items: { heading: string; text: string; keyword: string; productName: string }[]): string {
+  return [
+    `글 제목: ${title}`,
+    ...items.flatMap((item, i) => [
+      "",
+      `[상품 ${i + 1}]`,
+      `들어갈 소제목: ${item.heading}`,
+      `그 소제목 내용(앞부분): ${item.text}`,
+      `상품 검색어: ${item.keyword}`,
+      `쇼핑몰 상품명: ${item.productName}`,
+    ]),
+    "",
+    "상품마다 카드 바로 위에 들어갈 소개 문장을 쓰세요.",
+    "- 1~2문장, 40~110자, 존댓말. 독자는 40~60대와 그 부모님 세대입니다.",
+    "- 첫 문장: 그 소제목에서 말한 상황·불편과 이어서, 이 물건이 있으면 무엇이 덜 번거로워지는지 구체적으로.",
+    "- 둘째 문장(선택): 고를 때 볼 기준 하나(크기·용량·재질·세척 편의 등) 또는 '아래에서 ○○를 확인해 보세요'처럼 담백한 클릭 유도.",
+    "- 쇼핑몰 상품명을 그대로 쓰지 말고 물건 종류로 부르세요(상품명은 길고 홍보 문구가 섞여 있음). 브랜드명 금지.",
+    "- 금지: 가격·할인·최저가·한정, 효과·효능·치료·개선·예방 같은 단정, '인생템·강추·무조건·꼭 사세요', 직접 써본 척(써보니, 샀더니, 우리 집은).",
+    "- 글과 연결이 약한 상품이면 그 상황에서 함께 쓰기 좋은 생활용품이라는 관점으로 담백하게 쓰세요.",
+    `출력 형식: {"leads":["상품 1 문장","상품 2 문장"]} — 상품 ${items.length}개 순서대로.`,
+  ].join("\n");
+}
+
+/** 상품 순서대로 소개 문장. 형식·길이·금지 표현에 걸린 문장은 null — 그 상품만 검색어 단계 문장으로 대신한다. */
+export function parseLeads(raw: string, count: number): (string | null)[] | null {
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const leads = (JSON.parse(match[0]) as { leads?: unknown }).leads;
+    if (!Array.isArray(leads) || leads.length !== count) return null;
+    return leads.map((lead) => {
+      const text = typeof lead === "string" ? lead.replace(/\s+/g, " ").trim() : "";
+      return text.length >= 20 && text.length <= 140 && !COPY_BANNED.test(text) ? text : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+const defaultCopy: AskModel = async (system, prompt) => {
+  const res = await createWithMinThinking(
+    { model: AFFILIATE_COPY_MODEL_ID, max_tokens: 800, system, messages: [{ role: "user", content: prompt }] },
+    { timeout: 40_000, maxRetries: 1 }
   );
   return res.content.filter((block) => block.type === "text").map((block) => (block as { text: string }).text).join("");
 };
@@ -288,7 +346,8 @@ function savePlan(draft: AffiliateDraft, picks: AffiliatePick[]): void {
 export async function planAffiliateLinks(
   draft: AffiliateDraft,
   client: BrandConnectClient,
-  ask: AskModel = defaultAsk
+  ask: AskModel = defaultAsk,
+  copy: AskModel = defaultCopy
 ): Promise<AffiliatePick[]> {
   const bodySections = bodySectionsOf(draft.bodyMd).map((section) => section.sectionIndex);
   const fromModel = await ask(CANDIDATE_SYSTEM, buildCandidatePrompt(draft))
@@ -362,6 +421,15 @@ export async function planAffiliateLinks(
     });
   }
   spreadSections(picks, bodySections);
+  // 카드 위 소개 문장을 실제 상품·들어갈 소제목에 맞춰 다시 쓴다. 실패하면 검색어 단계의 짧은 문장을 쓴다.
+  const sections = new Map(bodySectionsOf(draft.bodyMd).map((section) => [section.sectionIndex, section]));
+  const leads = await copy(COPY_SYSTEM, buildCopyPrompt(draft.title, picks.map((pick) => ({
+    heading: sections.get(pick.sectionIndex)?.heading ?? draft.title,
+    text: sections.get(pick.sectionIndex)?.text ?? "",
+    keyword: pick.keyword,
+    productName: pick.productName,
+  })))).then((raw) => parseLeads(raw, picks.length)).catch(() => null);
+  if (leads) picks.forEach((pick, i) => { pick.lead = leads[i] ?? pick.lead; });
   savePlan(draft, picks);
   return picks;
 }
@@ -438,7 +506,8 @@ export async function prepareAffiliateLinks(
   drafts: readonly AffiliateDraft[],
   open: () => Promise<BrandConnectClient> = () => openBrandConnect(),
   ask?: AskModel,
-  retryDelaysMs: readonly number[] = OPEN_RETRY_DELAYS_MS
+  retryDelaysMs: readonly number[] = OPEN_RETRY_DELAYS_MS,
+  copy?: AskModel
 ): Promise<Map<number, AffiliatePick[] | Error>> {
   const openWithRetry = async () => {
     for (let attempt = 0; ; attempt++) {
@@ -472,7 +541,7 @@ export async function prepareAffiliateLinks(
         continue;
       }
       try {
-        out.set(draft.draftId, await planAffiliateLinks(draft, client, ask));
+        out.set(draft.draftId, await planAffiliateLinks(draft, client, ask, copy));
       } catch (error) {
         out.set(draft.draftId, error instanceof Error ? error : new Error(String(error)));
       }

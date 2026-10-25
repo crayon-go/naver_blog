@@ -6,11 +6,13 @@ import { after, before, beforeEach, test } from "node:test";
 import { db } from "../src/lib/db";
 import {
   AFFILIATE_DISCLOSURE,
+  buildCopyPrompt,
+  parseLeads,
   parseCandidates,
   parseGrades,
   pickRelevant,
   usableTop,
-  planAffiliateLinks,
+  planAffiliateLinks as planWithModels,
   prepareAffiliateLinks,
   type AffiliatePick,
   type BrandConnectClient,
@@ -70,6 +72,11 @@ function fakeClient(catalog: Record<string, BrandConnectProduct[]>) {
   };
   return { client, searches, issued, closed: () => closed };
 }
+
+// 소개 문장 작성기 가짜 — 기본은 실패(검색어 단계 문장을 그대로 쓴다). 테스트마다 네트워크를 쓰지 않게 감싼다.
+const noCopy = async () => { throw new Error("offline copy"); };
+const planAffiliateLinks = (draft: Parameters<typeof planWithModels>[0], client: BrandConnectClient, askModel: Parameters<typeof planWithModels>[2], copy: Parameters<typeof planWithModels>[3] = noCopy) =>
+  planWithModels(draft, client, askModel, copy);
 
 // 모델 가짜: 검색어 후보 요청엔 items, 관련도 판정 요청엔 judge(검색어, 상품명들)가 준 grades(없으면 판정 실패).
 const ask = (items: unknown, judge?: (keyword: string, names: string[]) => number[]) => async (system: string, prompt: string) => {
@@ -211,11 +218,11 @@ test("stored links are reused without opening Brand Connect; open failure fails 
   const fake = fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] });
   await planAffiliateLinks(draft, fake.client, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));
   let opened = 0;
-  const reused = await prepareAffiliateLinks([draft], async () => { opened++; return fake.client; });
+  const reused = await prepareAffiliateLinks([draft], async () => { opened++; return fake.client; }, undefined, undefined, noCopy);
   assert.equal(opened, 0);
   assert.ok(Array.isArray(reused.get(6)));
 
-  const changed = await prepareAffiliateLinks([{ ...draft, bodyMd: `${md}\n추가` }, { ...draft, draftId: 7 }], async () => { opened++; throw new Error("로그인 만료"); }, undefined, [0, 0]);
+  const changed = await prepareAffiliateLinks([{ ...draft, bodyMd: `${md}\n추가` }, { ...draft, draftId: 7 }], async () => { opened++; throw new Error("로그인 만료"); }, undefined, [0, 0], noCopy);
   assert.equal(opened, 3, "open is retried twice, then not again for every draft");
   assert.match(String(changed.get(6)), /로그인 만료/);
   assert.match(String(changed.get(7)), /로그인 만료/);
@@ -331,11 +338,11 @@ test("plans chosen under the old commission rule are re-chosen", async () => {
   await planAffiliateLinks(draft, fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] }).client, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));
   const file = path.join(root, "affiliate-links", "13.json");
   const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-  assert.equal(stored.version, 2);
+  assert.equal(stored.version, 3);
   delete stored.version;
   fs.writeFileSync(file, JSON.stringify(stored));
   let opened = 0;
-  await prepareAffiliateLinks([draft], async () => { opened++; return fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] }).client; }, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));
+  await prepareAffiliateLinks([draft], async () => { opened++; return fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] }).client; }, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]), undefined, noCopy);
   assert.equal(opened, 1, "an unversioned (old-rule) plan is not reused");
 });
 
@@ -348,4 +355,25 @@ test("three search errors in a row stop early as a Brand Connect failure", async
   };
   await assert.rejects(planAffiliateLinks({ draftId: 17, title: "t", category: "c", bodyMd: md }, client, ask([{ keyword: "행주", sectionIndex: 0 }])), /연달아 실패/);
   assert.equal(calls, 6, "three keywords × (try + one retry), then stop");
+});
+
+test("card leads are rewritten from the chosen product and its section; banned or malformed copy falls back", async () => {
+  const lead1 = "송이 사이 흙까지 빼려면 물살이 고르게 닿는 세척기가 덜 번거로워요. 고를 때는 통 크기부터 확인해 보세요.";
+  const lead2 = "맑은 물을 챙겨 다닐 땐 손에 쥐기 편한 보온병이 좋아요. 아래에서 용량을 비교해 보세요.";
+  let prompt = "";
+  const picks = await planAffiliateLinks(
+    { draftId: 18, title: "브로콜리 세척", category: "리빙::리빙 정보", bodyMd: md },
+    fakeClient({ 세척기: [product(1, 5, { productName: "26년형 홈마블 과일세척기 무선충전" })], 보온병: [product(2, 6)] }).client,
+    ask([{ keyword: "세척기", sectionIndex: 0, lead: "짧은 문장입니다." }, { keyword: "보온병", sectionIndex: 1, lead: "짧은 문장 둘." }]),
+    async (_system, p) => { prompt = p; return JSON.stringify({ leads: [lead1, lead2] }); }
+  );
+  assert.deepEqual(picks.map((p) => p.lead), [lead1, lead2]);
+  assert.match(prompt, /들어갈 소제목: 검사 전날 먹는 것/);
+  assert.match(prompt, /쇼핑몰 상품명: 26년형 홈마블 과일세척기/);
+
+  assert.deepEqual(parseLeads(JSON.stringify({ leads: ["지금 30% 할인 중인 세척기로 깨끗하게 씻어 보세요. 강추합니다."] }), 1), [null], "price/hype banned");
+  assert.deepEqual(parseLeads(JSON.stringify({ leads: ["제가 직접 써보니 혈압이 개선됐어요. 이 혈압계를 써 보세요.", lead2] }), 2), [null, lead2], "only the banned one falls back");
+  assert.equal(parseLeads(JSON.stringify({ leads: [lead1] }), 2), null, "count mismatch");
+  assert.deepEqual(parseLeads(`좋아요 ${JSON.stringify({ leads: [lead1] })}`, 1), [lead1]);
+  assert.match(buildCopyPrompt("t", [{ heading: "h", text: "x", keyword: "k", productName: "p" }]), /브랜드명 금지/);
 });

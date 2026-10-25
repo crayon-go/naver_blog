@@ -33,6 +33,8 @@ before(async () => {
       export const currentAccount = () => account;
       export const currentAccountKey = () => account.key;
       export const listAccounts = () => [account];`,
+    // 이미지 생성 포함/미포함 스위치(10-20) — 공용 파일을 읽지 않게 기본값(포함)으로 고정.
+    "./image-mode": `export const imageGenerationEnabled = () => true;`,
     "./topic-universe-store": `
       export const loadRecentDraftExperienceArchetypes = () => {
         if (fixture.preparationError) throw fixture.preparationError;
