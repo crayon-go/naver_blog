@@ -261,6 +261,9 @@ export async function runScheduledRegistrations(
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
       const prepared = affiliate?.get(it.draft_id);
+      // 글마다 상품 2개는 필수(2026-10-25 사용자 결정). 검색 결과가 하나라도 있으면 affiliate-links.ts가 반드시 2개를
+      // 채우고 접속 실패도 몇 번 다시 시도한다 — 여기 오는 건 브랜드커넥트 장애뿐이라, 상품 없이 올리지 않고
+      // 이 글은 다음 실행에서 상품과 함께 올린다.
       if (affiliate && !Array.isArray(prepared)) {
         throw new Error(`쇼핑 커넥트 상품 링크 준비 실패: ${prepared?.message ?? "결과 없음"}`);
       }
