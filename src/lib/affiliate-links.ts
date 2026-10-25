@@ -188,9 +188,12 @@ export function parseCandidates(raw: string, bodySections: readonly number[]): A
   return out;
 }
 
+// 상품 검색어 고르기 모델. 제목·도입부 모델과 따로 둔다 — 제목 모델을 올려도 이건 Haiku로 유지(2026-10-25 사용자 결정).
+const AFFILIATE_MODEL_ID = process.env.BEDROCK_AFFILIATE_MODEL_ID ?? CONTENT_STUDIO_MODEL_ID;
+
 const defaultAsk: AskModel = async (system, prompt) => {
   const res = await createWithMinThinking(
-    { model: CONTENT_STUDIO_MODEL_ID, max_tokens: 1200, system, messages: [{ role: "user", content: prompt }] },
+    { model: AFFILIATE_MODEL_ID, max_tokens: 1200, system, messages: [{ role: "user", content: prompt }] },
     { timeout: 30_000, maxRetries: 1 }
   );
   return res.content.filter((block) => block.type === "text").map((block) => (block as { text: string }).text).join("");
