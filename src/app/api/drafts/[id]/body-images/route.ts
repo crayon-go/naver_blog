@@ -2,7 +2,7 @@ import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import type { BodyImagesPayload } from "@/lib/db";
-import { extractBodyHeadings } from "@/lib/markdown";
+import { bodyImageHeadings } from "@/lib/markdown";
 import { analyzeImageQuality } from "@/lib/image-quality";
 
 // 본문 이미지 목록 조회.
@@ -37,8 +37,8 @@ async function handleGET(
   }
   const bySection = new Map(stored.map((img) => [img.sectionIndex, img]));
 
-  // 대표 이미지(-1) + 현재 body_md 기준 이미지 대상 소제목(마무리 제외)을 저장된 이미지와 병합.
-  const headings = extractBodyHeadings(draft.body_md ?? "").filter((h) => !h.isClosing);
+  // 대표 이미지(-1) + 현재 body_md 기준 이미지 대상 소제목(마무리·상품 카드 자리 제외)을 저장된 이미지와 병합.
+  const headings = bodyImageHeadings(draft.body_md ?? "");
   const slots: { sectionIndex: number; heading: string }[] = [
     { sectionIndex: -1, heading: "대표 이미지" },
     ...headings.map((h) => ({ sectionIndex: h.sectionIndex, heading: h.heading })),

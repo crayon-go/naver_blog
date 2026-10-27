@@ -1,5 +1,5 @@
 import { db, type BodyImagesPayload, type TopicStatus } from "./db";
-import { extractBodyHeadings } from "./markdown";
+import { bodyImageHeadings } from "./markdown";
 import { dataPath } from "./data-path";
 import { imageGenerationEnabled } from "./image-mode";
 import fs from "node:fs";
@@ -72,7 +72,7 @@ export function reviewCompletionIssues(topicId: number): string[] {
   if (!representative || representative.status !== "done" || !representative.imageUrl || !imageFileExists(representative.imageUrl, row.draft_id)) {
     issues.push("대표 이미지가 없습니다.");
   }
-  const expectedBodyImages = extractBodyHeadings(row.body_md ?? "").filter((heading) => !heading.isClosing);
+  const expectedBodyImages = bodyImageHeadings(row.body_md ?? "");
   const missingBodyImages = expectedBodyImages.filter((heading) => {
     const image = images.find((item) => item.sectionIndex === heading.sectionIndex);
     return !image || image.status !== "done" || !image.imageUrl ||

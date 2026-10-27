@@ -17,7 +17,7 @@ import {
   removeJob,
   type Job,
 } from "./job-registry";
-import { extractBodyHeadings, splitBodyByHeadings } from "./markdown";
+import { bodyImageHeadings, splitBodyByHeadings } from "./markdown";
 import { logOperation } from "./operation-log";
 import { reviewCompletionIssues } from "./topic-state";
 import { generateImagesStreaming, type ImageContext } from "./thumbnails";
@@ -172,7 +172,7 @@ function targetSections(bodyMd: string): { sectionIndex: number; heading: string
   for (const block of blocks) {
     if (block.sectionIndex >= 0) summaryByIndex.set(block.sectionIndex, summarizeMarkdownForImage(block.md, 320));
   }
-  const headings = extractBodyHeadings(bodyMd ?? "").filter((heading) => !heading.isClosing);
+  const headings = bodyImageHeadings(bodyMd ?? "");
   return [
     { sectionIndex: -1, heading: "" },
     ...headings.map((heading) => ({

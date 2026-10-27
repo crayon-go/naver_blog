@@ -1014,7 +1014,8 @@ test("ready 1 + failed saved recovery 1 recommends 1 and publishes 2 without los
   const stock = ready("review");
   const saved = ready("review");
   const original = fs.readFileSync(path.join(root, "thumbnails", String(saved.draftId), "test.jpg"));
-  db().prepare("UPDATE drafts SET body_md = 'intro\n\n## Section\nbody' WHERE id = ?").run(saved.draftId);
+  // 뒤의 구매 단서 소제목 두 개는 상품 카드 자리(이미지 없음) — 이미지가 필요한 건 Section 하나.
+  db().prepare("UPDATE drafts SET body_md = 'intro\n\n## Section\nbody\n\n## 준비물 고르기\n있으면 편한 도구\n\n## 도구 고를 때\n있으면 편한 용품' WHERE id = ?").run(saved.draftId);
   const originalDraft = db().prepare("SELECT * FROM drafts WHERE id = ?").get(saved.draftId);
   const fake = fakeAutopilot();
   const generateNewImages = fake.services.startImageGeneration;

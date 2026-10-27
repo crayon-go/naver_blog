@@ -22,7 +22,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import { CONTENT_STUDIO_MODEL_ID, createWithMinThinking } from "./anthropic";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { dataPath, sessionPath } from "./data-path";
-import { extractBodyHeadings, splitBodyByHeadings } from "./markdown";
+import { extractBodyHeadings, productSectionIndexes, splitBodyByHeadings } from "./markdown";
 
 export const AFFILIATE_DISCLOSURE =
   "이 포스팅은 네이버 쇼핑 커넥트 활동의 일환으로, 판매 발생 시 수수료를 제공받습니다.";
@@ -200,6 +200,7 @@ const CANDIDATE_SYSTEM = `당신은 네이버 블로그 글에 붙일 쇼핑 상
 
 export function buildCandidatePrompt(draft: AffiliateDraft): string {
   const sections = bodySectionsOf(draft.bodyMd);
+  const slots = productSectionIndexes(draft.bodyMd);
   return [
     `글 제목: ${draft.title}`,
     `카테고리: ${draft.category}`,
@@ -211,7 +212,7 @@ export function buildCandidatePrompt(draft: AffiliateDraft): string {
     "- 글이 권하거나 글의 상황에 필요한 물건. 본문에 직접 나온 준비물·도구·식품이 있으면 그것을 먼저 고르세요.",
     "- 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
     "- 의약품·주류·담배는 금지. 직접 관련 상품이 없으면 글 주제와 이어지는 생활용품을 고르세요.",
-    "- sectionIndex: 그 상품을 소개할 소제목 번호(위 목록 중). 앞의 두 개는 서로 다른 소제목이면 좋습니다.",
+    `- sectionIndex: 그 상품을 소개할 소제목 번호 — 반드시 ${slots.join(", ")} 중 하나(그 소제목들만 상품 자리로 비워 둠). 앞의 두 개는 서로 다른 소제목이면 좋습니다.`,
     "- lead: 그 자리에서 상품을 소개하는 한 문장(20~45자, 존댓말). 효능·효과 단정, 과장, 가격·할인 언급 금지.",
     '출력 형식: {"items":[{"keyword":"","sectionIndex":0,"lead":""}]}',
   ].join("\n");
@@ -349,7 +350,8 @@ export async function planAffiliateLinks(
   ask: AskModel = defaultAsk,
   copy: AskModel = defaultCopy
 ): Promise<AffiliatePick[]> {
-  const bodySections = bodySectionsOf(draft.bodyMd).map((section) => section.sectionIndex);
+  // 상품은 미리 정해 둔 상품 자리 소제목에만 둔다 — 그 자리는 AI 이미지를 만들지 않았다(markdown.ts productSectionIndexes).
+  const bodySections = productSectionIndexes(draft.bodyMd);
   const fromModel = await ask(CANDIDATE_SYSTEM, buildCandidatePrompt(draft))
     .then((raw) => parseCandidates(raw, bodySections))
     .catch(() => [] as AffiliateCandidate[]);

@@ -19,6 +19,7 @@ import {
   type BrandConnectProduct,
 } from "../src/lib/affiliate-links";
 import { setImageGenerationEnabled } from "../src/lib/image-mode";
+import { bodyImageHeadings, productSectionIndexes } from "../src/lib/markdown";
 import { buildBodyBlocks, runScheduledRegistrations } from "../src/lib/naver-worker";
 
 // 쇼핑 커넥트 상품 링크(2026-10-22): 랭킹 상위 10개 중 최고 수수료, 서로 다른 상품 2개 필수, 기존 링크 재사용,
@@ -249,7 +250,7 @@ test("text mode pastes lead + text link inside their sections' HTML, never in th
   assert.equal(linkBlocks.length, 2);
   assert.match(linkBlocks[0].html, /검사 전날[\s\S]*흰죽이에요\.[\s\S]*<a href="https:\/\/naver\.me\/a">👉 p1 보러가기<\/a>/);
   assert.match(linkBlocks[1].html, /미리 준비할[\s\S]*<a href="https:\/\/naver\.me\/b">/);
-  assert.deepEqual(linkBlocks[0].after?.map((insert) => insert.type), ["sticker"], "no typed inserts after the paste");
+  assert.equal(linkBlocks[0].after, undefined, "no typed inserts after the paste — the product section gets no sticker or photo");
   assert.ok(!blocks.at(-2)!.html.includes("naver.me") && !blocks.at(-1)!.html.includes("naver.me"), "closing stays clean");
 
   const moved = buildBodyBlocks(md, null, false, picks.map((pick) => ({ ...pick, sectionIndex: 9 })), "text")!;
@@ -376,4 +377,71 @@ test("card leads are rewritten from the chosen product and its section; banned o
   assert.equal(parseLeads(JSON.stringify({ leads: [lead1] }), 2), null, "count mismatch");
   assert.deepEqual(parseLeads(`좋아요 ${JSON.stringify({ leads: [lead1] })}`, 1), [lead1]);
   assert.match(buildCopyPrompt("t", [{ heading: "h", text: "x", keyword: "k", productName: "p" }]), /브랜드명 금지/);
+});
+
+// 2026-10-27: 상품 카드 자리 소제목엔 AI 이미지를 만들지도 넣지도 않는다 — 상품 사진과 연달아 붙어 어수선했다.
+const fiveSections = [
+  "안녕하세요.",
+  "",
+  "## 약을 헷갈리는 이유",
+  "아침저녁 약이 비슷하게 생겼습니다.",
+  "",
+  "## 칸 나누기",
+  "요일별로 칸을 나눕니다.",
+  "",
+  "## 정리함 고를 때 볼 것",
+  "칸 크기와 뚜껑을 봅니다. 있으면 편한 도구도 있어요.",
+  "",
+  "## 두는 자리",
+  "식탁 위가 좋습니다.",
+  "",
+  "## 표시하는 법",
+  "스티커를 붙입니다.",
+  "",
+  "## 마무리",
+  "끝입니다.",
+].join("\n");
+
+test("product slots: cue-heavy sections first, then the 1/3·2/3 points; images skip them", () => {
+  assert.deepEqual(productSectionIndexes(fiveSections), [1, 2], "cued section 2 + default point 1");
+  assert.deepEqual(productSectionIndexes(fiveSections.replace(/있으면 편한 도구|고를 때 볼 것/g, "그냥")), [1, 3], "no cues → 1/3·2/3 points");
+  assert.deepEqual(productSectionIndexes(md), [0, 1], "two body sections are both product slots");
+  assert.deepEqual(productSectionIndexes("안녕하세요.\n본문뿐입니다."), []);
+  assert.deepEqual(bodyImageHeadings(fiveSections).map((heading) => heading.sectionIndex), [0, 3, 4]);
+});
+
+test("planner puts products only on the product slots", async () => {
+  const fake = fakeClient({ 약통: [product(1, 5)], 알약케이스: [product(2, 5)] });
+  const prompts: string[] = [];
+  const picksOut = await planAffiliateLinks(
+    { draftId: 11, title: "약 정리함", category: "리빙::리빙 정보", bodyMd: fiveSections },
+    fake.client,
+    async (system, prompt) => {
+      prompts.push(prompt);
+      return ask([{ keyword: "약통", sectionIndex: 4, lead: "약통이에요 약통이에요." }, { keyword: "알약케이스", sectionIndex: 2, lead: "케이스예요 케이스예요." }])(system, prompt);
+    }
+  );
+  assert.match(prompts[0], /반드시 1, 2 중 하나/);
+  assert.deepEqual(picksOut.map((pick) => pick.sectionIndex).sort(), [1, 2], "an off-slot section is pulled back onto a product slot");
+});
+
+test("publish: product sections carry the card only; stock posts with images everywhere drop those two", () => {
+  const dir = path.join(root, "thumbnails", "77");
+  fs.mkdirSync(dir, { recursive: true });
+  const images = [-1, 0, 1, 2, 3, 4].map((sectionIndex) => {
+    fs.writeFileSync(path.join(dir, `s${sectionIndex}.jpg`), "x");
+    return { sectionIndex, heading: "", status: "done", imageUrl: `/api/drafts/77/thumbnails/images/s${sectionIndex}.jpg` };
+  });
+  const slotPicks = picks.map((pick, i) => ({ ...pick, sectionIndex: [1, 2][i] }));
+  const typesBySection = (blocks: NonNullable<ReturnType<typeof buildBodyBlocks>>) =>
+    blocks.map((block) => (block.after ?? []).map((insert) => insert.type).join("+"));
+  const stock = buildBodyBlocks(fiveSections, JSON.stringify({ images }), true, slotPicks)!;
+  // 인사말(스티커+대표), 0 이미지, 1·2 상품만, 3 이미지, 4 이미지(+중간 스티커는 2번 상품 자리라 생략), 마무리 스티커
+  assert.deepEqual(typesBySection(stock), ["sticker+image", "image", "", "", "image", "image", "sticker", ""]);
+
+  const fresh = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, slotPicks)!;
+  assert.deepEqual(typesBySection(fresh), typesBySection(stock), "new posts never needed images for product slots");
+
+  const outage = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, [])!;
+  assert.deepEqual(typesBySection(outage).slice(2, 4), ["sticker", "sticker"], "Brand Connect down: the empty product slots get stickers");
 });

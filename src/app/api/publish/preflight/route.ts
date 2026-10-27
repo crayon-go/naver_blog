@@ -1,7 +1,7 @@
 import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db, type BodyImagesPayload } from "@/lib/db";
-import { extractBodyHeadings } from "@/lib/markdown";
+import { bodyImageHeadings } from "@/lib/markdown";
 import { previewSchedules } from "@/lib/scheduler";
 import { resolveNaverCategoryNo } from "@/lib/naver-categories";
 import { ensureNaverSession } from "@/lib/ensure-naver-session";
@@ -277,7 +277,7 @@ async function runPreflight(lease: NaverOperationLease) {
 }
 
 function inspectImages(bodyMd: string, payload: string | null) {
-  const headings = extractBodyHeadings(bodyMd).filter((h) => !h.isClosing);
+  const headings = bodyImageHeadings(bodyMd);
   const expectedBody = headings.length;
   let images: BodyImagesPayload["images"] = [];
   if (payload) {

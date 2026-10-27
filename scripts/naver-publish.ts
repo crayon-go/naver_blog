@@ -22,7 +22,7 @@ import { withNaverCliLock } from "./_naver-cli-lock";
 import { db } from "../src/lib/db";
 import { requireBlogId } from "../src/lib/blog-identity";
 import type { BodyImagesPayload } from "../src/lib/db";
-import { mdToHtml, extractBodyHeadings } from "../src/lib/markdown";
+import { mdToHtml, bodyImageHeadings } from "../src/lib/markdown";
 import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
 import { selectRelatedPosts } from "../src/lib/related-posts";
 import { publishToNaver, type NaverPublishInput } from "../src/lib/naver-publisher";
@@ -291,7 +291,7 @@ function printChecks(checks: CheckItem[]) {
 }
 
 function inspectImages(bodyMd: string, payload: string | null) {
-  const headings = extractBodyHeadings(bodyMd).filter((h) => !h.isClosing);
+  const headings = bodyImageHeadings(bodyMd);
   const expectedBody = headings.length;
   let images: BodyImagesPayload["images"] = [];
   if (payload) {

@@ -11,7 +11,7 @@
 
 import { db } from "./db";
 import { blogSignature, requireBlogId } from "./blog-identity";
-import { extractBodyHeadings, mdToHtml, splitBodyByHeadings } from "./markdown";
+import { bodyImageHeadings, extractBodyHeadings, mdToHtml, splitBodyByHeadings } from "./markdown";
 import { resolveNaverCategoryNo } from "./naver-categories";
 import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-publisher";
 import type { BodyImagesPayload } from "./db";
@@ -471,7 +471,7 @@ function imageUrlToLocalPath(url: string | null): string | null {
 // body_md를 소제목 블록으로 나누고, 각 블록 뒤에 삽입할 요소(스티커/이미지)를 구성한다.
 // 배치 규칙(사용자 요청):
 //   - 인사말 뒤 → 스티커 1개 → 대표이미지
-//   - 각 본문 소제목 블록 뒤 → 그 섹션 본문 이미지
+//   - 각 본문 소제목 블록 뒤 → 그 섹션 본문 이미지(상품 카드가 붙는 소제목은 이미지·스티커 없이 상품 카드만, 2026-10-27)
 //   - 중간 소제목 1곳 뒤 → 스티커 1개
 //   - 마무리 섹션 마지막 문장 직전 → 스티커 1개
 // 이미지 생성 미포함 모드(image-mode.ts)면 이미지는 필수가 아니다 — 있는 이미지는 쓰고,
@@ -492,7 +492,7 @@ export function buildBodyBlocks(
     if (imagesRequired) throw new Error("발행 이미지 정보가 손상됐습니다.");
   }
   const requiredSections = imagesRequired
-    ? [-1, ...extractBodyHeadings(bodyMd).filter((heading) => !heading.isClosing).map((heading) => heading.sectionIndex)]
+    ? [-1, ...bodyImageHeadings(bodyMd).map((heading) => heading.sectionIndex)]
     : [];
   for (const sectionIndex of requiredSections) {
     const image = images.find((item) => item.sectionIndex === sectionIndex && item.status === "done" && item.imageUrl);
@@ -539,10 +539,15 @@ export function buildBodyBlocks(
         if (closing.after.trim()) out.push({ html: mdToHtml(closing.after) });
         continue;
       }
-      const img = bySection.get(b.sectionIndex);
-      // 이미지가 없는 섹션(미포함 모드)은 이미지 자리에 스티커 — 중간 스티커와 겹치면 한 개만.
-      after.push(img ? { type: "image", filePath: img } : { type: "sticker" });
-      if (img && b.sectionIndex === midSection) {
+      // 상품 카드가 붙는 소제목은 상품 사진이 그림 역할 — AI 사진을 더하면 큰 사진 두 장이 연달아 붙는다.
+      // 예전 재고 글은 그 자리 이미지도 만들어져 있지만 넣지 않는다.
+      const hasProducts = links.has(b.sectionIndex);
+      const img = hasProducts ? undefined : bySection.get(b.sectionIndex);
+      // 이미지가 없는 섹션(미포함 모드·상품을 못 가져온 상품 자리)은 이미지 자리에 스티커 — 중간 스티커와 겹치면 한 개만.
+      if (img) {
+        after.push({ type: "image", filePath: img });
+        if (b.sectionIndex === midSection) after.push({ type: "sticker" });
+      } else if (!hasProducts) {
         after.push({ type: "sticker" });
       }
     }

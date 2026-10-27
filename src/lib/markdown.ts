@@ -192,6 +192,39 @@ export function extractBodyHeadings(md: string): BodyHeading[] {
   return out;
 }
 
+// 쇼핑 상품 카드 2개가 들어갈 소제목. 그 자리는 상품 사진이 그림 역할을 하므로 AI 이미지를 만들지도 넣지도 않는다
+// (2026-10-27 사용자 결정 — 상품 카드와 AI 사진이 연달아 붙어 글이 어수선했고, 쓰지 않을 이미지에 돈을 들이지 않는다).
+// 이미지 생성(초안 직후)과 상품 고르기(발행 직전)가 같은 자리를 얻도록 본문만 보고 정한다: 구매 단서
+// (준비물·도구·고를 때…)가 많은 소제목 우선, 없으면 본문 1/3·2/3 지점.
+const PRODUCT_CUE_RE = /있으면 편한|편한 물건|고를 때|고르는|고르기|준비물|도구|용품|챙겨|마련|구비|사 두|살 때|제품/g;
+
+export function productSectionIndexes(md: string): number[] {
+  const bodyIdx = extractBodyHeadings(md).filter((heading) => !heading.isClosing).map((heading) => heading.sectionIndex);
+  if (bodyIdx.length <= 2) return bodyIdx;
+  const texts = new Map(splitBodyByHeadings(md).map((block) => [block.sectionIndex, block.md]));
+  const score = (sectionIndex: number) => {
+    const [heading = "", ...rest] = (texts.get(sectionIndex) ?? "").split("\n");
+    return (heading.match(PRODUCT_CUE_RE)?.length ?? 0) * 2 + (rest.join("\n").match(PRODUCT_CUE_RE)?.length ?? 0);
+  };
+  const cued = bodyIdx.map((sectionIndex) => ({ sectionIndex, score: score(sectionIndex) }))
+    .filter((section) => section.score > 0)
+    .sort((a, b) => b.score - a.score || a.sectionIndex - b.sectionIndex)
+    .map((section) => section.sectionIndex);
+  const defaults = [bodyIdx[Math.floor(bodyIdx.length / 3)], bodyIdx[Math.floor((2 * bodyIdx.length) / 3)]];
+  const picked: number[] = [];
+  for (const sectionIndex of [...cued, ...defaults, ...bodyIdx]) {
+    if (picked.length >= 2) break;
+    if (!picked.includes(sectionIndex)) picked.push(sectionIndex);
+  }
+  return picked.sort((a, b) => a - b);
+}
+
+/** AI 본문 이미지를 만들 소제목 — 마무리와 상품 카드 자리를 뺀 나머지. */
+export function bodyImageHeadings(md: string): BodyHeading[] {
+  const products = new Set(productSectionIndexes(md));
+  return extractBodyHeadings(md).filter((heading) => !heading.isClosing && !products.has(heading.sectionIndex));
+}
+
 // 본문을 H2 소제목 경계로 분할. 각 블록은 "소제목 + 그 아래 본문"을 포함.
 // 첫 H2 앞의 도입부(인사·요약)는 sectionIndex = -1인 intro 블록으로.
 // 발행 시 블록별로 paste + 이미지 삽입에 사용.

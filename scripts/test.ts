@@ -2118,7 +2118,8 @@ async function testReviewCompletionGate() {
     );
 
     conn.prepare("UPDATE drafts SET body_md = ?, quality_report = ? WHERE id = ?").run(
-      "## 새 본문 섹션\n내용입니다.\n\n## 마무리\n정리합니다.",
+      // 본문 소제목 3개 중 2개는 상품 카드 자리(이미지 없음) — 남은 하나의 이미지가 없으면 막힌다.
+      "## 새 본문 섹션\n내용입니다.\n\n## 둘째 섹션\n내용입니다.\n\n## 셋째 섹션\n내용입니다.\n\n## 마무리\n정리합니다.",
       JSON.stringify({ overallScore: 75, safetyScore: 90, checks: [{ status: "good" }] }),
       draftId
     );
@@ -2679,7 +2680,9 @@ async function testLocalServerDetection() {
 
 async function createResumeFixture(status: string, headings: string[]) {
   const conn = db();
-  const body = `이미지 재개 테스트 본문\n\n${headings.map((heading) => `## ${heading}\n본문입니다.`).join("\n\n")}\n\n## 마무리\n마칩니다.`;
+  // 끝의 구매 단서 소제목 두 개가 상품 카드 자리(이미지 없음)를 차지해, 앞의 headings는 전부 이미지 대상으로 남는다.
+  const productSlots = "## 준비물 고르기\n있으면 편한 도구입니다.\n\n## 도구 고를 때\n있으면 편한 용품입니다.";
+  const body = `이미지 재개 테스트 본문\n\n${[...headings.map((heading) => `## ${heading}\n본문입니다.`), productSlots].join("\n\n")}\n\n## 마무리\n마칩니다.`;
   const topicId = Number(conn.prepare(
     "INSERT INTO topics (title, category, status) VALUES ('이미지 재개 테스트', '생활건강::몸 건강정보', ?)"
   ).run(status).lastInsertRowid);
