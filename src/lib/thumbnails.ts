@@ -9,7 +9,9 @@
 import sharp from "sharp";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { applyTitleOverlay } from "./thumbnail-overlay";
+import { applyThumbnailCopyOverlay, thumbnailTheme } from "./thumbnail-overlay";
+import { generateThumbnailCopy } from "./thumbnail-copy";
+import { currentAccountKeyOrNull } from "./account-context";
 import OpenAI from "openai";
 import type { ImagesResponse } from "openai/resources/images";
 import { imageGatewayClient, redactKey, resolveImageGatewayConfig, type ImageGatewayConfig } from "./image-gateway";
@@ -107,6 +109,8 @@ async function generateRawWithFallback(
 export interface ImageContext {
   draftId: number;
   title: string;
+  // 대표 이미지 자막 첫 줄·강조어. 없으면 제목 쉼표 앞을 쓴다.
+  keyword?: string | null;
   category: string;
   bodySummary: string;
 }
@@ -159,9 +163,10 @@ export async function generateOneImage(
     }
     // 파일 형식 정규화. 임의 블러·색상 변경·중복 압축으로 품질을 떨어뜨리지 않는다.
     let processed = await prepareImage(generated.buffer);
-    // 대표 이미지는 제목 텍스트 오버레이 합성
+    // 대표 이미지는 두 줄 자막(키워드 줄 + 끌리는 줄)을 계정별 디자인으로 합성
     if (isRepresentative) {
-      processed = await applyTitleOverlay(processed, ctx.title);
+      const copy = await generateThumbnailCopy(ctx.title, ctx.keyword);
+      processed = await applyThumbnailCopyOverlay(processed, copy, thumbnailTheme(currentAccountKeyOrNull()));
     }
     const prefix = isRepresentative ? "cover" : `body-${sectionIndex}`;
     const id = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;

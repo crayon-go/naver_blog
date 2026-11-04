@@ -9,7 +9,8 @@ import { extractBodyHeadings, limitExampleMarkers, mdToHtml, normalizeGeneratedM
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
 import { closeDb, db, setSetting } from "../src/lib/db";
-import { applyTitleOverlay, buildThumbnailTitleLines } from "../src/lib/thumbnail-overlay";
+import { applyThumbnailCopyOverlay, applyTitleOverlay, buildThumbnailTitleLines, splitAccent, thumbnailTheme, THUMBNAIL_THEMES } from "../src/lib/thumbnail-overlay";
+import { fallbackThumbnailCopy, generateThumbnailCopy, parseThumbnailCopy } from "../src/lib/thumbnail-copy";
 import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getJob, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
@@ -362,6 +363,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "draft prompt: preserves experience, structure, quote, checklist, and image contracts", fn: testDraftSystemPromptContract },
   { name: "writing cleanup: keeps one '예를 들어' and strips intro preview lines", fn: testWritingCleanup },
   { name: "related queries: anchors autocomplete to the seed and rewards keyword-first titles", fn: testRelatedQueries },
+  { name: "thumbnail copy: two short lines with keyword accent, per-account theme", fn: testThumbnailCopy },
   { name: "experience-archetypes: inspects good, partial, and absent experiences", fn: testExperienceCompositionInspection },
   { name: "topic-universe-store: merges entities and stores blueprint shadows", fn: testTopicUniverseStore },
   { name: "topic-universe-store: reads valid blueprints and draft experience history", fn: testTopicUniverseReadHelpers },
@@ -4548,6 +4550,32 @@ async function testDraftGenerationChoicesUiContract() {
   assert.match(route, /for \(const k of \["title", "body_md", "tags", "meta_description", "tistory_category"\]\)/);
   assert.doesNotMatch(route, /\["title", "body_md", "tags", "meta_description", "tistory_category", "generation_choices"\]/);
   assert.match(bodyImagesRoute, /storedImage\?\.heading === s\.heading/);
+}
+
+async function testThumbnailCopy() {
+  const anchors = ["모과차 효능", "모과차"];
+  assert.deepEqual(parseThumbnailCopy("<line1>모과차 효능</line1><line2>부작용부터 보세요</line2>", anchors),
+    { lines: ["모과차 효능", "부작용부터 보세요"], accent: "모과차 효능", source: "model" });
+  assert.equal(parseThumbnailCopy("<line1>모과차 효능 무조건</line1><line2>보세요</line2>", anchors), null);
+  assert.equal(parseThumbnailCopy("<line1>환절기 목 관리</line1><line2>이 순서로 하세요</line2>", anchors), null);
+  assert.equal(parseThumbnailCopy("<line1>모과차 효능</line1><line2>환절기에 처음 마신다면 꼭 알아둘 것</line2>", anchors), null);
+  const fallback = fallbackThumbnailCopy("모과차 효능, 목 칼칼한 환절기에 처음 마신다면 알아둘 것", "모과차 효능");
+  assert.equal(fallback.lines[0], "모과차 효능");
+  assert.ok([...fallback.lines[1].replace(/\s/g, "")].length <= 11);
+  assert.equal(fallback.accent, "모과차 효능");
+  const viaModel = await generateThumbnailCopy("모과차 효능, 목 칼칼한 환절기에", "모과차 효능", "모과차",
+    async () => "<line1>모과차 효능</line1><line2>목 칼칼할 때 순서</line2>");
+  assert.equal(viaModel.source, "model");
+  const onError = await generateThumbnailCopy("모과차 효능, 목 칼칼한 환절기에", "모과차 효능", null, async () => { throw new Error("offline"); });
+  assert.equal(onError.source, "fallback");
+  assert.deepEqual(splitAccent("부작용과 모과차 고르기", "모과차 효능"), [
+    { text: "부작용과 ", accent: false }, { text: "모과차", accent: true }, { text: " 고르기", accent: false },
+  ]);
+  assert.equal(thumbnailTheme("ai_daily").layout, "top-band");
+  assert.equal(thumbnailTheme("hodubangjeong"), THUMBNAIL_THEMES.main);
+  const base = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#888" } }).jpeg().toBuffer();
+  const out = await applyThumbnailCopyOverlay(base, viaModel, THUMBNAIL_THEMES.moscato21);
+  assert.equal((await sharp(out).metadata()).width, 64);
 }
 
 function testRelatedQueries() {

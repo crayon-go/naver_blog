@@ -25,6 +25,7 @@ import { generateImagesStreaming, type ImageContext } from "./thumbnails";
 interface DraftRow {
   title: string;
   body_md: string;
+  topic_keyword: string | null;
   topic_category: string;
   topic_status: string;
 }
@@ -134,7 +135,7 @@ export function getImageGenerationJob(draftId: number): Job | undefined {
 function loadDraft(draftId: number): DraftRow | undefined {
   return db()
     .prepare(
-      `SELECT d.title, d.body_md, t.category as topic_category, t.status as topic_status
+      `SELECT d.title, d.body_md, t.keyword as topic_keyword, t.category as topic_category, t.status as topic_status
        FROM drafts d JOIN topics t ON t.id = d.topic_id
        WHERE d.id = ?`
     )
@@ -194,6 +195,7 @@ async function runImageJob(
   const context: ImageContext = {
     draftId,
     title: draft.title,
+    keyword: draft.topic_keyword,
     category: draft.topic_category,
     bodySummary: summarizeMarkdownForImage(draft.body_md ?? "", 600),
   };

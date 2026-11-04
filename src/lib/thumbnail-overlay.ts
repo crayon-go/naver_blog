@@ -289,3 +289,104 @@ export async function applyTitleOverlay(input: Buffer, title: string): Promise<B
     .jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: "4:2:0", progressive: true })
     .toBuffer();
 }
+
+// =================================
+// 두 줄 자막 + 계정별 디자인 (2026-11-04)
+// =================================
+// 제목 전문 3줄 대신 thumbnail-copy.ts의 두 줄(키워드 줄 + 끌리는 줄)을 크게 얹는다.
+// 강조색은 가운데 줄이 아니라 키워드에 칠한다. 세 계정이 같은 틀이면 같은 운영자 표시가 되고
+// 계정마다 알아볼 개성도 없어서, 계정 key별로 배치·색을 다르게 둔다(모르는 계정은 기본).
+
+export interface ThumbnailTheme {
+  layout: "bottom-box" | "top-band" | "bottom-card";
+  text: string;
+  accent: string;
+  stroke: string | null;
+  panel: string;
+  panelOpacity: number;
+}
+
+export const THUMBNAIL_THEMES: Record<string, ThumbnailTheme> = {
+  // 호두방정(기본 계정, key는 blogId라 이 표에 없으면 여기로) — 하단 검정 박스 + 형광 녹색 유지.
+  main: { layout: "bottom-box", text: WHITE, accent: ACCENT, stroke: STROKE, panel: "#000000", panelOpacity: 0.5 },
+  // 소담이 — 위쪽 크림색 띠 + 진한 갈색 글씨, 주황 강조.
+  ai_daily: { layout: "top-band", text: "#3B2416", accent: "#E8590C", stroke: null, panel: "#FFF4E0", panelOpacity: 0.93 },
+  // 차곡이 — 아래쪽 흰 카드 + 남색 글씨, 파랑 강조.
+  moscato21: { layout: "bottom-card", text: "#1B2A4A", accent: "#1971C2", stroke: null, panel: "#FFFFFF", panelOpacity: 0.94 },
+};
+
+export function thumbnailTheme(accountKey?: string | null): ThumbnailTheme {
+  return (accountKey && THUMBNAIL_THEMES[accountKey]) || THUMBNAIL_THEMES.main;
+}
+
+/** 한 줄을 강조 구간과 나머지로 나눈다. 줄에 강조어 전체가 없으면 강조어 첫 낱말만 본다. */
+export function splitAccent(line: string, accent: string): { text: string; accent: boolean }[] {
+  const candidates = [accent.trim(), accent.trim().split(/\s+/)[0]].filter((value) => [...value].length >= 2);
+  for (const target of candidates) {
+    const at = line.indexOf(target);
+    if (at < 0) continue;
+    return [
+      { text: line.slice(0, at), accent: false },
+      { text: target, accent: true },
+      { text: line.slice(at + target.length), accent: false },
+    ].filter((part) => part.text);
+  }
+  return [{ text: line, accent: false }];
+}
+
+export async function applyThumbnailCopyOverlay(
+  input: Buffer,
+  copy: { lines: readonly string[]; accent: string },
+  theme: ThumbnailTheme = THUMBNAIL_THEMES.main,
+): Promise<Buffer> {
+  const meta = await sharp(input).metadata();
+  const W = meta.width ?? 1024;
+  const H = meta.height ?? 1024;
+  const lines = copy.lines.map((line) => line.trim()).filter(Boolean);
+  const PX_PER_UNIT = 0.86;
+
+  const card = theme.layout === "bottom-card";
+  const inset = card ? Math.round(W * 0.05) : 0;
+  const panelH = Math.round(H * (lines.length > 1 ? 0.37 : 0.26));
+  const panelTop = theme.layout === "top-band" ? 0 : H - panelH - inset;
+  const padX = Math.round(W * 0.06) + inset;
+  const usableW = W - padX * 2;
+  // 키워드 줄(첫 줄)을 더 크게 — 작은 썸네일에서 무엇에 관한 글인지가 먼저 읽힌다.
+  const caps = lines.map((_, index) => Math.round(H * (index === 0 ? 0.16 : 0.13)));
+  const sizes = lines.map((line, index) => Math.max(1, Math.min(caps[index], Math.floor(usableW / (visualWidth(line) * PX_PER_UNIT)))));
+  const fontSize = Math.max(...sizes);
+  const lineGap = Math.round(fontSize * 0.2);
+  const blockH = sizes.reduce((sum, size) => sum + size, 0) + lineGap * (lines.length - 1);
+  const blockTop = panelTop + Math.round((panelH - blockH) / 2) - Math.round(fontSize * 0.06);
+  const strokeAttrs = (size: number) => theme.stroke
+    ? `stroke="${theme.stroke}" stroke-width="${Math.round(size * 0.12)}" paint-order="stroke" stroke-linejoin="round"`
+    : "";
+
+  let cursor = blockTop;
+  const texts = lines.map((line, index) => {
+    const size = sizes[index];
+    const baseline = cursor + size;
+    cursor = baseline + lineGap;
+    const spans = splitAccent(line, copy.accent)
+      .map((part) => `<tspan fill="${part.accent ? theme.accent : theme.text}">${escapeXml(part.text)}</tspan>`)
+      .join("");
+    return `<text x="${padX}" y="${baseline}" font-family="Pretendard, 'Apple SD Gothic Neo', sans-serif" font-weight="900" font-size="${size}" ${strokeAttrs(size)} xml:space="preserve">${spans}</text>`;
+  });
+
+  const uri = fontDataUri();
+  const fontFace = uri ? `@font-face { font-family: 'Pretendard'; src: url('${uri}') format('opentype'); font-weight: 900; }` : "";
+  const panel = card
+    ? `<rect x="${inset}" y="${panelTop}" width="${W - inset * 2}" height="${panelH}" rx="${Math.round(W * 0.035)}" fill="${theme.panel}" opacity="${theme.panelOpacity}"/>`
+    : `<rect x="0" y="${panelTop}" width="${W}" height="${panelH}" fill="${theme.panel}" opacity="${theme.panelOpacity}"/>`;
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <defs><style>${fontFace}</style></defs>
+  ${panel}
+  ${texts.join("\n  ")}
+</svg>`;
+
+  return sharp(input)
+    .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+    .jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: "4:2:0", progressive: true })
+    .toBuffer();
+}

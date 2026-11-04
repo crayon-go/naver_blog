@@ -49,12 +49,12 @@ async function handlePOST(
   const conn = db();
   const draft = conn
     .prepare(
-      `SELECT d.title, d.body_md, t.category as topic_category, t.status as topic_status
+      `SELECT d.title, d.body_md, t.keyword as topic_keyword, t.category as topic_category, t.status as topic_status
        FROM drafts d JOIN topics t ON t.id = d.topic_id
        WHERE d.id = ?`
     )
     .get(draftId) as
-    | { title: string; body_md: string; topic_category: string; topic_status: string }
+    | { title: string; body_md: string; topic_keyword: string | null; topic_category: string; topic_status: string }
     | undefined;
   if (!draft) {
     return NextResponse.json({ error: "draft not found" }, { status: 404 });
@@ -94,6 +94,7 @@ async function handlePOST(
       {
         draftId,
         title: draft.title,
+        keyword: draft.topic_keyword,
         category: draft.topic_category,
         bodySummary: (draft.body_md ?? "").slice(0, 500),
       },
