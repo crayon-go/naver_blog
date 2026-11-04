@@ -10,7 +10,9 @@
 //   - 호출자는 onItemStart/onItemDone 콜백으로 진행 상황을 받을 수 있음
 
 import { db } from "./db";
-import { blogSignature, requireBlogId } from "./blog-identity";
+import { blogName, blogSignature, requireBlogId } from "./blog-identity";
+import { prepareChecklistCard } from "./checklist-card";
+import { currentAccountKeyOrNull } from "./account-context";
 import { bodyImageHeadings, extractBodyHeadings, mdToHtml, splitBodyByHeadings } from "./markdown";
 import { resolveNaverCategoryNo } from "./naver-categories";
 import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-publisher";
@@ -281,8 +283,11 @@ export async function runScheduledRegistrations(
       const attempts: (AffiliateMode | null)[] = picks?.length ? ["card", "card", "text"] : [null];
       const minCards = (mode: AffiliateMode | null) => mode === "card" ? (picks?.length ?? 0) + relatedUrls.length : undefined;
       let result!: Awaited<ReturnType<typeof services.publishToNaver>>;
+      const checklistCard = await prepareChecklistCard(it.draft_id, bodyMd, {
+        title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
+      });
       for (const [attempt, mode] of attempts.entries()) {
-        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], mode ?? "card");
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], mode ?? "card", checklistCard);
         // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
         const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
         result = await services.publishToNaver({
@@ -481,7 +486,8 @@ export function buildBodyBlocks(
   bodyImagesPayload: string | null,
   imagesRequired = imageGenerationEnabled(),
   affiliate: readonly AffiliatePick[] = [],
-  affiliateMode: AffiliateMode = "card"
+  affiliateMode: AffiliateMode = "card",
+  checklistCard: { sectionIndex: number; filePath: string } | null = null
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -518,15 +524,26 @@ export function buildBodyBlocks(
     .map((b) => b.sectionIndex);
   const midSection = bodyIdx.length >= 2 ? bodyIdx[Math.floor(bodyIdx.length / 2)] : -999;
   const links = placeAffiliateLinks(affiliate, bodyIdx);
+  // 요양·욕창·치매처럼 무거운 글에 랜덤 귀여운 스티커가 붙으면 어색하다 — 그런 글은 스티커를 넣지 않는다.
+  const stickers = !isSolemnTopic(bodyMd);
+  const sticker = (): BlockInsert[] => (stickers ? [{ type: "sticker" }] : []);
 
   const out: BodyBlockInput[] = [];
   for (const b of blocks) {
     const after: BlockInsert[] = [];
     if (b.sectionIndex === -1) {
+      // 첫 화면: 후킹 첫 문장 → 대표 이미지 → 인사말 → 도입(2026-11-04). 예전엔 인사말 3줄과 스티커 뒤에
+      // 대표 이미지가 와서 모바일에서 답이 2~3번째 화면에야 보였다. 후킹 문장이 없으면 인사말 뒤에 둔다.
       const intro = splitIntroAfterGreeting(b.md);
-      const coverInserts: BlockInsert[] = [{ type: "sticker" }];
-      if (repPath) coverInserts.push({ type: "image", filePath: repPath });
-      out.push({ html: mdToHtml(intro.before), after: coverInserts });
+      const opening = splitHookBeforeGreeting(intro.before);
+      // 대표 이미지가 없으면(미포함 모드) 그 자리에 스티커 — 이미지 자리를 스티커가 채우는 규칙과 같다.
+      const coverInserts: BlockInsert[] = repPath ? [{ type: "image", filePath: repPath }] : sticker();
+      if (opening.hook) {
+        out.push({ html: mdToHtml(opening.hook), after: coverInserts.length ? coverInserts : undefined });
+        out.push({ html: mdToHtml(opening.greeting) });
+      } else {
+        out.push({ html: mdToHtml(intro.before), after: coverInserts.length ? coverInserts : undefined });
+      }
       if (intro.after.trim()) out.push({ html: mdToHtml(intro.after) });
       const introLinks = links.get(-1);
       if (introLinks) out.push({ html: affiliateHtml(introLinks, affiliateMode) });
@@ -535,20 +552,22 @@ export function buildBodyBlocks(
       // 본문 섹션: 섹션 이미지 + (중간/마지막이면) 스티커
       if (closingSections.has(b.sectionIndex)) {
         const closing = splitBeforeLastNonEmptyLine(b.md);
-        out.push({ html: mdToHtml(closing.before), after: [{ type: "sticker" }] });
+        out.push({ html: mdToHtml(closing.before), after: stickers ? [{ type: "sticker" }] : undefined });
         if (closing.after.trim()) out.push({ html: mdToHtml(closing.after) });
         continue;
       }
       // 상품 카드가 붙는 소제목은 상품 사진이 그림 역할 — AI 사진을 더하면 큰 사진 두 장이 연달아 붙는다.
       // 예전 재고 글은 그 자리 이미지도 만들어져 있지만 넣지 않는다.
       const hasProducts = links.has(b.sectionIndex);
-      const img = hasProducts ? undefined : bySection.get(b.sectionIndex);
+      // 체크리스트 섹션은 AI 사진 대신 코드로 그린 요약 카드(예전 재고 글에 사진이 있어도 카드가 우선).
+      const card = !hasProducts && checklistCard?.sectionIndex === b.sectionIndex ? checklistCard.filePath : undefined;
+      const img = hasProducts ? undefined : card ?? bySection.get(b.sectionIndex);
       // 이미지가 없는 섹션(미포함 모드·상품을 못 가져온 상품 자리)은 이미지 자리에 스티커 — 중간 스티커와 겹치면 한 개만.
       if (img) {
         after.push({ type: "image", filePath: img });
-        if (b.sectionIndex === midSection) after.push({ type: "sticker" });
+        if (b.sectionIndex === midSection) after.push(...sticker());
       } else if (!hasProducts) {
-        after.push({ type: "sticker" });
+        after.push(...sticker());
       }
     }
     // 상품 링크는 그 소제목 본문과 함께 붙여 넣는다(아래 affiliateHtml 주석).
@@ -604,6 +623,24 @@ function splitBeforeLastNonEmptyLine(md: string): { before: string; after: strin
     before: lines.slice(0, idx).join("\n").trim(),
     after: lines.slice(idx).join("\n").trim(),
   };
+}
+
+// 인사말 첫 줄 앞의 후킹 문장과 인사말을 나눈다. 인사말이 맨 앞이면 hook은 "".
+function splitHookBeforeGreeting(md: string): { hook: string; greeting: string } {
+  const lines = md.split("\n");
+  const idx = lines.findIndex((line) => line.trim() === "안녕하세요.");
+  if (idx <= 0) return { hook: "", greeting: md };
+  const hook = lines.slice(0, idx).join("\n").trim();
+  return hook ? { hook, greeting: lines.slice(idx).join("\n").trim() } : { hook: "", greeting: md };
+}
+
+const SOLEMN_TOPIC = /(요양원|요양병원|장기요양|욕창|치매|임종|장례|호스피스|말기|투병|항암|뇌졸중|중환자|응급실|사망|유족|간병)/;
+
+/** 후킹 문장과 소제목으로 무거운 주제인지 본다(본문 전체를 보면 지나가는 언급에도 걸린다). */
+export function isSolemnTopic(bodyMd: string): boolean {
+  const firstLine = bodyMd.split("\n").find((line) => line.trim())?.trim() ?? "";
+  const headings = extractBodyHeadings(bodyMd).map((heading) => heading.heading).join(" ");
+  return SOLEMN_TOPIC.test(`${firstLine} ${headings}`);
 }
 
 function splitIntroAfterGreeting(md: string): { before: string; after: string } {

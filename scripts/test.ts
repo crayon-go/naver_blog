@@ -5,12 +5,13 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { __testOrderDraftsForCategoryDiversity, __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
-import { extractBodyHeadings, limitExampleMarkers, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
+import { bodyImageHeadings, checklistSection, extractBodyHeadings, limitExampleMarkers, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
 import { closeDb, db, setSetting } from "../src/lib/db";
 import { applyThumbnailCopyOverlay, applyTitleOverlay, buildThumbnailTitleLines, splitAccent, thumbnailTheme, THUMBNAIL_THEMES } from "../src/lib/thumbnail-overlay";
 import { fallbackThumbnailCopy, generateThumbnailCopy, parseThumbnailCopy } from "../src/lib/thumbnail-copy";
+import { renderChecklistCard, wrapCardText, CHECKLIST_CARD_THEMES } from "../src/lib/checklist-card";
 import sharp from "sharp";
 import { normalizeNaverTags } from "../src/lib/tags";
 import { emitFinal, emitProgress, getJob, getOrCreateJob, jobKey, removeJob, subscribe, waitForJobFinal } from "../src/lib/job-registry";
@@ -364,6 +365,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "writing cleanup: keeps one '예를 들어' and strips intro preview lines", fn: testWritingCleanup },
   { name: "related queries: anchors autocomplete to the seed and rewards keyword-first titles", fn: testRelatedQueries },
   { name: "thumbnail copy: two short lines with keyword accent, per-account theme", fn: testThumbnailCopy },
+  { name: "checklist card: finds the pre-closing checklist, skips its AI image, renders a card", fn: testChecklistCard },
   { name: "experience-archetypes: inspects good, partial, and absent experiences", fn: testExperienceCompositionInspection },
   { name: "topic-universe-store: merges entities and stores blueprint shadows", fn: testTopicUniverseStore },
   { name: "topic-universe-store: reads valid blueprints and draft experience history", fn: testTopicUniverseReadHelpers },
@@ -1381,14 +1383,26 @@ async function testBodyBlocks() {
 
     const blocks = buildBodyBlocks(md, JSON.stringify(payload));
     assert.ok(blocks);
-    assert.equal(blocks.length, 5);
-    assert.deepEqual(blocks[0].after?.map((x) => x.type), ["sticker", "image"]);
-    assert.match(blocks[0].html, /안녕하세요/);
-    assert.match(blocks[0].html, /테스트블로거입니다/);
-    assert.deepEqual(blocks[1].after?.map((x) => x.type), ["image"]);
-    assert.deepEqual(blocks[2].after?.map((x) => x.type), ["image", "sticker"]);
-    assert.deepEqual(blocks[3].after?.map((x) => x.type), ["sticker"]);
-    assert.match(blocks[4].html, /정리합니다/);
+    // 첫 화면: 인사말 앞 문장 → 대표 이미지 → 인사말(스티커 없음) → 본문(2026-11-04).
+    assert.equal(blocks.length, 6);
+    assert.deepEqual(blocks[0].after?.map((x) => x.type), ["image"]);
+    assert.match(blocks[0].html, /요약 문장입니다/);
+    assert.doesNotMatch(blocks[0].html, /안녕하세요/);
+    assert.match(blocks[1].html, /안녕하세요/);
+    assert.match(blocks[1].html, /테스트블로거입니다/);
+    assert.equal(blocks[1].after, undefined);
+    assert.deepEqual(blocks[2].after?.map((x) => x.type), ["image"]);
+    assert.deepEqual(blocks[3].after?.map((x) => x.type), ["image", "sticker"]);
+    assert.deepEqual(blocks[4].after?.map((x) => x.type), ["sticker"]);
+    assert.match(blocks[5].html, /정리합니다/);
+
+    // 무거운 주제(요양·치매 등)는 스티커를 넣지 않는다.
+    const solemn = buildBodyBlocks(md.replace("## 첫 번째", "## 치매 초기 증상"), JSON.stringify(payload));
+    assert.ok(solemn?.every((block) => block.after?.every((insert) => insert.type !== "sticker") ?? true));
+
+    // 체크리스트 섹션은 코드로 그린 카드가 그 자리 이미지를 대신한다.
+    const withCard = buildBodyBlocks(md, JSON.stringify(payload), undefined, [], "card", { sectionIndex: 1, filePath: "/tmp/card.jpg" });
+    assert.deepEqual(withCard?.[3].after?.map((x) => x.type === "image" ? x.filePath : x.type), ["/tmp/card.jpg", "sticker"]);
 
     const middleSummary = buildBodyBlocks([
       "안녕하세요.",
@@ -4550,6 +4564,20 @@ async function testDraftGenerationChoicesUiContract() {
   assert.match(route, /for \(const k of \["title", "body_md", "tags", "meta_description", "tistory_category"\]\)/);
   assert.doesNotMatch(route, /\["title", "body_md", "tags", "meta_description", "tistory_category", "generation_choices"\]/);
   assert.match(bodyImagesRoute, /storedImage\?\.heading === s\.heading/);
+}
+
+async function testChecklistCard() {
+  const md = [
+    "후킹", "", "안녕하세요.", "", "## 하나", "본문", "", "## 둘", "본문", "", "## 셋", "본문", "", "## 넷", "본문", "",
+    "## 기억할 것", "정리합니다.", "", "- 물을 먼저 마셨다", "- **습도**를 확인했다", "- 청을 줄였다", "", "## 마무리", "끝",
+  ].join("\n");
+  assert.deepEqual(checklistSection(md), { sectionIndex: 4, items: ["물을 먼저 마셨다", "습도를 확인했다", "청을 줄였다"] });
+  assert.ok(!bodyImageHeadings(md).some((heading) => heading.sectionIndex === 4));
+  assert.equal(checklistSection(md.replace("- 청을 줄였다\n", "")), null, "2 items are not a checklist");
+  assert.equal(checklistSection(md.replace("- 청을 줄였다", "- 청을 줄였다\n\n뒤에 문장")), null, "list must end the section");
+  assert.deepEqual(wrapCardText("가나다 라마바 사아자", 6), ["가나다", "라마바", "사아자"]);
+  const card = await renderChecklistCard(["물을 먼저 마셨다", "습도를 확인했다", "청을 줄였다"], { title: "체크리스트", footer: "테스트", theme: CHECKLIST_CARD_THEMES.main });
+  assert.equal((await sharp(card).metadata()).width, 1024);
 }
 
 async function testThumbnailCopy() {

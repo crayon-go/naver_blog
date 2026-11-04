@@ -436,8 +436,8 @@ test("publish: product sections carry the card only; stock posts with images eve
   const typesBySection = (blocks: NonNullable<ReturnType<typeof buildBodyBlocks>>) =>
     blocks.map((block) => (block.after ?? []).map((insert) => insert.type).join("+"));
   const stock = buildBodyBlocks(fiveSections, JSON.stringify({ images }), true, slotPicks)!;
-  // 인사말(스티커+대표), 0 이미지, 1·2 상품만, 3 이미지, 4 이미지(+중간 스티커는 2번 상품 자리라 생략), 마무리 스티커
-  assert.deepEqual(typesBySection(stock), ["sticker+image", "image", "", "", "image", "image", "sticker", ""]);
+  // 인사말(대표, 11-04부터 그 자리 스티커 없음), 0 이미지, 1·2 상품만, 3 이미지, 4 이미지(+중간 스티커는 2번 상품 자리라 생략), 마무리 스티커
+  assert.deepEqual(typesBySection(stock), ["image", "image", "", "", "image", "image", "sticker", ""]);
 
   const fresh = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, slotPicks)!;
   assert.deepEqual(typesBySection(fresh), typesBySection(stock), "new posts never needed images for product slots");

@@ -219,10 +219,29 @@ export function productSectionIndexes(md: string): number[] {
   return picked.sort((a, b) => a - b);
 }
 
-/** AI 본문 이미지를 만들 소제목 — 마무리와 상품 카드 자리를 뺀 나머지. */
+/** 마무리 직전 체크리스트 — 마지막 비마무리 섹션 끝의 연속 목록(3~6항목). 상품 자리면 카드를 겹치지 않게 null. */
+export function checklistSection(md: string): { sectionIndex: number; items: string[] } | null {
+  const body = extractBodyHeadings(md).filter((heading) => !heading.isClosing);
+  const last = body[body.length - 1];
+  if (!last || productSectionIndexes(md).includes(last.sectionIndex)) return null;
+  const block = splitBodyByHeadings(md).find((item) => item.sectionIndex === last.sectionIndex);
+  const lines = (block?.md ?? "").split("\n").map((line) => line.trim());
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  const items: string[] = [];
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const match = lines[index].match(/^(?:[-*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(.+)$/);
+    if (!match) break;
+    items.unshift(match[1].replace(/\*\*/g, "").trim());
+  }
+  return items.length >= 3 && items.length <= 6 ? { sectionIndex: last.sectionIndex, items } : null;
+}
+
+/** AI 본문 이미지를 만들 소제목 — 마무리·상품 카드 자리·체크리스트 카드 자리(코드로 그린 요약 카드가 대신)를 뺀 나머지. */
 export function bodyImageHeadings(md: string): BodyHeading[] {
   const products = new Set(productSectionIndexes(md));
-  return extractBodyHeadings(md).filter((heading) => !heading.isClosing && !products.has(heading.sectionIndex));
+  const checklist = checklistSection(md)?.sectionIndex;
+  return extractBodyHeadings(md).filter((heading) =>
+    !heading.isClosing && !products.has(heading.sectionIndex) && heading.sectionIndex !== checklist);
 }
 
 // 본문을 H2 소제목 경계로 분할. 각 블록은 "소제목 + 그 아래 본문"을 포함.

@@ -20,7 +20,9 @@
 import "./_account-arg";
 import { withNaverCliLock } from "./_naver-cli-lock";
 import { db } from "../src/lib/db";
-import { requireBlogId } from "../src/lib/blog-identity";
+import { blogName, requireBlogId } from "../src/lib/blog-identity";
+import { prepareChecklistCard } from "../src/lib/checklist-card";
+import { currentAccountKeyOrNull } from "../src/lib/account-context";
 import type { BodyImagesPayload } from "../src/lib/db";
 import { mdToHtml, bodyImageHeadings } from "../src/lib/markdown";
 import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
@@ -198,7 +200,10 @@ async function main() {
     .filter(Boolean);
 
   // 대표·본문 필수 이미지 파일을 검증하고 발행 블록을 구성한다. 누락 시 중단한다.
-  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload);
+  const checklistCard = await prepareChecklistCard(draft.id, bodyMd, {
+    title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
+  });
+  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, [], "card", checklistCard);
   // 통짜 폴백일 때만 대표이미지를 맨 앞에 삽입.
   const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(bodyImagesPayload);
   const imageCheck = inspectImages(draft.body_md ?? "", bodyImagesPayload);
