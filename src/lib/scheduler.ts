@@ -75,6 +75,14 @@ const PUBLISH_WINDOWS: { label: string; startMin: number; endMin: number }[] = [
   { label: "저녁", startMin: 18 * 60, endMin: 22 * 60 },
 ];
 
+// Leave an hour for generation/registration before the final publishing window closes.
+export function publishingRecoveryDeadline(targetDate: string): Date {
+  const day = new Date(`${targetDate}T00:00:00`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || !Number.isFinite(day.getTime()) || ymd(day) !== targetDate) return new Date(NaN);
+  day.setMinutes(Math.max(...PUBLISH_WINDOWS.map((window) => window.endMin)) - 60);
+  return day;
+}
+
 // capacity가 늘어날 때 어느 창에 한 건씩 더 얹을지의 순서(PUBLISH_WINDOWS 인덱스).
 // 하루 6건 = 출근2·점심1·낮1·저녁2 (2026-09-10 결정: 골든타임 4 + 낮 2).
 // capacity가 이 길이를 넘으면 순서를 처음부터 다시 돈다.

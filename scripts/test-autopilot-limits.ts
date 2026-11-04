@@ -22,6 +22,7 @@ import { logOperation } from "../src/lib/operation-log";
 import { backfillPostUrls } from "../src/lib/post-url-backfill";
 import { getRestartSafety } from "../src/lib/restart-safety";
 import type { BlogPostListItem } from "../src/lib/blog-post-list";
+import { MAX_GOAL_ATTEMPTS, beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPublishingGoals } from "../src/lib/publishing-goals";
 
 const now = new Date(2026, 8, 20, 6);
 const immediate = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -203,10 +204,10 @@ function fakeAutopilot(date = now, deferred = false) {
 }
 
 async function finishPending(fake: ReturnType<typeof fakeAutopilot>) {
-  for (let batch = 0; fake.pending.length > 0; batch++) {
-    assert.ok(batch < 10, "dispatcher cannot open replacement backlog");
+  for (let batch = 0; fake.pending.length > 0 || isAutopilotRunning(); batch++) {
+    assert.ok(batch < 2000, "bounded replacement rounds must finish");
     for (const item of [...fake.pending]) item.finish();
-    await immediate();
+    await new Promise<void>((resolve) => setTimeout(resolve, 1));
   }
 }
 
@@ -371,7 +372,7 @@ test("image timeout with both providers active stops dispatch and preserves save
   assert.deepEqual(statuses(ids.slice(4)), Array(5).fill("queued"));
 });
 
-test("ordinary writer/image failures each count once and never replace selected work", async () => {
+test("ordinary writer/image failures are replaced from stock until the daily goal is complete", async () => {
   const ids = Array.from({ length: 9 }, () => topic());
   const fake = fakeAutopilot(now, true);
   const run = runAutopilotOnce(fake.services, now);
@@ -382,13 +383,14 @@ test("ordinary writer/image failures each count once and never replace selected 
   fake.pending.find((item) => item.stage === "images")!.finish("offline image failure");
   await finishPending(fake);
   await run;
-  assert.deepEqual(fake.drafts, ids.slice(0, 6));
-  assert.equal(fake.imageDrafts.length, 5);
-  assert.equal(fake.worker.calls.length, 4);
+  assert.deepEqual(fake.drafts, ids.slice(0, 8));
+  assert.equal(fake.imageDrafts.length, 7);
+  assert.equal(fake.worker.calls.length, 6);
   assert.deepEqual(fake.suggestions, []);
-  assert.deepEqual(statuses(ids.slice(6)), Array(3).fill("queued"));
+  assert.deepEqual(statuses(ids.slice(8)), ["queued"]);
   assert.equal(finalLog().summary.draftFailed, 2);
-  assert.equal(finalLog().summary.drafted, 4);
+  assert.equal(finalLog().summary.drafted, 6);
+  assert.equal(finalLog().summary.shortfall, 0);
 });
 
 test("partial budget shrink skips excess writers but finishes all four eligible image pipelines", async () => {
@@ -736,7 +738,7 @@ test("retries leave out categories that came back empty", async () => {
     return results[excludes.length - 1] ?? { ids: [], allocation: { 리빙: 1 } };
   };
   await runAutopilotOnce(fake.services, now);
-  assert.deepEqual(excludes, [[], ["마음"], ["마음", "부모"], ["마음", "부모", "리빙"]]);
+  assert.deepEqual(excludes, [[], ["마음"], ["마음", "부모"], ["마음", "부모", "리빙"], [], []]);
 });
 
 // 10-09 차곡이: 같은 탈락 키워드가 회차마다 다시 나왔고, 4차는 제외가 전 카테고리를 덮어 LLM 호출 없이 끝났다.
@@ -761,6 +763,8 @@ test("rejected keywords carry into later rounds and an all-excluded round resets
     { exclude: [], avoid: ["낮잠 시간", "서큘레이터"] },
     { exclude: ["마음"], avoid: ["낮잠 시간", "서큘레이터", "백내장초기증상"] },
     { exclude: ["마음"], avoid: ["낮잠 시간", "서큘레이터", "백내장초기증상"] },
+    { exclude: [], avoid: ["낮잠 시간", "서큘레이터", "백내장초기증상"] },
+    { exclude: [], avoid: ["낮잠 시간", "서큘레이터", "백내장초기증상"] },
   ]);
   assert.equal(fake.drafts.length, 1);
 });
@@ -783,7 +787,7 @@ test("a failed suggest call waits and retries within the attempt budget", async 
   assert.equal(fake.drafts.length, 2);
 });
 
-test("suggest errors on every attempt end the stage after four tries", async () => {
+test("persistent suggestion errors stop after four initial tries and one replenishment attempt", async () => {
   Array.from({ length: 4 }, () => ready());
   const fake = fakeAutopilot();
   let calls = 0;
@@ -793,16 +797,18 @@ test("suggest errors on every attempt end the stage after four tries", async () 
     throw new Error("offline suggest failure");
   };
   const result = await runAutopilotOnce(fake.services, now);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
   assert.equal(fake.drafts.length, 0);
   assert.deepEqual(result, { retryable: true });
 });
 
-test("an all-rejected shortfall is not an error and is not retried the same day", async () => {
+test("all-rejected suggestions leave a visible shortfall eligible for same-day retry", async () => {
   Array.from({ length: 4 }, () => ready());
   const fake = fakeAutopilot();
   fake.services.runSuggest = async () => ({ ids: [], allocation: { test: 2 } });
-  assert.deepEqual(await runAutopilotOnce(fake.services, now), { retryable: false });
+  assert.deepEqual(await runAutopilotOnce(fake.services, now), { retryable: true });
+  assert.equal(finalLog().summary.shortfall, 2);
+  assert.equal(listAutopilotRuns(1)[0].status, "failed");
 });
 
 test("array results from older suggest callers still work without exclusions", async () => {
@@ -814,7 +820,38 @@ test("array results from older suggest callers still work without exclusions", a
     return [];
   };
   await runAutopilotOnce(fake.services, now);
-  assert.deepEqual(excludes, [[], [], [], []]);
+  assert.deepEqual(excludes, [[], [], [], [], [], []]);
+});
+
+test("a new suggestion replaces a failed writer without exceeding the target day", async () => {
+  setSetting("daily_publish_count", "2");
+  ready();
+  const broken = topic();
+  const fake = fakeAutopilot();
+  const write = fake.services.startDraftGeneration;
+  fake.services.startDraftGeneration = (id) => {
+    if (id !== broken) return write(id);
+    const job = getOrCreateJob(`draft:${id}`, "draft").job;
+    emitFinal(job, "error", "error", { message: "writer unavailable for this topic" });
+    return { ok: true, job, created: true };
+  };
+  const result = await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.suggestions, [1]);
+  assert.equal(fake.worker.calls.length, 2);
+  assert.equal(finalLog().summary.shortfall, 0);
+  assert.deepEqual(statuses([broken]), ["queued"]);
+  assert.deepEqual(result, { retryable: false });
+});
+
+test("unverified registrations consume capacity but never count as confirmed fulfillment", async () => {
+  for (let i = 0; i < 6; i++) schedule(scope().targetDate, "submitted_unverified", 7 + i);
+  const fake = fakeAutopilot();
+  assert.deepEqual(await runAutopilotOnce(fake.services, now), { retryable: false });
+  assert.deepEqual(fake.suggestions, []);
+  assert.equal(fake.worker.calls.length, 0);
+  assert.equal(finalLog().summary.confirmed, 0);
+  assert.equal(finalLog().summary.shortfall, 6);
+  assert.equal(listAutopilotRuns(1)[0].status, "failed");
 });
 
 test("manual additions during suggestion are not adopted by AUTO", async () => {
@@ -1097,9 +1134,10 @@ test("failed recovery attempts stay within the initial budget and stop new work 
   assert.equal(fake.drafts.length, 0);
   assert.equal(fake.worker.calls.length, 0);
   assert.deepEqual(statuses(saved.map((row) => row.id)), Array(9).fill("review"));
+  assert.equal(listPublishingGoals()[0].state, "blocked");
 });
 
-test("failed NEW generation never opens replacement work or drains remaining queued backlog", async () => {
+test("persistent new image failures trip the outage breaker before replacement rounds and retain remaining backlog", async () => {
   setSetting("daily_publish_count", "2");
   const ids = Array.from({ length: 9 }, () => topic());
   const fake = fakeAutopilot();
@@ -1109,12 +1147,15 @@ test("failed NEW generation never opens replacement work or drains remaining que
     emitFinal(job, "error", "error", { message: "offline new image failure" });
     return { ok: true, job, created: true };
   };
-  await runAutopilotOnce(fake.services, now);
-  assert.deepEqual(fake.drafts, ids.slice(0, 2));
-  assert.equal(fake.imageDrafts.length, 2);
+  const result = await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(fake.drafts, ids.slice(0, fake.drafts.length));
+  assert.ok(fake.drafts.length <= 4, `drafts after outage: ${fake.drafts.length}`);
+  assert.equal(fake.imageDrafts.length, fake.drafts.length);
   assert.deepEqual(fake.suggestions, []);
+  assert.equal(result?.retryable, false);
   assert.deepEqual(fake.worker.calls, []);
-  assert.deepEqual(statuses(ids.slice(2)), Array(7).fill("queued"));
+  assert.deepEqual(statuses(ids.slice(6)), Array(3).fill("queued"));
+  assert.equal(finalLog().summary.shortfall, 2);
 });
 
 test("default suggestion request sends exact {total: need}, not weighted per-category count", async () => {
@@ -1483,4 +1524,102 @@ test("restart notice names running work and runs about to start", () => {
   } finally {
     releaseNaverOperation(lease);
   }
+});
+
+test("durable recovery crosses midnight and fills the original publishing date only", async () => {
+  const late = new Date(2026, 8, 20, 23, 50);
+  mock.timers.setTime(late.getTime());
+  setSetting("daily_publish_count", "2");
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_last_run_date", "2026-09-20");
+  ready();
+  const initial = fakeAutopilot(late);
+  initial.services.runSuggest = async () => [];
+  await runAutopilotOnce(initial.services, late);
+  assert.equal(listPublishingGoals()[0].state, "pending");
+  assert.equal(listPublishingGoals()[0].shortfall, 1);
+  const restartNotice = getRestartSafety(late);
+  assert.ok(restartNotice.upcoming.some((item) => item.at === "00:20" && item.inMinutes === 30));
+  const afterMidnight = new Date(2026, 8, 21, 0, 25);
+  mock.timers.setTime(afterMidnight.getTime());
+  const recovery = fakeAutopilot(afterMidnight);
+  await tickAutopilot((options) => runAutopilotOnce(recovery.services, afterMidnight, options));
+  assert.equal(recovery.publishScopes[0].targetDate, "2026-09-21");
+  assert.deepEqual(recovery.suggestions, [1]);
+  assert.equal(listPublishingGoals()[0].state, "fulfilled");
+  assert.equal(listPublishingGoals()[0].confirmed, 2);
+  assert.equal(schedules().length, 2);
+});
+
+test("unfinished durable goal resumes after restart, then stops when fulfilled", async () => {
+  setSetting("daily_publish_count", "2");
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_last_run_date", "2026-09-20");
+  beginPublishingGoal("2026-09-21", 2);
+  const fake = fakeAutopilot();
+  const run = (options?: { targetDate?: string }) => runAutopilotOnce(fake.services, now, options);
+  await tickAutopilot(run);
+  assert.equal(listPublishingGoals()[0].state, "fulfilled");
+  assert.equal(listPublishingGoals()[0].attempts, 2);
+  await tickAutopilot(run);
+  assert.equal(fake.worker.calls.length, 2);
+});
+
+test("durable failures retry twice after the first run, then block the date instead of looping", () => {
+  for (let i = 0; i < 2; i++) {
+    beginPublishingGoal("2026-09-21", 6);
+    finishPublishingGoal("2026-09-21", 4, true, "generation failed");
+  }
+  const goal = listPublishingGoals()[0];
+  assert.equal(goal.shortfall, 2);
+  assert.equal(goal.state, "pending");
+  assert.equal(goal.nextAttemptAt, now.getTime() + 60 * 60_000);
+  assert.equal(duePublishingGoal(new Date(now.getTime() + 60_000)), null);
+  assert.equal(duePublishingGoal(new Date(now.getTime() + 60 * 60_000))?.targetDate, "2026-09-21");
+  beginPublishingGoal("2026-09-21", 6);
+  finishPublishingGoal("2026-09-21", 4, true, "generation failed");
+  // 10-16~20: 상한 없이 3시간마다 돌아 날짜 둘이 번갈아 하루 14회 실행됐다.
+  assert.equal(listPublishingGoals()[0].attempts, MAX_GOAL_ATTEMPTS);
+  assert.equal(listPublishingGoals()[0].state, "blocked");
+  assert.equal(listPublishingGoals()[0].nextAttemptAt, null);
+  assert.match(listPublishingGoals()[0].reason ?? "", /더 재시도하지 않습니다/);
+  assert.equal(duePublishingGoal(new Date(now.getTime() + 24 * 60 * 60_000)), null);
+  assert.equal(listPublishingGoals()[0].shortfall, 2);
+});
+
+test("a goal still expires explicitly at the deadline before its attempts run out", () => {
+  beginPublishingGoal("2026-09-21", 6);
+  finishPublishingGoal("2026-09-21", 4, true, "generation failed");
+  assert.equal(duePublishingGoal(new Date(2026, 8, 21, 21)), null);
+  assert.equal(listPublishingGoals()[0].state, "expired");
+});
+
+test("disabled automation and blocked registration goals never auto-resume", async () => {
+  beginPublishingGoal("2026-09-21", 6);
+  let calls = 0;
+  await tickAutopilot(async () => { calls++; });
+  assert.equal(calls, 0);
+  finishPublishingGoal("2026-09-21", 3, false, "등록 결과 확인 필요");
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_last_run_date", "2026-09-20");
+  await tickAutopilot(async () => { calls++; });
+  assert.equal(calls, 0);
+  assert.equal(listPublishingGoals()[0].state, "blocked");
+  assert.ok(getAutopilotPreview(now).warnings.some((warning) => warning.includes("등록 결과 확인 필요")));
+});
+
+test("unexpected recovery errors leave a delayed goal rather than a one-minute loop", async () => {
+  setSetting("autopilot_enabled", "true");
+  setSetting("autopilot_last_run_date", "2026-09-20");
+  beginPublishingGoal("2026-09-21", 6);
+  await assert.rejects(tickAutopilot(async () => { throw new Error("offline interruption"); }), /offline interruption/);
+  assert.equal(listPublishingGoals()[0].state, "pending");
+  assert.equal(duePublishingGoal(), null);
+  let calls = 0;
+  await tickAutopilot(async () => { calls++; });
+  assert.equal(calls, 0);
+  assert.throws(() => beginPublishingGoal("2026-02-31", 6), RangeError);
+  mock.timers.setTime(now.getTime() + 30 * 60_000);
+  await assert.rejects(tickAutopilot(async () => { throw new Error("before goal checkpoint"); }), /before goal checkpoint/);
+  assert.equal(duePublishingGoal(), null, "failure before beginPublishingGoal must also move the due time forward");
 });

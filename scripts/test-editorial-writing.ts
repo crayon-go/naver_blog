@@ -75,7 +75,7 @@ test("unmarked topics retain ordinary prompts and fallback even during the focus
     assert.deepEqual(buildFallbackStudioCandidates({ ...context, editorialBrief }), buildFallbackStudioCandidates(context));
   }
   assert.ok(baselineBody.includes(experience));
-  assert.ok(baselineStudio.includes("lead에는 화자의 1인칭 직접 경험"));
+  assert.ok(baselineStudio.includes("화자의 직접 경험은 만들지 마세요"));
   assert.ok(!baselineBody.includes("[편집 안전 우선 계약]"));
   assert.ok(!baselineStudio.includes("[편집 안전 우선 계약]"));
 });

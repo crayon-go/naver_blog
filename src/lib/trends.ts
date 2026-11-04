@@ -10,6 +10,7 @@
 import { db } from "./db";
 import { attachNaverActivityLog } from "./naver-activity-log";
 import { chromiumLaunchOptions, desktopContextOptions } from "./browser-ua";
+import { fetchLiveTrends } from "./live-trends";
 
 const FETCH_TIMEOUT = 10_000;
 
@@ -45,8 +46,9 @@ export async function getTrends(force: boolean): Promise<TrendsBundle> {
     fetchDatalabCategoryRanks(),
     fetchNaverHealthTrend(),
     fetchGoogleRelated(),
+    fetchLiveTrends(),
   ]);
-  const sources = ["datalab-category", "datalab-trend", "google-related"] as const;
+  const sources = ["datalab-category", "datalab-trend", "google-related", "google-live-rss"] as const;
   results.forEach((r, i) => {
     if (r.status === "fulfilled") all.push(...r.value);
     else
@@ -103,10 +105,11 @@ async function fetchDatalabCategoryRanks(): Promise<TrendItem[]> {
     });
     await page.waitForTimeout(1500);
 
-    // 최근 30일
+    // 최근 완료된 7일: 지난 명절 쇼핑어가 한 달 동안 추천을 지배하지 않게 한다.
     const today = new Date();
+    today.setDate(today.getDate() - 1);
     const start = new Date(today);
-    start.setDate(today.getDate() - 30);
+    start.setDate(today.getDate() - 6);
     const fmt = (d: Date) => d.toISOString().slice(0, 10);
 
     const out: TrendItem[] = [];
@@ -202,17 +205,21 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
 // =====================================================================
 // 3) Google Trends relatedQueries — 건강 seed의 급상승 연관어
 // =====================================================================
-const GOOGLE_SEEDS = ["건강", "효능", "다이어트", "영양제"];
+const GOOGLE_SEEDS = ["건강검진", "식품", "생활", "수면", "돌봄", "청소", "제철", "난방"];
 
 async function fetchGoogleRelated(): Promise<TrendItem[]> {
   const lib = await import("google-trends-api");
   const relatedQueries = (lib.default as unknown as {
-    relatedQueries(opts: { keyword: string; geo: string }): Promise<string>;
+    relatedQueries(opts: { keyword: string; geo: string; startTime: Date; endTime: Date; timeout: number }): Promise<string>;
   }).relatedQueries;
   const out: TrendItem[] = [];
-  for (const seed of GOOGLE_SEEDS) {
+  let failures = 0;
+  const day = Math.floor(Date.now() / 86_400_000);
+  const seeds = Array.from({ length: 4 }, (_, i) => GOOGLE_SEEDS[(day + i) % GOOGLE_SEEDS.length]);
+  for (const seed of seeds) {
     try {
-      const raw = await relatedQueries({ keyword: seed, geo: "KR" });
+      const endTime = new Date();
+      const raw = await relatedQueries({ keyword: seed, geo: "KR", startTime: new Date(endTime.getTime() - 30 * 86_400_000), endTime, timeout: FETCH_TIMEOUT });
       const data = JSON.parse(raw) as {
         default?: {
           rankedList?: { rankedKeyword?: { query?: string; value?: number }[] }[];
@@ -220,13 +227,15 @@ async function fetchGoogleRelated(): Promise<TrendItem[]> {
       };
       // rankedList[1] = rising(급상승). 없으면 [0] = top.
       const lists = data.default?.rankedList ?? [];
-      const rising = lists[1]?.rankedKeyword ?? lists[0]?.rankedKeyword ?? [];
+      const isRising = Boolean(lists[1]?.rankedKeyword?.length);
+      const rising = isRising ? lists[1]!.rankedKeyword! : lists[0]?.rankedKeyword ?? [];
       for (const k of rising.slice(0, 8)) {
-        if (k.query) out.push({ source: "google", text: k.query, meta: `"${seed}" 연관 급상승` });
+        if (k.query) out.push({ source: "google", text: k.query, meta: `"${seed}" 최근 30일 연관 ${isRising ? "급상승" : "인기(상승 여부 미확인)"}` });
       }
     } catch {
-      // seed 하나 실패는 무시
+      failures++;
     }
   }
+  if (failures === seeds.length) throw new Error("Google 연관어 전체 조회 실패");
   return out;
 }

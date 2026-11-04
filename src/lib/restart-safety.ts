@@ -51,7 +51,11 @@ export function getRestartSafety(now: Date = new Date()): RestartSafety {
       const autopilot = getAutopilotStatusRow();
       if (autopilot.enabled && autopilot.lastRunDate !== today) addUpcoming(`${account.label} 자동 운전`, autopilot.hour * 60);
       const retryAt = autopilot.enabled ? pendingAutopilotRetryAt(today) : null;
-      if (retryAt) addUpcoming(`${account.label} 자동 운전 재시도`, Math.max(nowMinutes, retryAt.getHours() * 60 + retryAt.getMinutes()));
+      if (retryAt) {
+        const inMinutes = Math.max(0, Math.ceil((retryAt.getTime() - now.getTime()) / 60_000));
+        if (inMinutes <= UPCOMING_WINDOW_MIN) upcoming.push({ label: `${account.label} 자동 운전 재시도`,
+          at: hhmm(retryAt.getHours() * 60 + retryAt.getMinutes()), inMinutes });
+      }
       for (const view of listScheduleViews(now)) {
         if (!view.enabled || view.lastRunDate === today || view.today.rest) continue;
         const [h, m] = (view.today.plannedAt ?? hhmm(view.hour * 60 + view.minute)).split(":").map(Number);

@@ -1,8 +1,8 @@
-// AUTO fills only the next eligible publishing day, respecting the weekly rest day.
+// AUTO fills one publishing day per run. Routine runs choose the next eligible day;
+// durable recovery retains the original date, including after midnight/restart.
 // Existing schedules consume that day's budget. Select ready stock first, then
 // saved incomplete drafts, then queued topics; suggest only the remaining deficit.
-// Failed saved-image recovery releases stock capacity; new-generation failures
-// do not trigger further replacements or drain backlog in the same run.
+// Failed generation releases capacity for bounded replacement rounds before registration.
 // Independent owned draft/image queues feed scoped promotion/planning/registration.
 //
 // 이웃 하트·댓글·신청 자동화는 여기서 다루지 않는다 — 자동화별 스케줄
@@ -10,9 +10,9 @@
 //
 // 실행 모델:
 //   - instrumentation.ts register()가 startAutopilotTicker()로 1분 간격 tick 시작(프로세스당 1개).
-//   - tick마다 enabled면, 설정 시각이 지났고 오늘 아직 안 돌았으면 runAutopilotOnce 1회 실행.
+//   - tick마다 enabled면 미달 목표의 예정된 보충을 확인하고, 정기 실행은 설정 시각 뒤 하루 1회 실행.
 //     단 설정 시각에 서버가 꺼져 있었으면 켠 뒤 뒤늦게 돌리지 않고 오늘은 건너뛴다(2026-09-25, ticker-boot).
-//   - last_run_date를 시작 시점에 기록 → 실패해도 같은 날 무한 재시도하지 않는다.
+//   - last_run_date는 정기 실행 중복 방지용. 미달 목표는 날짜별 기록과 지연·기한을 적용한다.
 //
 // 글 준비(prepare, 2026-09-25): 헤더 '새 글 준비' 버튼이 같은 파이프라인을 예약 등록 직전까지만
 // 돌린다(④ 생략). 사람은 결과를 보고 '예약 등록'만 누른다. 2026-09-27부터 날짜 몫(하루 발행 설정)이
@@ -27,7 +27,7 @@ import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
 import { nextPublishingDate, restDaysAhead } from "./scheduler";
-import { publishDayBudget, type PublishScope } from "./publish-scope";
+import { publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-state";
 import { SUGGEST_CATEGORIES, categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
@@ -38,6 +38,7 @@ import { currentNaverBlocker, naverConflictLabel } from "./naver-operation-lock"
 import { missedWhileServerDown } from "./ticker-boot";
 import { currentAccountKey, forEachAccount } from "./account-context";
 import { RUN_TRIGGER_HEADER, currentRunTrigger } from "./run-trigger";
+import { beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPublishingGoals } from "./publishing-goals";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -106,8 +107,11 @@ function readRetry(): AutopilotRetry | null {
   }
 }
 
-/** 오늘 남은 같은 날 재시도 시각 — 재시작 안내가 '곧 시작할 작업'으로 보여준다. */
+/** 가장 가까운 미달 목표 재시도 시각. 구형 같은 날 재시도 기록도 읽는다. */
 export function pendingAutopilotRetryAt(today: string): Date | null {
+  const goal = listPublishingGoals().filter((item) => item.state === "pending" && item.nextAttemptAt != null)
+    .sort((a, b) => a.nextAttemptAt! - b.nextAttemptAt!)[0];
+  if (goal) return new Date(goal.nextAttemptAt!);
   const retry = readRetry();
   return retry?.date === today && retry.at != null ? new Date(retry.at) : null;
 }
@@ -172,6 +176,7 @@ const AUTOPILOT_SUMMARY_LABELS: [key: string, label: string][] = [
   ["publishFailed", "예약 실패"],
   ["unallocated", "미배정"],
   ["publishUnattempted", "예약 미시도"],
+  ["shortfall", "목표 부족"],
 ];
 
 function autopilotSummaryNote(detail: Record<string, unknown>): string | null {
@@ -214,8 +219,9 @@ export function listAutopilotRuns(limit = 5): NeighborRunEntry[] {
     const note = autopilotSummaryNote(detail);
     return {
       id: row.id,
-      // warn = 일부 단계 실패지만 완주는 했다 — note에 사유가 붙으니 완료로 분류.
-      status: row.status === "failed" ? "failed" : row.status === "cancelled" ? "cancelled" : "success",
+      // Recovered intermediate failures may complete, but unmet daily goals must not look successful.
+      status: row.status === "cancelled" ? "cancelled" : row.status === "failed" || Number((detail.summary as Record<string, unknown> | undefined)?.shortfall) > 0
+        ? "failed" : "success",
       message: row.message,
       startedAt: typeof detail.startedAt === "string" ? detail.startedAt : null,
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,
@@ -265,7 +271,7 @@ export function getAutopilotRunLog(id: number): NeighborRunLog | null {
     )
     .get(id) as { status: string; detail: string | null } | undefined;
   if (!row) return null;
-  let detail: { startedAt?: unknown; endedAt?: unknown } = {};
+  let detail: { startedAt?: unknown; endedAt?: unknown; summary?: { shortfall?: number } } = {};
   try {
     detail = row.detail ? (JSON.parse(row.detail) as typeof detail) : {};
   } catch {
@@ -273,7 +279,7 @@ export function getAutopilotRunLog(id: number): NeighborRunLog | null {
   }
   const startedAt = typeof detail.startedAt === "string" ? detail.startedAt : null;
   const endedAt = typeof detail.endedAt === "string" ? detail.endedAt : null;
-  const status: NeighborRunLog["status"] = row.status === "failed" ? "failed" : row.status === "cancelled" ? "cancelled" : "success";
+  const status: NeighborRunLog["status"] = row.status === "cancelled" ? "cancelled" : row.status === "failed" || (detail.summary?.shortfall ?? 0) > 0 ? "failed" : "success";
   if (!startedAt) return { status, lines: [] };
   return { status, lines: listOperationsBetween(kinds, startedAt, endedAt).map(operationLine) };
 }
@@ -347,6 +353,9 @@ export function getAutopilotPreview(now: Date = new Date()): AutopilotPreview {
     .all() as { qualityReport: string | null }[];
   const lowQualityReview = qualityRows.filter((row) => isLowQualityReport(row.qualityReport)).length;
   const warnings: string[] = [];
+  for (const goal of listPublishingGoals().filter((item) => item.shortfall > 0).slice(0, 3)) {
+    warnings.push(`${goal.targetDate} 예약 확인 ${goal.confirmed}/${goal.dailyLimit}건 — ${goal.state === "expired" ? "예약 기한 경과" : goal.state === "blocked" ? goal.reason ?? "확인 필요" : "부족분 보충 대기"}${goal.nextAttemptAt ? ` · 다음 시도 ${new Date(goal.nextAttemptAt).toLocaleString("ko-KR")}` : ""}`);
+  }
   const plan: AutopilotPlanStep[] = [];
   const resumable = pending.filter((topic) =>
     topic.status !== "drafting" &&
@@ -588,9 +597,30 @@ function todayLocal(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-export async function tickAutopilot(run: () => Promise<AutopilotRunResult> = () => runAutopilotOnce()) {
+export async function tickAutopilot(run: (options?: { targetDate?: string }) => Promise<AutopilotRunResult> = (options) => runAutopilotOnce(undefined, new Date(), options)) {
   const cfg = getAutopilotConfig();
   if (!cfg.enabled) return;
+
+  if (isAutopilotRunning()) return;
+  const goal = duePublishingGoal();
+  if (goal) {
+    // Legacy same-day retry must not fire again after the durable date-scoped recovery.
+    setSetting(KEYS.retry, "");
+    setSetting(KEYS.openRunDate, "");
+    logOperation({ kind: "publish", status: "progress",
+      message: `미달 목표 이어서 처리 — ${goal.targetDate} 예약 ${goal.confirmed}/${goal.dailyLimit}건 (누적 실행 ${goal.attempts}회)` });
+    runState().running = true;
+    try { await run({ targetDate: goal.targetDate }); }
+    finally {
+      runState().running = false;
+      // Even an unexpected throw must leave a delayed retry, not a hot one-minute loop.
+      const unfinished = listPublishingGoals().find((item) => item.targetDate === goal.targetDate);
+      if (unfinished && (unfinished.state === "running" || (unfinished.state === "pending" && unfinished.nextAttemptAt != null && unfinished.nextAttemptAt <= Date.now()))) {
+        finishPublishingGoal(goal.targetDate, unfinished.confirmed, true, "실행이 중간에 끝나 다음 시도에서 확인합니다.");
+      }
+    }
+    return;
+  }
 
   const today = todayLocal();
   if (getRaw(KEYS.lastRunDate) === today) {
@@ -681,7 +711,7 @@ const SUGGEST_RETRY_DELAY_MS = 60_000;
 // prepare 모드는 대상 날짜 없이 카테고리별 재고를 채우고 ④ 예약 등록을 건너뛴다.
 export async function runAutopilotOnce(services: AutopilotServices = {
   startDraftGeneration, startImageGeneration, waitForGenerationJob, runSuggest, runPublishViaJob,
-}, now: Date = new Date(), options: { mode?: AutopilotMode } = {}): Promise<{ retryable: boolean } | undefined> {
+}, now: Date = new Date(), options: { mode?: AutopilotMode; targetDate?: string } = {}): Promise<{ retryable: boolean } | undefined> {
   if (runState().executing) return;
   const mode = options.mode ?? "full";
   const label = mode === "prepare" ? "글 준비" : "자동 운전";
@@ -693,13 +723,16 @@ export async function runAutopilotOnce(services: AutopilotServices = {
   const generation: GenerationRun = { paused: false, jobs: new Set<Job>(), leases: new Set<DraftImageLease>() };
   try {
     // 자동 운전은 대상 날짜의 남은 몫까지, 글 준비는 카테고리별 목표로 이미 잘라 둔 선택 전부를 다룬다.
-    const dayPlan = mode === "full" ? computeSuggestNeed(now) : null;
+    const dayPlan = mode === "full" ? computeSuggestNeed(now, options.targetDate) : null;
+    if (dayPlan) beginPublishingGoal(dayPlan.scope.targetDate, dayPlan.scope.dailyLimit);
     let selected = dayPlan ? dayPlan.selected : computePrepareNeed().selected;
     const selection: { topicIds: number[] } = dayPlan?.scope ?? { topicIds: selected.map((topic) => topic.id) };
     const admitted = () => dayPlan
       ? selection.topicIds.slice(0, publishDayBudget(dayPlan.scope).newRemaining)
       : selection.topicIds;
     const excludedIds = new Set<number>();
+    const initialStockIds = new Set(rankedStock().map((topic) => topic.id));
+    const avoided = new Set<string>();
     runState().startedAt = startedAtMs;
     logOperation({
       kind: "publish",
@@ -710,10 +743,11 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       detail: { jobKind: "autopilot", mode, startedAt: new Date(startedAtMs).toISOString() },
     });
     let hasFailures = false;
-    // 추천·초안·이미지(모델 호출) 단계의 오류 — 같은 날 재시도 판정용. 다른 작업 양보·후보 전량 탈락은 넣지 않는다.
+    // 추천 부족·초안·이미지 오류는 같은 날 재시도 대상. 사용자 중지·등록 실패는 별도로 처리한다.
     let generationErrored = false;
+    let publishErrored = false;
     // 종료 로그에 남길 단계별 개수 — 현황 패널의 "개수" 표기 원천.
-    const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0, unallocated: 0, publishUnattempted: 0 };
+    const counts = { suggested: 0, drafted: 0, draftFailed: 0, promoted: 0, published: 0, publishFailed: 0, unallocated: 0, publishUnattempted: 0, shortfall: 0, confirmed: 0 };
 
     if (dayPlan) generation.draftBudget = autopilotDraftBudget(getSettings().daily_publish_count);
 
@@ -759,7 +793,6 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         typeof need === "number" ? need : Object.values(need).reduce((sum, n) => sum + n, 0);
       const exhausted = new Set<string>();
       // 앞 회차 탈락 키워드는 매 회차 넘긴다 — 모델이 같은 후보를 다시 내 같은 게이트에 걸리던 것(10-09 차곡이).
-      const avoided = new Set<string>();
       let exclusionsReset = false;
       for (let attempt = 1; attempt <= 4; attempt++) {
         const need = shortfall();
@@ -804,6 +837,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       const missing = shortCount(shortfall());
       if (!generation.paused && missing > 0) {
         hasFailures = true;
+        generationErrored = true;
         logOperation({
           kind: "publish",
           status: "warn",
@@ -843,6 +877,53 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     await drainOwnedGeneration(generation);
     stageElapsedMs.generationDrain = Date.now() - stageStarted;
 
+    // Count finished stock, not attempts. Keep successful output and replace only
+    // missing slots, at most twice; never retry the same broken topic in this run.
+    stageStarted = Date.now();
+    if (dayPlan && generationErrored && !generation.paused && !stopRequested()) {
+      const attempted = new Set([...excludedIds, ...selection.topicIds]);
+      try {
+        for (let round = 1; round <= 2; round++) {
+          selected = loadPendingTopics().filter((topic) => selection.topicIds.includes(topic.id) &&
+            topic.status !== "drafting" && reviewCompletionIssues(topic.id).length === 0);
+          const need = Math.max(0, publishDayBudget(dayPlan.scope).newRemaining - selected.length);
+          selection.topicIds = selected.map((topic) => topic.id);
+          if (!need || !canLaunchGeneration(generation)) break;
+          let replacements = rankedStock().filter((topic) => initialStockIds.has(topic.id) && !attempted.has(topic.id)).slice(0, need);
+          let suggestionFailed = false;
+          if (replacements.length < need) {
+            try {
+              const result = await services.runSuggest(need - replacements.length, [], [...avoided].slice(-200));
+              if (!Array.isArray(result)) for (const keyword of result.rejectedKeywords ?? []) avoided.add(keyword);
+              const ids = Array.isArray(result) ? result : result.ids;
+              const added = loadPendingTopics().filter((topic) => ids.includes(topic.id) && !attempted.has(topic.id) &&
+                !replacements.some((item) => item.id === topic.id) && topic.status === "queued")
+                .slice(0, need - replacements.length);
+              counts.suggested += added.length;
+              replacements = [...replacements, ...added];
+            } catch (err) {
+              suggestionFailed = hasFailures = generationErrored = true;
+              logFail("대체 주제 추천", err);
+            }
+          }
+          for (const topic of replacements) attempted.add(topic.id);
+          selection.topicIds = [...selected, ...replacements].map((topic) => topic.id);
+          logOperation({ kind: "publish", status: "progress",
+            message: `완성 수량 보충 ${round}/2 — ${dayPlan.scope.targetDate} 부족 ${need}건, 대체 주제 ${replacements.length}건` });
+          const result = await generateSelectedTopics(services, replacements, generation, admitted);
+          counts.drafted += result.total - result.failed;
+          counts.draftFailed += result.failed;
+          if (result.failed) hasFailures = generationErrored = true;
+          await drainOwnedGeneration(generation);
+          if (generation.paused || stopRequested() || suggestionFailed) break;
+        }
+      } catch (err) {
+        hasFailures = generationErrored = true;
+        logFail("완성 수량 보충", err);
+      }
+    }
+    stageElapsedMs.replenishment = Date.now() - stageStarted;
+
     // ③ 제목·본문·필수 이미지가 준비된 글만 review → review_done 승격.
     stageStarted = Date.now();
     selection.topicIds = admitted();
@@ -881,14 +962,25 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       counts.publishFailed = summary.failed;
       counts.unallocated = summary.unallocated ?? 0;
       counts.publishUnattempted = Math.max(0, summary.total - summary.success - summary.failed);
-      if (summary.failed > 0 || counts.unallocated > 0 || counts.publishUnattempted > 0) hasFailures = true;
+      if (summary.failed > 0 || counts.unallocated > 0 || counts.publishUnattempted > 0) hasFailures = publishErrored = true;
     } catch (err) {
       hasFailures = true;
+      publishErrored = true;
       logFail("예약발행", err);
     }
     stageElapsedMs.registration = Date.now() - stageStarted;
 
     const stopped = stopRequested();
+    if (dayPlan) {
+      const [start, end] = publishDayBounds(dayPlan.scope);
+      counts.confirmed = (db().prepare(`SELECT COUNT(*) AS n FROM publish_schedules
+        WHERE scheduled_at >= ? AND scheduled_at < ? AND status = 'submitted'`).get(start, end) as { n: number }).n;
+      counts.shortfall = Math.max(0, dayPlan.scope.dailyLimit - counts.confirmed);
+    }
+    if (counts.shortfall > 0) hasFailures = true;
+    if (dayPlan) finishPublishingGoal(dayPlan.scope.targetDate, counts.confirmed,
+      !stopped && !publishErrored && !generation.halted && publishDayBudget(dayPlan.scope).remoteRemaining > 0,
+      stopped ? "사용자가 중지했습니다." : publishErrored ? "예약 등록 이력 확인이 필요합니다." : generation.halted ?? "생성 부족 또는 예약 결과 미확인");
     const doneMessage = dayPlan
       ? counts.suggested + counts.drafted + counts.published === 0 && publishDayBudget(dayPlan.scope).remoteRemaining === 0
         ? `자동 운전 종료 — ${dayPlan.scope.targetDate} 몫 ${dayPlan.scope.dailyLimit}건이 이미 예약돼 있어 할 일이 없었습니다`
@@ -897,7 +989,9 @@ export async function runAutopilotOnce(services: AutopilotServices = {
     logOperation({
       kind: "publish",
       status: stopped ? "cancelled" : hasFailures ? "warn" : "success",
-      message: stopped ? `${label} 중지됨(사용자 요청)` : hasFailures ? `${label} 종료(일부 단계 실패) — 준비 ${selection.topicIds.length}건` : doneMessage,
+      message: stopped ? `${label} 중지됨(사용자 요청)` : counts.shortfall > 0 && dayPlan
+        ? `${label} 목표 미달 — ${dayPlan.scope.targetDate} 예약 확인 ${counts.confirmed}/${dayPlan.scope.dailyLimit}건 · 부족/미확인 ${counts.shortfall}건`
+        : hasFailures ? `${label} 종료(일부 단계 실패) — 준비 ${selection.topicIds.length}건` : doneMessage,
       // 현황 패널이 읽는 실행 스탬프 — 시각·소요시간·단계별 개수 (listAutopilotRuns).
       detail: {
         jobKind: "autopilot",
@@ -905,12 +999,12 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         startedAt: new Date(startedAtMs).toISOString(),
         endedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
-        ...(dayPlan ? { targetDate: dayPlan.scope.targetDate } : { perCategory: PREPARE_PER_CATEGORY }),
+        ...(dayPlan ? { targetDate: dayPlan.scope.targetDate, dailyTarget: dayPlan.scope.dailyLimit } : { perCategory: PREPARE_PER_CATEGORY }),
         stageElapsedMs,
         summary: counts,
       },
     });
-    return { retryable: !!dayPlan && !stopped && generationErrored && !generation.halted && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
+    return { retryable: !!dayPlan && !stopped && !publishErrored && generationErrored && !generation.halted && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
   } finally {
     await drainOwnedGeneration(generation);
     runState().executing = false;
@@ -937,9 +1031,9 @@ function logFail(stage: string, err: unknown) {
 // ---------------------------------------------------------------------
 
 // One fixed day and selection are shared by preview and execution.
-function computeSuggestNeed(now: Date = new Date()) {
+function computeSuggestNeed(now: Date = new Date(), targetDate = nextPublishingDate(now)) {
   const daily = getSettings().daily_publish_count;
-  const scope: PublishScope = { targetDate: nextPublishingDate(now), dailyLimit: daily, topicIds: [] };
+  const scope: PublishScope = { targetDate, dailyLimit: daily, topicIds: [] };
   const budget = publishDayBudget(scope);
   const selected = rankedStock().slice(0, budget.newRemaining);
   scope.topicIds = selected.map((topic) => topic.id);
@@ -1058,6 +1152,8 @@ async function runSuggest(
     skipped?: string;
     dedupeRejected?: SuggestRejected[];
     usage?: Record<string, unknown>;
+    demandPolicy?: { preferred: number; reserve: number; supplemented: number };
+    sources?: { trends_count: number; trend_errors: { source: string; message: string }[] };
   };
   const added = data.added ?? 0;
   const excludedNote = (excludeCategories.length ? ` (앞 회차 전량 탈락 제외: ${excludeCategories.map(shortCategory).join(", ")})` : "") +
@@ -1071,6 +1167,8 @@ async function runSuggest(
     detail: {
       allocation: data.allocation ?? null,
       usage: data.usage ?? null,
+      demandPolicy: data.demandPolicy ?? null,
+      sources: data.sources ?? null,
       excludeCategories,
       rejected: (data.dedupeRejected ?? []).map(({ keyword, title, category, against, reason, monthlyVolume }) =>
         ({ keyword: keyword || title, category, against, reason, monthlyVolume })),

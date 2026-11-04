@@ -3514,24 +3514,25 @@ function testBlueprintContentQuality() {
   const blueprint = { experienceArchetype: "실패후조정", structureArchetype: structure };
   const goodBody = blueprintQualityBody();
   const good = analyzeDraftQuality({ title: "실패 뒤 조정한 기록", keyword: "조정 기록", bodyMd: goodBody, blueprint });
-  for (const label of ["소제목 구조", "시각적 호흡", "경험 구성", "체크리스트 계약", "마무리 계약"]) {
+  for (const label of ["소제목 구조", "시각적 호흡", "체크리스트 계약", "마무리 계약"]) {
     assert.equal(good.checks.find((check) => check.label === label)?.status, "good", `${label} must be good`);
   }
+  assert.equal(good.checks.find((check) => check.label === "경험 구성")?.status, "warn", "claimed experience needs a real record");
 
   const warnBody = goodBody
     .replace(/\n## 다시 확인한 차이[\s\S]*?:::quote\n전후를 같은 기준으로 봤습니다\.\n:::\n/, "\n")
     .replace("- 한 조건만 변경\n", "");
   const warn = analyzeDraftQuality({ title: "실패 뒤 조정한 기록", keyword: "조정 기록", bodyMd: warnBody, blueprint });
-  assert.equal(warn.checks.find((check) => check.label === "소제목 구조")?.status, "bad");
-  assert.equal(warn.checks.find((check) => check.label === "시각적 호흡")?.status, "bad");
-  assert.equal(warn.checks.find((check) => check.label === "체크리스트 계약")?.status, "bad");
+  assert.equal(warn.checks.find((check) => check.label === "소제목 구조")?.status, "warn");
+  assert.equal(warn.checks.find((check) => check.label === "시각적 호흡")?.status, "warn");
+  assert.equal(warn.checks.find((check) => check.label === "체크리스트 계약")?.status, "warn");
   const fakeQuote = analyzeDraftQuality({
     title: "실패 뒤 조정한 기록",
     keyword: "조정 기록",
     bodyMd: goodBody.replace(":::quote\n", ":::quoteX\n"),
     blueprint,
   });
-  assert.equal(fakeQuote.checks.find((check) => check.label === "시각적 호흡")?.status, "bad");
+  assert.equal(fakeQuote.checks.find((check) => check.label === "시각적 호흡")?.status, "warn");
   const unclosedQuote = analyzeDraftQuality({
     title: "실패 뒤 조정한 기록",
     keyword: "조정 기록",
@@ -3545,7 +3546,7 @@ function testBlueprintContentQuality() {
     bodyMd: goodBody.replace("- 첫 용량 확인\n- 불편 신호 기록\n- 한 조건만 변경", "- 첫 용량 확인\n설명 문장\n- 불편 신호 기록\n다른 설명\n- 한 조건만 변경"),
     blueprint,
   });
-  assert.equal(scatteredChecklist.checks.find((check) => check.label === "체크리스트 계약")?.status, "bad");
+  assert.equal(scatteredChecklist.checks.find((check) => check.label === "체크리스트 계약")?.status, "warn");
   const quoteAfterChecklist = analyzeDraftQuality({
     title: "실패 뒤 조정한 기록",
     keyword: "조정 기록",
@@ -3555,7 +3556,7 @@ function testBlueprintContentQuality() {
     ),
     blueprint,
   });
-  assert.equal(quoteAfterChecklist.checks.find((check) => check.label === "체크리스트 계약")?.status, "bad");
+  assert.equal(quoteAfterChecklist.checks.find((check) => check.label === "체크리스트 계약")?.status, "warn");
 
   const badBody = `일반 원리를 설명합니다.
 
@@ -3572,9 +3573,11 @@ function testBlueprintContentQuality() {
 ## 결론
 내용을 요약합니다.`;
   const bad = analyzeDraftQuality({ title: "일반 정보", keyword: null, bodyMd: badBody, blueprint });
-  for (const label of ["소제목 구조", "시각적 호흡", "경험 구성", "체크리스트 계약", "마무리 계약"]) {
-    assert.equal(bad.checks.find((check) => check.label === label)?.status, "bad", `${label} must be bad`);
+  for (const label of ["소제목 구조", "시각적 호흡", "체크리스트 계약", "마무리 계약"]) {
+    assert.equal(bad.checks.find((check) => check.label === label)?.status, "warn", `${label} is advisory`);
   }
+  assert.equal(bad.checks.find((check) => check.label === "경험 구성")?.status, "good", "absence of experience must not lower quality");
+  assert.equal(bad.checks.find((check) => check.label === "본문 분량")?.status, "bad", "substantially incomplete text is still reported");
 
   const fallback = analyzeDraftQuality({ title: "기존 초안", keyword: null, bodyMd: goodBody.replace(/\n## 마지막 체크리스트[\s\S]*?(?=\n## 마무리)/, "") });
   assert.equal(fallback.checks.find((check) => check.label === "소제목 구조")?.status, "good");
@@ -4255,14 +4258,14 @@ function testSectionStructureAssembler() {
     bodyMd: body.replace("## 마무리", "## 정리해 보면"),
     blueprint,
   });
-  assert.equal(closingChanged.checks.find((check) => check.label === "H2 청사진")?.status, "bad");
+  assert.equal(closingChanged.checks.find((check) => check.label === "H2 청사진")?.status, "warn");
   const sectionDropped = analyzeDraftQuality({
     title: "장마철 보관 경험",
     keyword: "장마철 보관",
     bodyMd: body.replace(`## ${plan.sections[0].heading}\n`, ""),
     blueprint,
   });
-  assert.equal(sectionDropped.checks.find((check) => check.label === "H2 청사진")?.status, "bad");
+  assert.equal(sectionDropped.checks.find((check) => check.label === "H2 청사진")?.status, "warn");
 }
 
 function testSectionHeadingRepair() {
@@ -4373,11 +4376,11 @@ function testExperiencePromptContract() {
   const snapshot = JSON.stringify(plan);
   const prompt = buildExperiencePrompt(plan, { h2Count: 6, quoteCount: 4 });
   const metadata = buildExperienceMetadata(plan, STRUCTURE_ARCHETYPES[2]);
-  assert.match(prompt, /경험 구성 필수 계약/);
-  assert.match(prompt, /본문 장면 1:/);
-  assert.match(prompt, /본문 장면 2:/);
-  assert.match(prompt, /H2는 정확히 6개\(4~7개\)/);
-  assert.match(prompt, /인용구는 정확히 4개\(3~5개\)/);
+  assert.match(prompt, /경험 구성 참고 계획/);
+  assert.match(prompt, /화자의 경험을 만들지 않는다/);
+  assert.match(prompt, /성공담을 의무적으로 넣지 않는다/);
+  assert.match(prompt, /H2 6개\(4~7개\)/);
+  assert.match(prompt, /인용구 4개는 참고이며 필요 없으면 생략/);
   assert.match(prompt, /체크리스트/);
   assert.match(prompt, /closing/);
   assert.match(prompt, /closing을 제외한 모든 H2마다 이미지 1개/);
@@ -4436,7 +4439,7 @@ function testDraftUserPromptContract() {
   }, blueprint, experiencePrompt, ["첫시도", "중단"]);
 
   assert.match(prompt, /실패 뒤 방법을 바꾼 경험 \(실패후조정\)/);
-  assert.match(prompt, new RegExp(plan.profile.bodyMoments[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(prompt, /실제 체험 기록이 없으므로 화자의 경험을 만들지 않는다/);
   assert.match(prompt, /최근 실제 초안 경험 유형[\s\S]*첫시도, 중단/);
   assert.match(prompt, /H2 5개, :::quote 4개/);
   assert.match(prompt, /비마무리 H2마다 이미지 4개가 자동 배치/);
@@ -4543,13 +4546,13 @@ async function testDraftGenerationChoicesUiContract() {
 }
 
 function testDraftSystemPromptContract() {
-  assert.match(draftSystemPrompt(), /직접 먹어보고·써보고·겪어본 경험/);
-  assert.match(draftSystemPrompt(), /\[경험 구성 필수 계약\]/);
-  assert.match(draftSystemPrompt(), /경험 archetype과 표현 방향을 임의로 다른 유형으로 바꾸지 마세요/);
+  assert.match(draftSystemPrompt(), /실제 사용자 체험 기록은 제공되지 않았습니다/);
+  assert.match(draftSystemPrompt(), /기관명만 넣어 근거를 꾸미지 마세요/);
+  assert.doesNotMatch(draftSystemPrompt(), /구체 경험 \*\*2회 이상/);
   assert.match(draftSystemPrompt(), /소제목\(`##`\) 4~7개/);
-  assert.match(draftSystemPrompt(), /\*\*3~5개 섹션을 골라/);
+  assert.match(draftSystemPrompt(), /0~3개 권장/);
   assert.match(draftSystemPrompt(), /마무리" \*\*직전 섹션\*\*은 체크리스트/);
-  assert.match(draftSystemPrompt(), /비마무리 H2별 이미지는 발행 단계에서 자동으로 붙으므로/);
+  assert.match(draftSystemPrompt(), /비마무리 H2별 이미지는 자동으로 붙으므로/);
 }
 
 function testExperienceCompositionInspection() {
@@ -4863,7 +4866,7 @@ async function testDraftRouteExperienceMetadata() {
     assert.equal(patchPayload.experience_metadata?.archetype, "실패후조정");
     const quality = JSON.parse(patchPayload.quality_report) as ReturnType<typeof analyzeDraftQuality>;
     assert.equal(quality.checks.find((check) => check.label === "소제목 구조")?.message, "소제목 5개 / 계약 5개");
-    assert.equal(quality.checks.find((check) => check.label === "경험 구성")?.status, "good");
+    assert.notEqual(quality.checks.find((check) => check.label === "경험 구성")?.status, "bad");
 
     const metadataOnlyResponse = await patchDraft(new Request(`http://localhost/api/drafts/${draftId}`, {
       method: "PATCH",
@@ -5307,10 +5310,10 @@ function testContentStudioScoring() {
     { id: "recent", hook: "루테인을 아침 식후에 꺼낸 날이었어요.", lead: "처음 기준을 기록했어요.\n아침 식후에 먹었습니다.\n며칠 동안 살펴봤어요.\n불편 정도도 남겼습니다.", archetype: "구체적장면" },
   ], context);
   assert.ok(intros.find((item) => item.id === "assigned")!.score > intros.find((item) => item.id === "other")!.score);
-  assert.ok(intros.find((item) => item.id === "assigned")!.reasons.some((reason) => reason.includes("experience detail")));
+  assert.ok(!intros.find((item) => item.id === "assigned")!.reasons.some((reason) => reason.includes("experience detail")));
   assert.ok(intros.find((item) => item.id === "recent")!.reasons.some((reason) => reason.includes("recent similarity")));
 
-  // 정보성 의도에서는 경험 신호 가산이 꺼진다 — 프롬프트는 정답 선행을 요구하는데
+  // 모든 의도에서 근거 없는 경험 신호 가산을 끈다 — 프롬프트는 정답 선행을 요구하는데
   // 채점기가 체험 일기 어휘("기록"·"며칠")에 가산하면 둘이 싸운다.
   const informationalIntros = scoreIntroCandidates(
     [{ id: "assigned", ...introBase, archetype: "구체적장면" }],
@@ -5644,8 +5647,8 @@ function testContentStudioGenerationPrompt() {
   assert.match(prompt, /<candidates version="1">/);
   assert.match(prompt, /<hook>한 줄 hook<\/hook><lead>첫 문장\./);
   assert.match(prompt, /lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다/);
-  // 경험성 의도(후기)는 1인칭 경험 계약을 유지한다.
-  assert.match(prompt, /1인칭 직접 경험/);
+  // 실제 체험 기록이 없는 후기 주제도 경험을 만들어내지 않는다.
+  assert.match(prompt, /화자의 직접 경험은 만들지 마세요/);
   assert.doesNotMatch(prompt, /정보성 검색 질문에 답하는 글/);
 
   // 정보성 의도는 정답 선행 계약으로 갈아탄다 — 지어낸 체험 일기("월요일부터 시작했어요")가
@@ -6048,7 +6051,7 @@ async function testTopicSuggestionDiscoveryContract() {
   // 모든 enrichSuggestion 호출이 intentBalance를 받는지 — 하나라도 빠지면
   // 후보 채점과 최종 저장 점수가 갈린다.
   const prompt = source.indexOf("## 검색 의도 균형");
-  const preliminary = source.indexOf("const preliminary = gated.map(");
+  const preliminary = source.indexOf("const enrich = (s: Suggestion) => enrichSuggestion(");
   const enriched = source.indexOf("const enriched = picked.map(");
   assert.ok(prompt > 0 && preliminary > 0 && enriched > preliminary);
   for (const [label, start] of [["preliminary", preliminary], ["enriched", enriched]] as const) {
@@ -6060,7 +6063,8 @@ async function testTopicSuggestionDiscoveryContract() {
   }
 
   // 검색량 게이트 — 종전 하한 10은 무의미했다(8월 발행의 41%가 월 500 미만, 2026-08-31 실측).
-  assert.match(source, /volume\.monthlyTotal < 500 && !isTrend/);
+  assert.match(source, /topicDemandTier\(/);
+  assert.match(source, /supplementTopicPool\(preferred, reserve\.map\(enrich\), allocation\)/);
 
   // 관측성: 발굴이 실패하면 "0건"으로만 드러나므로 응답에 소스별 집계를 남긴다.
   assert.match(source, /discovery: summarizeDiscovery\(discoveredByCategory\)/);

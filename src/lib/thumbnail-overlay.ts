@@ -88,7 +88,6 @@ function normalizeThumbnailTitle(title: string): string {
     .trim()
     .replace(/[!?]/g, "")
     .replace(/·/g, " ")
-    .replace(/\s+(까지|부터|와|과|및)\s+/g, " ")
     .replace(/\s+/g, " ");
 }
 

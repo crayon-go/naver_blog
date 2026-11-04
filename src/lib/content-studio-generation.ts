@@ -11,9 +11,11 @@ import {
 } from "./content-studio";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
 import { isInformationalIntent } from "./topic-strategy";
+import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
 
 export const CONTENT_STUDIO_CANDIDATE_SYSTEM_PROMPT = `당신은 블로그 본문을 쓰는 작가가 아니라 제목과 도입 후보만 만드는 편집자입니다.
-주어진 계약에 맞는 후보를 다양하게 만들고, 설명 없이 지정된 XML만 출력하세요.`;
+주어진 계약에 맞는 후보를 다양하게 만들고, 설명 없이 지정된 XML만 출력하세요.
+${EDITORIAL_TRUTH_POLICY}`;
 
 export interface ContentStudioGenerationMetrics {
   status: "success" | "failed" | "cancelled";
@@ -96,9 +98,9 @@ ${context.topicTitle ? `- 제목은 topic title의 핵심(키워드 말고 무�
 - lead의 각 줄은 한 문장(25자 안팎)으로 짧게 끊고, 한 줄에 여러 문장을 쉼표로 길게 잇지 마세요.
 ${isInformationalIntent(context.intent)
     ? `- 이 글은 정보성 검색 질문에 답하는 글입니다(intent: ${context.intent}). lead의 첫 1~2줄에서 검색 질문에 대한 답의 핵심(결론·기준·범위)을 먼저 제시하세요. 검색자가 스크롤 없이 "이 글에 답이 있다"를 확인해야 합니다.
-- 며칠 기록·일주일 실험 같은 지어낸 체험 서사를 lead에 쓰지 마세요. 1인칭은 최대 1줄("저도 헷갈려서 직접 확인해봤습니다" 정도)로 절제합니다.
+- 며칠 기록·일주일 실험 같은 지어낸 체험 서사를 lead에 쓰지 마세요. 일반적인 설명과 독자 상황을 구분하고 직접 확인했다는 경험을 만들지 않습니다.
 - 나머지 줄은 이 글이 어디까지 다루는지(효능만인지, 주의점·방법까지인지)를 예고합니다.`
-    : `- lead에는 화자의 1인칭 직접 경험(저는·제가·직접·해보니 등)이 드러나야 합니다.`}
+    : `- lead에는 독자가 처한 구체적인 상황과 판단할 질문을 담으세요. 화자의 직접 경험은 만들지 마세요.`}
 - intro 후보에는 인사말, H2, fence, 이미지 문법을 넣지 마세요.
 - 최종 조립 시 코드가 hook과 lead 사이에 고정 인사말을 삽입합니다. 인사말을 직접 생성하지 마세요.
 - XML 선언, 주석, CDATA, 코드펜스, 숫자 entity를 쓰지 말고 root와 attribute는 아래 예시 그대로 작성하세요.

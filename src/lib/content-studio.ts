@@ -1,7 +1,6 @@
 import { findFirstH2OutsideFences } from "./body-intro";
 import { greeting } from "./blog-identity";
 import { josa } from "./korean-josa";
-import { isInformationalIntent } from "./topic-strategy";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
 
 // 클라이언트(편집 페이지)도 쓰는 순수 함수라 서버 전용 의존성이 없는 모듈에 둔다.
@@ -542,20 +541,6 @@ function preferOnTopic<T extends StudioTitleCandidate>(titles: T[]): T[] {
   return onTopic.length > 0 ? onTopic : titles;
 }
 
-function experienceSignals(context: ContentStudioContext): string[] {
-  return [
-    ...(context.experienceProfile?.signals ?? []),
-    ...(context.experienceProfile?.detailAxes ?? []),
-    ...(context.experienceDetailAxes ?? []),
-    context.experienceProfile?.id,
-    context.experienceArchetype,
-    context.experienceId,
-    context.experienceProfile?.outcomeTone,
-    context.experienceOutcome,
-    context.experienceOutcomeTone,
-  ].filter((value): value is string => Boolean(value));
-}
-
 export function scoreIntroCandidates(
   candidates: readonly RawStudioIntroCandidate[] | readonly StudioIntroCandidate[],
   context: ContentStudioContext
@@ -576,7 +561,6 @@ export function scoreIntroCandidates(
     const blockEntityPresent = entityPresent || containsEntity(block, context);
     const blockCoverage = Math.max(coverage, keywordCoverage(block, context.primaryQuery));
     const leadLines = candidate.lead.split("\n").filter((line) => line.trim()).length;
-    const signalCount = experienceSignals(context).filter((signal) => containsAny(block, [signal])).length;
     const similarity = maxSimilarity(
       stripCanonicalGreeting(assembled),
       context.recentSnapshots.map((item) => stripCanonicalGreeting(item.intro))
@@ -598,13 +582,7 @@ export function scoreIntroCandidates(
     score += addReason(reasons, entityPresent || coverage >= 0.5, 6, "hook keyword");
     score += addReason(reasons, candidate.archetype === context.assignedIntroArchetype, 10, "assigned archetype");
     score += addReason(reasons, leadLines >= 4 && leadLines <= 7, 10, "lead lines");
-    // 정보성 의도에서는 경험 신호("기록"·"며칠" 등) 가산을 끈다 — 프롬프트가 정답 선행 lead를
-    // 요구하는데 채점기가 체험 일기 어휘에 +10을 주면 둘이 싸운다(제목 채점기와 같은 교훈).
-    if (signalCount && !isInformationalIntent(context.intent)) {
-      const signalScore = Math.min(10, signalCount * 3);
-      score += signalScore;
-      reasons.push(`experience detail +${signalScore}`);
-    }
+    // No score bonus for "며칠/기록/직접": no actual experience record was supplied.
     if ((previewCounts.get(preview) ?? 0) === 1) { score += 4; reasons.push("scroll preview variation +4"); }
     else { score -= 7; reasons.push("repeated scroll preview -7"); }
     if (similarity >= 0.72) { score -= 25; reasons.push("recent similarity -25"); }
@@ -698,13 +676,13 @@ export function buildFallbackStudioCandidates(context: ContentStudioContext): {
     };
   }
   const titleSuffixes = [
-    "직접 확인한 선택 기준",
-    "경험에서 달랐던 점",
+    "상황별 선택 기준",
+    "조건에 따라 다른 점",
     "시작 전에 확인할 기준",
-    "경험에서 놓치기 쉬운 부분",
-    "직접 겪은 과정과 결론",
-    "기대와 실제 차이",
-    "내 상황에 맞춘 판단 과정",
+    "놓치기 쉬운 주의점",
+    "판단에 필요한 조건",
+    "선택지가 달라지는 이유",
+    "내 상황에 맞는 확인 순서",
     "선택 전 궁금했던 점과 답",
   ];
   // 접미사 8종을 primaryQuery 해시만큼 회전시켜 붙인다. 회전이 없으면 동점 시 tie-break가
@@ -715,24 +693,20 @@ export function buildFallbackStudioCandidates(context: ContentStudioContext): {
   const titleTexts = titleSuffixes.map((_, index) =>
     fitTitle(titleSuffixes[(index + rotation) % titleSuffixes.length])
   );
-  const profile = context.experienceProfile;
-  const detailOne = profile?.detailAxes?.[0] ?? "시작 조건";
-  const detailTwo = profile?.detailAxes?.[1] ?? "사용 과정";
   // profile.introDirection은 모델용 지시문이라 본문에 노출되면 안 되므로 fallback lead에는 쓰지 않는다.
   // signal은 조사와 자연스럽게 이어지도록 "이야기" 명사구로만 붙인다(단순 나열·잘못된 조사 방지).
-  const signal = profile?.signals?.[0] || "실제 과정";
   const leadEnds = [
-    [`저는 ${detailOne}부터 직접 확인했습니다.`, `${detailTwo}에서 어떻게 달라지는지도 꼼꼼히 기록했어요.`, "생각보다 기대와 다른 부분도 있었습니다.", `${signal} 이야기를 중심으로 경험과 판단 기준을 정리해볼게요.`],
-    [`${detailOne}${josa(detailOne, "이", "가")} 궁금해 제가 직접 기록했습니다.`, `${detailTwo}도 같은 조건에서 확인했어요.`, "좋았던 부분과 아쉬운 부분을 함께 남겼습니다.", `${signal} 이야기를 기준으로 제가 내린 판단을 이야기해볼게요.`],
-    ["저는 비슷한 정보가 많아 직접 비교했습니다.", `${detailOne}${josa(detailOne, "과", "와")} ${detailTwo}${josa(detailTwo, "을", "를")} 차례로 확인했어요.`, "과정에서 예상과 다른 부분도 발견했습니다.", `${signal} 이야기를 놓치지 않도록 경험 순서대로 정리해볼게요.`],
+    [`${context.primaryQuery}에서 먼저 볼 것은 적용 조건입니다.`, "같은 설명도 상황에 따라 답이 달라집니다.", "선택 기준과 주의점을 나누어 살펴봅니다.", "확인이 필요한 부분도 함께 짚겠습니다."],
+    [`${context.primaryQuery}의 선택지를 비교합니다.`, "좋은 점만으로 판단하기는 어렵습니다.", "어떤 조건에서 맞지 않는지도 중요합니다.", "내 상황에 맞는 기준부터 살펴봅니다."],
+    [`${context.primaryQuery}에서 헷갈리는 부분을 짚습니다.`, "일반적인 설명과 예외를 구분합니다.", "먼저 확인할 항목부터 살펴봅니다.", "불확실한 내용은 따로 확인하는 편이 좋습니다."],
   ];
   const combined = normalizedDuplicateKey(query).includes(normalizedDuplicateKey(entity)) || normalizedDuplicateKey(entity).includes(normalizedDuplicateKey(query))
     ? base
     : `${query}${josa(query, "과", "와")} ${entity}`;
   const hooks = [
-    `${combined}, 직접 확인하게 된 계기가 있었어요.`,
-    `${combined}, 어떤 기준이 맞을지 고민했어요.`,
-    `${combined}, 기대와 실제 경험은 조금 달랐어요.`,
+    `${combined}, 먼저 확인할 조건은 무엇일까요?`,
+    `${combined}, 내 상황에는 어떤 기준이 맞을까요?`,
+    `${combined}, 일반적인 설명과 예외를 구분해볼까요?`,
   ];
   return {
     titles: titleTexts.map((text, index) => rawTitle(`fallback-title-${index + 1}`, text, titleArchetype)),

@@ -168,19 +168,16 @@ export function resolveExperiencePlan(input: {
 
 export function buildExperiencePrompt(plan: ExperiencePlan, counts: { h2Count: number; quoteCount: number }): string {
   return [
-    "[경험 구성 필수 계약]",
+    "[경험 구성 참고 계획]",
     `경험 유형: ${plan.profile.label} (${plan.archetype})`,
-    `도입: ${plan.profile.introDirection} 반드시 화자의 직접 경험 장면을 포함한다.`,
-    `본문 장면 1: ${plan.profile.bodyMoments[0]}`,
-    `본문 장면 2: ${plan.profile.bodyMoments[1]}`,
-    "본문 경험 배치(필수): 위 두 장면을 서로 다른 두 개 이상의 소제목 섹션에 나눠 배치하고, 각 섹션에 '저는/제가/직접' 같은 1인칭과 '해보니/써보니/먹어보니/기록했다/확인했다/느꼈다/겪었다/바꿨다/며칠/한 달' 같은 실제 경험 표지를 최소 한 문장씩 넣는다. 경험을 한 섹션에만 몰지 않는다.",
-    `마무리: ${plan.profile.closingDirection}`,
-    "마무리 경험·판단(필수): 마무리에는 (1) 내가 직접 겪은 결과를 1인칭 경험 표지로 한 문장 이상 남기고, (2) 그로부터 내린 판단을 '유지/중단/추천/재구매/다음에는/앞으로/이런 조건이면' 중 실제 상황에 맞는 표현으로 분명히 밝힌다. 두 가지가 모두 드러나야 한다.",
-    `결과 톤: ${plan.outcomeTone}. 실제 경험 범위를 넘어 성공이나 효과를 단정하지 않는다.`,
+    "도입: 독자의 구체적인 질문과 조건에서 시작한다. 실제 체험 기록이 없으므로 화자의 경험을 만들지 않는다.",
+    "본문: 비교할 조건과 명시적인 예시를 사용한다. 1인칭, 측정 기록, 대화, 성공담을 의무적으로 넣지 않는다.",
+    "마무리: 독자가 판단할 조건과 다음 행동을 짧게 알려준다. 지어낸 경험으로 결론 내리지 않는다.",
+    `결과 톤 참고: ${plan.outcomeTone}. 성공·실패 결과를 만들어 이 톤에 맞추지 않는다.`,
     `구체성 축: ${plan.profile.detailAxes.join(", ")}`,
     `피할 최근 표현: ${plan.profile.avoidPhrases.join(" / ")}`,
-    `구조 계약: H2는 정확히 ${counts.h2Count}개(4~7개), 인용구는 정확히 ${counts.quoteCount}개(3~5개)로 작성한다.`,
-    "마지막 H2 바로 앞에는 체크리스트를 두고, 마지막 H2는 경험에서 얻은 판단과 다음 행동을 담은 closing으로 쓴다.",
+    `구조 계획: H2 ${counts.h2Count}개(4~7개), 인용구 ${counts.quoteCount}개는 참고이며 필요 없으면 생략한다.`,
+    "마지막 H2 바로 앞에는 체크리스트를 두고, 마지막 H2는 판단 기준과 다음 행동을 담은 closing으로 쓴다.",
     `이미지 계약: 발행 단계에서 closing을 제외한 모든 H2마다 이미지 1개, 총 ${Math.max(0, counts.h2Count - 1)}개가 자동으로 붙는다. 본문에는 이미지 문법이나 이미지 설명을 추가하지 않는다.`,
   ].join("\n");
 }

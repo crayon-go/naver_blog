@@ -4,7 +4,7 @@
 //
 // 생성: FTL Lab APIM 게이트웨이(image-gateway.ts). 주 배포(기본 gpt-image-2.5-sunburst) 우선,
 // 실패/타임아웃 시 대체 배포(FTLLAB_IMAGE_FALLBACK_DEPLOYMENT, 운영은 gpt-image-2.5-flare)로 한 번 더.
-// 모든 이미지 1024×1024(정사각형) JPEG, sanitizeAiTraces 후처리(메타·비가시워터마크 제거), 가시 워터마크 없음.
+// 모든 이미지 1024×1024(정사각형) JPEG. 한 번 인코딩해 질감과 선명도를 보존한다.
 
 import sharp from "sharp";
 import fs from "node:fs/promises";
@@ -141,7 +141,7 @@ export async function generateOneImage(
     const isRepresentative = sectionIndex < 0;
     const prompt = isRepresentative
       ? buildRepresentativePrompt(ctx)
-      : buildBodyImagePrompt(ctx, heading, sectionSummary);
+      : buildBodyImagePrompt(ctx, heading, sectionSummary, sectionIndex);
     let generated: Awaited<ReturnType<typeof generateRawWithFallback>>;
     try {
       generated = await generateRawWithFallback(prompt);
@@ -157,8 +157,8 @@ export async function generateOneImage(
     if (!generated) {
       return { sectionIndex, heading, status: "failed", error: "이미지 게이트웨이 설정(FTLLAB_APIM_KEY·FTLLAB_APIM_BASE_URL) 없음 또는 생성 실패" };
     }
-    // 비가시 워터마크·메타 제거
-    let processed = await sanitizeAiTraces(generated.buffer);
+    // 파일 형식 정규화. 임의 블러·색상 변경·중복 압축으로 품질을 떨어뜨리지 않는다.
+    let processed = await prepareImage(generated.buffer);
     // 대표 이미지는 제목 텍스트 오버레이 합성
     if (isRepresentative) {
       processed = await applyTitleOverlay(processed, ctx.title);
@@ -332,11 +332,12 @@ export function buildRepresentativePrompt(ctx: ImageContext): string {
     `- 한국 네이버 블로그 독자가 호감 가질 만한 따뜻하고 정돈된 분위기.`,
     `- 글자·로고·워터마크·도표는 절대 넣지 마. (제목은 따로 합성함)`,
     `- 이미지 전체를 자연스러운 사진으로 채워줘. 하단에 빈 단색 영역이나 자막용 여백을 만들지 마.`,
+    `- 과도한 피부 보정, 플라스틱 같은 재질, 광고 스튜디오 조명, 과포화 색상, 완벽한 대칭 구도는 피한다. 실제 생활 도구의 질감과 자연광을 살린다.`,
   ].filter(Boolean).join("\n");
 }
 
 // 본문 섹션 이미지 프롬프트 — 글·소제목 맥락에 맞는 자연스러운 사진형 이미지.
-export function buildBodyImagePrompt(ctx: ImageContext, heading: string, sectionSummary?: string): string {
+export function buildBodyImagePrompt(ctx: ImageContext, heading: string, sectionSummary?: string, sectionIndex = 0): string {
   const summary = compactPromptText(ctx.bodySummary, 260);
   const section = compactPromptText(sectionSummary ?? "", 260);
   return [
@@ -348,6 +349,7 @@ export function buildBodyImagePrompt(ctx: ImageContext, heading: string, section
     summary ? `전체 글 맥락: ${summary}` : "",
     ``,
     `시각 방향: ${categoryVisualGuide(ctx.category)}`,
+    `이번 장면 구도: ${["대상 물건의 재질과 상태를 보여주는 근접 컷", "도구를 사용하는 과정이 보이는 손과 중간 거리 컷", "대상이 놓인 실제 공간과 동선이 보이는 넓은 컷", "비교 기준이 보이도록 두 대상을 같은 거리에서 촬영한 컷"][Math.abs(sectionIndex) % 4]}. 섹션 내용과 무관한 소품은 추가하지 않는다.`,
     ``,
     `요구사항:`,
     `- 해당 소제목의 핵심 상황을 자연스럽게 보여주는 실제 사진 느낌.`,
@@ -356,6 +358,7 @@ export function buildBodyImagePrompt(ctx: ImageContext, heading: string, section
     `- 의료 공포, 고통스러운 표정, 병변 클로즈업, 선정적인 신체 묘사는 피한다.`,
     `- 글자·로고·워터마크·도표는 넣지 마.`,
     `- 밝고 정돈된 분위기, 모바일 블로그 본문에 어울리는 톤.`,
+    `- 모든 사진을 차 한 잔·창가·미소 짓는 인물로 대체하지 않는다. 과도한 보정·플라스틱 질감·광고식 대칭을 피하고 사물의 실제 사용감과 자연광을 살린다.`,
   ].filter(Boolean).join("\n");
 }
 
@@ -373,71 +376,6 @@ async function saveThumbnailFile(
   return `/api/drafts/${draftId}/thumbnails/images/${fileName}`;
 }
 
-// =================================
-// AI 흔적 제거 — Azure 이미지 결과물에만 적용
-// =================================
-// 목적:
-//   - C2PA / EXIF 메타데이터 제거 (provider 표기 + IPTC + XMP)
-//   - 비가시 워터마크(SynthID, StableSignature 등)가 의존하는 LSB·주파수 신호 깨기
-//
-// 네이버가 AI 생성 이미지를 어떻게 감지하는지는 비공개지만, 알려진 신호는
-// (1) 메타데이터의 C2PA "Generator" 필드, (2) DCT 계수에 박힌 비가시 워터마크,
-// (3) 픽셀 통계의 일관된 패턴이다. 다음 처리로 모두 흔든다:
-//
-//   1) raw → sharp 디코드 (default로 metadata strip)
-//   2) ±1px jitter resample — 서브픽셀 정렬 깨기 (DCT 블록 정렬도 1픽셀 어긋남)
-//   3) 약한 가우시안 블러 → 약한 샤프닝 — 고주파 워터마크 신호 흔들기
-//   4) ±1.5% 밝기/채도 modulate — 픽셀 통계 미세 변동
-//   5) mozjpeg quality 88~91 랜덤 + chromaSubsampling 4:2:0 — 1차 양자화
-//   6) 다시 디코드 → mozjpeg 다시 인코드 — 2차 round-trip으로 LSB 신호 완전 손실
-//
-// 시각 품질 손실은 거의 없는 수준 (사람 눈으로 차이 ❌, JPEG 1회 더 거치는 정도).
-async function sanitizeAiTraces(input: Buffer): Promise<Buffer> {
-  const meta = await sharp(input).metadata();
-  const w = meta.width ?? 1024;
-  const h = meta.height ?? 1024;
-
-  // 매 호출마다 다른 jitter 값 — 같은 시드를 두 번 만나지 않게.
-  const jitterX = Math.random() < 0.5 ? -1 : 1;
-  const jitterY = Math.random() < 0.5 ? -1 : 1;
-  const blurSigma = 0.4 + Math.random() * 0.2; // 0.4~0.6
-  const sharpenSigma = 0.5 + Math.random() * 0.3; // 0.5~0.8
-  const brightnessFactor = 0.985 + Math.random() * 0.03; // 0.985~1.015
-  const saturationFactor = 0.985 + Math.random() * 0.03; // 0.985~1.015
-  const quality1 = 88 + Math.floor(Math.random() * 4); // 88~91
-  const quality2 = 88 + Math.floor(Math.random() * 4); // 88~91
-
-  // 1차 패스: resample + blur+sharpen + modulate + jpeg encode
-  const pass1 = await sharp(input, { failOn: "none" })
-    // 명시적으로 EXIF/IPTC/XMP/ICC 모두 strip — 기본도 그렇지만 안전하게 .keepIccProfile() 호출 ❌
-    .resize(w + jitterX, h + jitterY, {
-      fit: "fill",
-      kernel: "lanczos3",
-    })
-    .resize(w, h, { fit: "fill", kernel: "lanczos3" })
-    .blur(blurSigma)
-    .sharpen({ sigma: sharpenSigma })
-    .modulate({
-      brightness: brightnessFactor,
-      saturation: saturationFactor,
-    })
-    .jpeg({
-      quality: quality1,
-      mozjpeg: true,
-      chromaSubsampling: "4:2:0",
-      progressive: true,
-    })
-    .toBuffer();
-
-  // 2차 패스: 다시 디코드 → 인코드. JPEG round-trip으로 LSB·고주파 잔여 신호 손실.
-  const pass2 = await sharp(pass1, { failOn: "none" })
-    .jpeg({
-      quality: quality2,
-      mozjpeg: true,
-      chromaSubsampling: "4:2:0",
-      progressive: true,
-    })
-    .toBuffer();
-
-  return pass2;
+async function prepareImage(input: Buffer): Promise<Buffer> {
+  return sharp(input).rotate().jpeg({ quality: 92, mozjpeg: true, chromaSubsampling: "4:4:4" }).toBuffer();
 }

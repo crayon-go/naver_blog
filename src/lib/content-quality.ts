@@ -1,6 +1,5 @@
 import { blogSignature, greeting } from "./blog-identity";
 import { inferTopicIntent } from "./topic-strategy";
-import { getExperienceProfile, inspectExperienceComposition } from "./experience-archetypes";
 import type { TopicBlueprintShadow } from "./topic-universe";
 
 export interface TitleCandidate {
@@ -170,11 +169,11 @@ function recommendationFor(check: QualityCheck): string | null {
     case "소제목 구조":
       return "소제목을 4~7개로 조정해 모바일에서 훑어보기 쉽게 만드세요.";
     case "H2 청사진":
-      return "확정된 H2 제목·순서와 섹션별 인용구 수를 구조 계획에 맞추세요.";
+      return "구조 계획은 참고용입니다. 소제목이 실제 질문에 답하는지 확인하세요.";
     case "시각적 호흡":
-      return "본문 중간의 :::quote 인용구를 계약 수량(기본 3~5개)에 맞추세요.";
+      return "인용구는 강조할 내용이 있을 때만 쓰고 본문과 중복되면 줄이세요.";
     case "경험 구성":
-      return "선택된 경험 유형에 맞게 도입 계기, 본문 경험 장면 2개, 마무리 판단을 연결하세요.";
+      return "실제 기록 없는 체험·대화·전후 결과는 독자 상황이나 명시적인 예시로 바꾸세요.";
     case "체크리스트 계약":
       return "마지막 H2 바로 앞 섹션에 3개 이상의 목록형 체크리스트를 넣으세요.";
     case "마무리 계약":
@@ -186,7 +185,7 @@ function recommendationFor(check: QualityCheck): string | null {
     case "첫 5줄 후킹":
       return "첫 5줄 안에 검색 키워드, 독자 상황, 이 글에서 얻을 답을 넣으세요.";
     case "근거/안전":
-      return "건강 주장에는 식약처·질병관리청·전문의·병원 자료 같은 근거 표현을 자연스럽게 넣으세요.";
+      return "건강 주장은 공식 원문으로 확인하고, 확인하지 않은 기관명이나 수치를 근거처럼 넣지 마세요.";
     case "과장 표현":
       return "완치·100%·하루만에 같은 단정 표현은 완화된 표현으로 바꾸세요.";
     case "AI 티 패턴":
@@ -218,7 +217,7 @@ export function analyzeDraftQuality(input: {
     label: "소제목 구조",
     status: h2Difference == null
       ? h2Count >= 4 && h2Count <= 7 ? "good" : h2Count === 3 || h2Count === 8 ? "warn" : "bad"
-      : h2Difference === 0 ? "good" : "bad",
+      : h2Difference === 0 ? "good" : "warn",
     message: expectedH2 == null ? `소제목 ${h2Count}개` : `소제목 ${h2Count}개 / 계약 ${expectedH2}개`,
   });
 
@@ -235,7 +234,7 @@ export function analyzeDraftQuality(input: {
     });
     checks.push({
       label: "H2 청사진",
-      status: headingsMatch && sectionQuotesMatch ? "good" : "bad",
+      status: headingsMatch && sectionQuotesMatch ? "good" : "warn",
       message: !headingsMatch
         ? "확정된 H2 개수 또는 마무리 위치와 다름"
         : sectionQuotesMatch ? `H2 ${expectedCount}개와 섹션별 인용구 배치 일치` : "섹션별 인용구 수와 다름",
@@ -248,8 +247,8 @@ export function analyzeDraftQuality(input: {
   checks.push({
     label: "시각적 호흡",
     status: quoteDifference == null
-      ? quoteCount >= 3 && quoteCount <= 5 ? "good" : quoteCount === 2 || quoteCount === 6 ? "warn" : "bad"
-      : quoteDifference === 0 ? "good" : "bad",
+      ? quoteCount <= 5 ? "good" : "warn"
+      : quoteDifference === 0 ? "good" : "warn",
     message: expectedQuotes == null ? `인용구 ${quoteCount}개` : `인용구 ${quoteCount}개 / 계약 ${expectedQuotes}개`,
   });
   checks.push({
@@ -258,18 +257,9 @@ export function analyzeDraftQuality(input: {
     message: markdownContract.validFences ? "강조 블록 열기·닫기 정상" : "중첩되거나 닫히지 않은 강조 블록이 있음",
   });
 
-  const experienceProfile = input.blueprint ? getExperienceProfile(input.blueprint.experienceArchetype) : null;
-  if (experienceProfile) {
-    const experience = inspectExperienceComposition(body, experienceProfile);
-    checks.push({ label: "경험 구성", status: experience.status, message: experience.message });
-  } else {
-    const broadExperience = /(나는|내가|저는|제가|직접|해봤|써봤|먹어봤|겪었|느꼈|기록했|비교했)/.test(body);
-    checks.push({
-      label: "경험 구성",
-      status: broadExperience ? "warn" : "bad",
-      message: broadExperience ? "경험 표지는 있으나 선택된 경험 Profile이 없어 넓게 확인했습니다." : "직접 경험 표지가 없습니다.",
-    });
-  }
+  const claimedExperience = /(?:저는|제가|부모님은|어머니는)[^\n]*(?:해봤|먹어|써봤|기록했|말씀|하셨어|확인했)/.test(body);
+  checks.push({ label: "경험 구성", status: claimedExperience ? "warn" : "good",
+    message: claimedExperience ? "1인칭 체험 서술이 있습니다. 실제 제공된 기록인지 확인하세요." : "직접 경험은 필수가 아닙니다. 정보와 예시 중심으로 확인합니다." });
 
   if (input.blueprint) {
     const headings = markdownContract.h2;
@@ -279,13 +269,13 @@ export function analyzeDraftQuality(input: {
     const checklistCount = countTrailingChecklistItems(preClosing);
     checks.push({
       label: "체크리스트 계약",
-      status: checklistCount >= 3 && checklistCount <= 5 ? "good" : "bad",
+      status: checklistCount >= 3 && checklistCount <= 5 ? "good" : "warn",
       message: `마무리 직전 목록 ${checklistCount}개`,
     });
     const closingTitle = headings.at(-1)?.title ?? "";
     checks.push({
       label: "마무리 계약",
-      status: closingTitle === "마무리" ? "good" : "bad",
+      status: closingTitle === "마무리" ? "good" : "warn",
       message: closingTitle === "마무리" ? `마지막 H2 '${closingTitle}'` : "마지막 H2 제목이 정확히 '마무리'가 아님",
     });
   }
@@ -311,8 +301,8 @@ export function analyzeDraftQuality(input: {
   const medical = MEDICAL_RE.test(`${title} ${body}`);
   checks.push({
     label: "근거/안전",
-    status: !medical || hasSource ? "good" : "warn",
-    message: hasSource ? "근거 표현 있음" : "건강 주장에는 출처 표현 권장",
+    status: !medical ? "good" : "warn",
+    message: hasSource ? "기관명·근거 표현만으로 사실 확인이 되지는 않습니다. 원문과 주장 일치를 확인하세요." : "건강 주장의 원문 근거는 별도 확인이 필요합니다.",
   });
 
   const overclaim = OVERCLAIM_RE.test(`${title} ${body}`);
@@ -340,7 +330,7 @@ export function analyzeDraftQuality(input: {
   const badCount = checks.filter((c) => c.status === "bad").length;
   const warnCount = checks.filter((c) => c.status === "warn").length;
   const readabilityScore = clamp(100 - badCount * 22 - warnCount * 8);
-  const safetyScore = clamp(100 - (overclaim ? 45 : 0) - (medical && !hasSource ? 12 : 0));
+  const safetyScore = clamp(100 - (overclaim ? 45 : 0) - (medical ? 12 : 0));
   const hookScore = clamp(titleResult.score + (intro.length >= 120 ? 8 : 0));
   const overallScore = clamp(titleResult.score * 0.3 + hookScore * 0.25 + safetyScore * 0.25 + readabilityScore * 0.2);
   const recommendations = unique(checks.map(recommendationFor).filter((item): item is string => Boolean(item))).slice(0, 5);

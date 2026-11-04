@@ -15,11 +15,38 @@ import {
   selectDiverseTopicPortfolio,
 } from "../src/lib/topic-diversity";
 import { selectEditorialFocus } from "../src/lib/editorial-focus";
+import { topicDemandTier, supplementTopicPool } from "../src/lib/topic-demand-policy";
+import { parseLiveTrends } from "../src/lib/live-trends";
 
 const categories = [...SUGGEST_CATEGORIES];
 const weightSum = categories.reduce((sum, cat) => sum + categorySuggestWeight(cat), 0);
 const sumCounts = (counts: Record<string, number>) => Object.values(counts).reduce((sum, n) => sum + n, 0);
 const tests: { name: string; fn: () => void | Promise<void> }[] = [
+  { name: "live trends only admit recent relevant queries and retain source timestamps", fn: () => {
+    const date = new Date("2026-10-14T12:00:00Z");
+    const item = (title: string, at: string) => `<item><title>${title}</title><pubDate>${at}</pubDate></item>`;
+    const results = parseLiveTrends(`<rss>${item("독감 예방접종", "2026-10-14T10:00:00Z")}${item("야구", "2026-10-14T10:00:00Z")}${item("건강검진", "2026-10-10T10:00:00Z")}${item("난방", "bad")}${item("돌봄", "2026-10-20T10:00:00Z")}</rss>`, date);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].text, "독감 예방접종");
+    assert.match(results[0].meta!, /2026-10-14.*trends.google.com/);
+    assert.deepEqual(parseLiveTrends("<html>error</html>", date), []);
+  } },
+  { name: "search-demand reserve fills only missing slots without displacing preferred candidates", fn: () => {
+    assert.equal(topicDemandTier({ monthlyVolume: 410, opportunityScore: 35, timely: false }), "reserve");
+    assert.equal(topicDemandTier({ monthlyVolume: 500, opportunityScore: 40, timely: false }), "preferred");
+    assert.equal(topicDemandTier({ monthlyVolume: 10, opportunityScore: 90, timely: true }), "reject");
+    assert.equal(topicDemandTier({ monthlyVolume: 90, opportunityScore: 50, timely: false }), "reject");
+    assert.equal(topicDemandTier({ monthlyVolume: 2000, opportunityScore: 19, timely: false }), "reject");
+    assert.equal(topicDemandTier({ timely: false }), "preferred");
+    const preferred = [{ category: "a", score: 50 }];
+    const reserve = [{ category: "a", score: 99 }, { category: "a", score: 60 }, { category: "b", score: 90 }];
+    assert.deepEqual(supplementTopicPool(preferred, reserve, { a: 2 }), [preferred[0], reserve[0]]);
+    assert.deepEqual(supplementTopicPool(preferred, reserve, { a: 1 }), preferred);
+    const history = Object.fromEntries(categories.map((cat) => [cat, cat.includes("부모님") ? 0 : 100]));
+    const allocation = allocateCategoryCounts(categories, 3, history, {}, 7);
+    assert.equal(sumCounts(allocation), 7);
+    assert.ok(Math.max(...Object.values(allocation)) <= 3);
+  } },
   { name: "exact totals 1..10 replace the weighted budget, including the 6-to-9 regression", fn: () => {
     assert.ok(Math.abs(weightSum - 4.65) < 1e-9);
     assert.equal(sumCounts(allocateCategoryCounts(categories, Math.ceil(6 / weightSum))), 9);
@@ -207,10 +234,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     assert.match(source, /added: insertedIds\.length,\s*ids: insertedIds,/);
     assert.doesNotMatch(source, /insertedIds\.slice|DELETE FROM topics|UPDATE topics/);
     assert.match(source, /matchesActiveSeason\(/);
-    assert.match(source, /volume\.monthlyTotal < MIN_VOLUME_ANY/);
-    assert.match(source, /const MIN_VOLUME_ANY = 30;/);
-    assert.match(source, /volume\.monthlyTotal < 500/);
-    assert.match(source, /competition\.opportunityScore < 40/);
+    assert.match(source, /topicDemandTier\(/);
+    assert.match(source, /supplementTopicPool\(preferred, reserve\.map\(enrich\), allocation\)/);
   } },
   { name: "prompt keyword list folds the same keyword the way the dedupe gate does", fn: async () => {
     assert.deepEqual(usedKeywordList([
