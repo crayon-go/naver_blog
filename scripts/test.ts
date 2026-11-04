@@ -177,7 +177,9 @@ import {
   textSimilarity,
   type ContentStudioContext,
   stripIntroPreviewLines,
+  relatedQueryTails,
 } from "../src/lib/content-studio";
+import { relatedQuerySeeds, selectRelatedQueries } from "../src/lib/related-queries";
 import {
   buildContentStudioCandidatePrompt,
   generateContentStudioSelection,
@@ -359,6 +361,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "draft UI: renders generation choices without adding them to PATCH", fn: testDraftGenerationChoicesUiContract },
   { name: "draft prompt: preserves experience, structure, quote, checklist, and image contracts", fn: testDraftSystemPromptContract },
   { name: "writing cleanup: keeps one '예를 들어' and strips intro preview lines", fn: testWritingCleanup },
+  { name: "related queries: anchors autocomplete to the seed and rewards keyword-first titles", fn: testRelatedQueries },
   { name: "experience-archetypes: inspects good, partial, and absent experiences", fn: testExperienceCompositionInspection },
   { name: "topic-universe-store: merges entities and stores blueprint shadows", fn: testTopicUniverseStore },
   { name: "topic-universe-store: reads valid blueprints and draft experience history", fn: testTopicUniverseReadHelpers },
@@ -4547,6 +4550,23 @@ async function testDraftGenerationChoicesUiContract() {
   assert.match(bodyImagesRoute, /storedImage\?\.heading === s\.heading/);
 }
 
+function testRelatedQueries() {
+  assert.deepEqual(relatedQuerySeeds("5등급 요양원 비용", "5등급 요양원 비용"), ["5등급 요양원 비용", "요양원"]);
+  assert.deepEqual(selectRelatedQueries("모과차 효능", [
+    ["모과차 효능", ["모과차 효능", "모과차 효능 부작용", "다이소 모과차", "모과차 효능 노래"]],
+    ["모과차", ["모과차 만드는 법", "유자차"]],
+  ]), ["모과차 효능 부작용", "모과차 만드는 법"]);
+  const context = contentStudioContext({ primaryQuery: "모과차 효능", relatedQueries: ["모과차 효능 부작용", "모과차 만드는 법"] });
+  assert.deepEqual(relatedQueryTails(context), ["부작용", "만드는", "법"].filter((word) => [...word].length >= 2));
+  const [front, back] = scoreTitleCandidates([
+    { id: "front", text: "모과차 효능과 부작용, 환절기에 마시는 법", archetype: context.assignedTitleArchetype },
+    { id: "back", text: "환절기에 마시는 모과차 효능, 알아둘 것", archetype: context.assignedTitleArchetype },
+  ], context);
+  assert.ok(front.reasons.includes("keyword first +6"));
+  assert.ok(front.reasons.some((reason) => reason.startsWith("related query +")));
+  assert.ok(!back.reasons.includes("keyword first +6"));
+}
+
 function testWritingCleanup() {
   assert.equal(limitExampleMarkers("예를 들어 A.\n그리고 예를 들어, B.\n(예를 들면 C)"), "예를 들어 A.\n그리고 B.\n(C)");
   const lead = "대부분은 피로 때문에 생겨요.\n잠을 설치면 살펴볼 만해요.\n이 글은 원인을 먼저 정리해요.\n저도 한동안 밤마다 그랬어요.\n가볍게 넘길 때와 아닐 때가 달라요.\n이어서 구분 기준을 나눠볼게요.";
@@ -5386,7 +5406,7 @@ function testContentStudioSelection() {
 function testContentStudioBelowThresholdRescue() {
   // draft 392 실측 재현: 인트로는 통과하는데 하드탈락 아닌 제목이 전부 55점 미만이라
   // fallback 템플릿 제목(검색 노출률 17pp 낮음)으로 새던 케이스 — 최고점 LLM 후보로 구제한다.
-  const repeated = "루테인 후기, 직접 확인한 며칠 기록";
+  const repeated = "직접 확인한 며칠 기록, 루테인 후기";
   const context = contentStudioContext({
     recentSnapshots: [{ title: repeated, intro: "", titleArchetype: null, introArchetype: null }],
   });

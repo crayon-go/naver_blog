@@ -35,6 +35,8 @@ before(async () => {
       export const listAccounts = () => [account];`,
     // 이미지 생성 포함/미포함 스위치(10-20) — 공용 파일을 읽지 않게 기본값(포함)으로 고정.
     "./image-mode": `export const imageGenerationEnabled = () => true;`,
+    // 연관 검색어는 네이버 자동완성(네트워크) — 오프라인 테스트에서는 빈 목록.
+    "./related-queries": `export const fetchRelatedQueries = async () => [];`,
     "./topic-universe-store": `
       export const loadRecentDraftExperienceArchetypes = () => {
         if (fixture.preparationError) throw fixture.preparationError;

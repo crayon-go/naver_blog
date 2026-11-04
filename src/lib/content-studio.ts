@@ -81,6 +81,8 @@ export interface ContentStudioContext {
   experienceOutcome?: string;
   experienceOutcomeTone?: string;
   experienceDetailAxes?: readonly string[];
+  // 네이버 자동완성 연관 검색어(related-queries.ts). 제목이 키워드 하나 대신 검색어 묶음에 걸리게 한다.
+  relatedQueries?: readonly string[];
   recentSnapshots: readonly RecentTitleIntroSnapshot[];
 }
 
@@ -461,6 +463,16 @@ export function topicAngleStems(topicTitle: string, primaryQuery: string): strin
   return [...new Set(stems)];
 }
 
+// 연관 검색어에서 키워드 낱말을 뺀 꼬리(2자 이상). "모과차 효능 부작용" → "부작용".
+export function relatedQueryTails(context: Pick<ContentStudioContext, "primaryQuery" | "relatedQueries">): string[] {
+  const queryWords = new Set(tokens(context.primaryQuery).map(normalizedDuplicateKey));
+  const queryKey = normalizedDuplicateKey(context.primaryQuery);
+  const tails = (context.relatedQueries ?? []).flatMap((related) => tokens(related)
+    .map(normalizedDuplicateKey)
+    .filter((word) => [...word].length >= 2 && !queryWords.has(word) && !queryKey.includes(word)));
+  return [...new Set(tails)];
+}
+
 export function scoreTitleCandidates(
   candidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
   context: ContentStudioContext
@@ -505,6 +517,15 @@ export function scoreTitleCandidates(
       offTopic = true;
     }
     score += addReason(reasons, length >= 18 && length <= 30, 6, "preferred length");
+    // 네이버 검색은 제목 앞쪽 일치를 강하게 본다 — 키워드로 시작하는 제목을 우대한다.
+    score += addReason(reasons, titleKey.startsWith(normalizedDuplicateKey(context.primaryQuery)), 6, "keyword first");
+    // 연관 검색어의 키워드 밖 낱말(부작용·만드는 법 등)을 담으면 한 제목이 검색어 여러 개에 걸린다.
+    const relatedHit = relatedQueryTails(context).filter((tail) => titleKey.includes(tail)).length;
+    if (relatedHit) {
+      const relatedScore = Math.min(8, relatedHit * 4);
+      score += relatedScore;
+      reasons.push(`related query +${relatedScore}`);
+    }
     if (similarity >= 0.72) { score -= 26; reasons.push("recent similarity -26"); }
     else if (similarity >= 0.5) { score -= 14; reasons.push("recent similarity -14"); }
     const signature = formulaSignature(candidate.text);

@@ -14,6 +14,7 @@ import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
 import { imageGenerationEnabled } from "./image-mode";
 import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
+import { fetchRelatedQueries } from "./related-queries";
 import {
   emitFinal,
   emitProgress,
@@ -266,6 +267,9 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
   job.meta.abort = abortController;
 
   try {
+    // 공개 자동완성 주소(로그인 없음). 실패해도 빈 목록이라 글 생성은 그대로 간다.
+    const relatedQueries = await fetchRelatedQueries(topic.keyword ?? blueprint.primaryQuery,
+      typeof blueprint.entity === "string" ? blueprint.entity : blueprint.entity.canonicalName);
     const studioContext: ContentStudioContext = {
       primaryQuery: blueprint.primaryQuery,
       topicTitle: topic.title,
@@ -288,6 +292,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       experienceOutcome: experiencePlan.outcomeTone,
       experienceOutcomeTone: experienceProfile?.outcomeTone,
       experienceDetailAxes: experienceProfile?.detailAxes,
+      relatedQueries,
       recentSnapshots: loadRecentDraftTitleIntroSnapshots(conn, 30, topic.id),
     };
     let studioSelection: ContentStudioSelection | null = null;
@@ -308,7 +313,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     timings.studioMs = performance.now() - stageStartedAt;
     stage = null;
 
-    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief);
+    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
     // XML 본문은 이보다 짧다. 잘림 방지용 여유 상한이지 예상 사용량이 아니다.
     const maxTokens = 40000;
@@ -517,6 +522,7 @@ export function buildDraftUserPrompt(
   recentArchetypes: readonly string[],
   studioSelection?: ContentStudioSelection | null,
   editorialBrief = editorialDraftBrief(blueprint.seasonalContext),
+  relatedQueries: readonly string[] = [],
 ): string {
   const guide = categoryGuide(topic.category);
   const situation = Object.entries(blueprint.situation)
@@ -550,6 +556,12 @@ export function buildDraftUserPrompt(
       "이 글은 정보성 검색 질문에 답하는 글입니다. 첫 번째 H2는 핵심 키워드를 그대로 담고 검색 질문 자체에 답합니다(효능이면 효능, 원인이면 원인, 방법이면 방법). 그 첫 문단에서 답(결론·기준)을 바로 제시하세요.",
       "각도·상황은 둘째 H2부터 살립니다. 각도가 핵심 질문을 대신하면 검색자가 찾는 답이 빠집니다(예: '모과차 효능' 글에 효능 섹션이 없으면 안 됩니다).",
       "며칠 기록·일주일 실험 같은 체험 서사로 답을 미루지 마세요. 경험은 답을 뒷받침하는 한 토막씩만 씁니다.",
+    ] : []),
+    ...(relatedQueries.length ? [
+      "",
+      "[연관 검색어 — 네이버 자동완성 실측]",
+      relatedQueries.join(", "),
+      "이 중 주제에 맞는 2~4개를 소제목이나 소제목 직후 첫 문장에 자연스럽게 담아, 한 글이 여러 검색어에 답하게 하세요. 주제와 무관하거나 상호가 들어간 검색어는 쓰지 않습니다.",
     ] : []),
     ...(structure.sectionPlan ? ["", buildSectionStructurePrompt(structure.sectionPlan, sectionTopicWords(topic))] : []),
     "",
