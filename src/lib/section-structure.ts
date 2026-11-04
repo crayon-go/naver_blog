@@ -133,6 +133,7 @@ export function buildSectionStructurePrompt(plan: SectionStructurePlan, topicWor
     "H2 제목은 '역할 예시'를 그대로 옮기지 말고 이 글에만 맞는 소제목으로 새로 쓴다. 소제목마다 그 섹션에서 다루는 구체적인 대상·조건·수치·행동을 넣는다.",
     `비마무리 H2 중 2개 이상에는 주제 핵심어(${words})를 자연스럽게 넣는다.`,
     "'직접 해보며 거친 과정', '막상 해보니 드러난 실수'처럼 어느 글에나 붙는 소제목과 H2끼리 같은 틀 반복은 쓰지 않는다.",
+    "H2는 독자가 검색창에 칠 법한 질문·대상·방법으로 쓴다(예: '이불킥 안 하는 법', '모과차 하루 몇 잔'). 경험 장면은 소제목이 아니라 그 섹션 본문 안에 넣는다. '~했던 첫날', '~만 바꿔 본 차이', '~했던 날의 조건' 같은 일기형 소제목은 쓰지 않는다.",
     ...plan.sections.map((section) => {
       if (section.index === plan.sections.length - 1) {
         return `${section.index + 1}. ## ${section.heading} (이 소제목은 글자 그대로)\n   목적: ${section.purpose} | 이미지 없음`;
