@@ -1101,7 +1101,7 @@ function testSchedulerSlots() {
   for (const slot of all) {
     const d = slot.scheduledAt;
     assert.equal(d.getMinutes() % 10, 0);
-    assert.ok(d.getHours() >= 7 && d.getHours() < 22);
+    assert.ok(d.getHours() * 60 + d.getMinutes() >= 6 * 60 + 30 && d.getHours() < 22);
   }
 
   const afternoon = new Date(2026, 0, 1, 13, 0, 0, 0);
@@ -1110,22 +1110,26 @@ function testSchedulerSlots() {
   assert.ok(remaining[0].scheduledAt.getHours() >= 16);
 }
 
-// 하루 6건: 출근2·점심1·낮1·저녁2로 퍼지고 두 글 사이가 60분 이상이어야 한다.
+// 2026-11-04 배분(출근 > 점심 > 저녁 > 낮): 6건 = 출근2·점심2·저녁1·낮1, 8건 = 출근3·점심2·저녁2·낮1,
+// 10건 = 출근3·점심2·저녁3·낮2. 두 글 사이는 항상 60분 이상이고 건수가 빠지지 않아야 한다.
 function testSchedulerSixPerDay() {
   const day = new Date(2026, 0, 2, 0, 0, 0, 0);
   const early = new Date(2026, 0, 1, 6, 0, 0, 0);
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const slots = __testPickSlotsForDay(day, early, 6, [], 6);
-    assert.equal(slots.length, 6);
-    const minutes = slots.map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
-    for (let i = 1; i < minutes.length; i++) {
-      assert.ok(minutes[i] - minutes[i - 1] >= 60, `간격 ${minutes[i] - minutes[i - 1]}분: ${minutes.join(",")}`);
+  const inWindow = (m: number, from: number, to: number) => m >= from && m < to;
+  const cases: [number, number[]][] = [[6, [2, 2, 1, 1]], [8, [3, 2, 1, 2]], [10, [3, 2, 2, 3]]];
+  for (const [count, [commute, lunch, afternoon, evening]] of cases) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const slots = __testPickSlotsForDay(day, early, count, [], count);
+      assert.equal(slots.length, count);
+      const minutes = slots.map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
+      for (let i = 1; i < minutes.length; i++) {
+        assert.ok(minutes[i] - minutes[i - 1] >= 60, `간격 ${minutes[i] - minutes[i - 1]}분: ${minutes.join(",")}`);
+      }
+      assert.equal(minutes.filter((m) => inWindow(m, 6 * 60 + 30, 9 * 60 + 30)).length, commute, `${count}건 출근`);
+      assert.equal(minutes.filter((m) => inWindow(m, 11 * 60, 13 * 60)).length, lunch, `${count}건 점심`);
+      assert.equal(minutes.filter((m) => inWindow(m, 14 * 60, 17 * 60)).length, afternoon, `${count}건 낮`);
+      assert.equal(minutes.filter((m) => inWindow(m, 18 * 60, 22 * 60)).length, evening, `${count}건 저녁`);
     }
-    const inWindow = (m: number, from: number, to: number) => m >= from && m < to;
-    assert.equal(minutes.filter((m) => inWindow(m, 7 * 60, 9 * 60 + 30)).length, 2);
-    assert.equal(minutes.filter((m) => inWindow(m, 11 * 60, 13 * 60)).length, 1);
-    assert.equal(minutes.filter((m) => inWindow(m, 14 * 60, 17 * 60)).length, 1);
-    assert.equal(minutes.filter((m) => inWindow(m, 18 * 60, 22 * 60)).length, 2);
   }
 }
 
@@ -1139,7 +1143,7 @@ function testSchedulerRespectsExistingTimes() {
     const slots = __testPickSlotsForDay(day, early, 6, existing, 3);
     const minutes = slots.map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
     assert.ok(minutes.length >= 2, `채운 슬롯 ${minutes.length}개`);
-    // 오전 창(07:00~09:30)이 비어 있으니 반드시 거기부터 채운다.
+    // 오전 창(06:30~09:30)이 비어 있으니 반드시 거기부터 채운다.
     assert.ok(minutes.some((m) => m < 12 * 60), `오전 배치 없음: ${minutes.join(",")}`);
     for (const m of minutes) {
       for (const e of existing) {
@@ -1171,8 +1175,8 @@ function testSchedulerAvoidsOtherAccounts() {
     const slots = __testPickSlotsForDay(day, early, 6, [], 6, crowded);
     assert.equal(slots.length, 6);
   }
-  // 출근 앞 구간(07:00~08:15)에서 다른 계정과 안 겹치는 자리는 07:50 하나 — 반드시 그 자리를 쓴다.
-  const sparse = [7 * 60, 7 * 60 + 10, 7 * 60 + 20, 7 * 60 + 30, 7 * 60 + 40, 8 * 60, 8 * 60 + 10];
+  // 출근 앞 구간(06:30~08:00)에서 다른 계정과 안 겹치는 자리는 07:50 하나 — 반드시 그 자리를 쓴다.
+  const sparse = [6 * 60 + 30, 6 * 60 + 40, 6 * 60 + 50, 7 * 60, 7 * 60 + 10, 7 * 60 + 20, 7 * 60 + 30, 7 * 60 + 40, 8 * 60, 8 * 60 + 10];
   for (let attempt = 0; attempt < 30; attempt++) {
     const minutes = __testPickSlotsForDay(day, early, 6, [], 6, sparse)
       .map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());

@@ -89,7 +89,7 @@ export function PublishSettingsControl() {
             </button>
           </div>
           <p className="mb-3 text-[12px] leading-snug text-zinc-500">
-            내일부터 출근·점심·낮·저녁 시간대에 나눠 예약합니다.
+            내일부터 출근·점심·저녁·낮 시간대에 나눠 예약합니다(출근 비중이 가장 큼).
             새 예약은 글 사이 최소 1시간 간격으로 배정하며, 주 1일은 쉽니다.
           </p>
           <div className="flex flex-wrap gap-1.5">
