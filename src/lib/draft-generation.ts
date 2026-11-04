@@ -547,7 +547,8 @@ export function buildDraftUserPrompt(
     ...(isInformationalIntent(blueprint.intent) ? [
       "",
       "[정보성 검색 의도 계약]",
-      "이 글은 정보성 검색 질문에 답하는 글입니다. 첫 번째 H2 섹션의 첫 문단에서 검색 질문의 답(결론·기준)을 바로 제시하고, 배경 설명과 경험담은 그 뒤에 배치하세요.",
+      "이 글은 정보성 검색 질문에 답하는 글입니다. 첫 번째 H2는 핵심 키워드를 그대로 담고 검색 질문 자체에 답합니다(효능이면 효능, 원인이면 원인, 방법이면 방법). 그 첫 문단에서 답(결론·기준)을 바로 제시하세요.",
+      "각도·상황은 둘째 H2부터 살립니다. 각도가 핵심 질문을 대신하면 검색자가 찾는 답이 빠집니다(예: '모과차 효능' 글에 효능 섹션이 없으면 안 됩니다).",
       "며칠 기록·일주일 실험 같은 체험 서사로 답을 미루지 마세요. 경험은 답을 뒷받침하는 한 토막씩만 씁니다.",
     ] : []),
     ...(structure.sectionPlan ? ["", buildSectionStructurePrompt(structure.sectionPlan, sectionTopicWords(topic))] : []),
@@ -571,15 +572,11 @@ export function buildDraftUserPrompt(
     );
   }
   if (guide) lines.push("", guide);
-  if (editorialBrief) lines.push(
-    "",
-    editorialBrief,
-    "[편집 안전 우선 계약] 위 편집 브리프의 안전 규칙은 경험 구성, H2 경험 장면, 카테고리 가이드의 체험 요구보다 우선합니다. 실제 경험이 제공되지 않았다면 본인이나 가족의 만남, 대화, 건강 변화 등 사건을 지어내지 말고 일반적인 상황과 확인 기준으로 설명하세요."
-  );
+  if (editorialBrief) lines.push("", editorialBrief);
   lines.push(
     "",
     EDITORIAL_TRUTH_POLICY,
-    "사실성 지침을 최우선으로 지키고, Blueprint와 경험 구성은 설명 순서의 참고 계획으로 사용하세요. 지정된 XML 태그(<title>/<meta>/<tags>/<body>) 형식으로만 응답하세요."
+    "경험·사실 작성 지침을 최우선으로 지키고, Blueprint와 경험 구성은 설명 순서의 참고 계획으로 사용하세요. 지정된 XML 태그(<title>/<tags>/<body>) 형식으로만 응답하세요."
   );
   return lines.join("\n");
 }

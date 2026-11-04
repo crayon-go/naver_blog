@@ -57,7 +57,6 @@ export function buildContentStudioCandidatePrompt(context: ContentStudioContext)
   });
   const overusedEndings = overusedTitleEndings(context.recentSnapshots.map((snapshot) => snapshot.title));
   return `${context.editorialBrief ? `${context.editorialBrief}
-[편집 안전 우선 계약] 위 편집 브리프의 안전 규칙은 아래 경험 프로필, archetype, 1인칭 체험 요구보다 우선합니다. 실제 경험이 제공되지 않았다면 본인이나 가족의 만남, 대화, 건강 변화 등 사건을 지어내지 말고 일반적인 상황과 확인 기준으로 제목과 도입을 쓰세요.
 
 ` : ""}[현재 콘텐츠]
 ${context.topicTitle ? `topic title: ${context.topicTitle}
@@ -98,9 +97,11 @@ ${context.topicTitle ? `- 제목은 topic title의 핵심(키워드 말고 무�
 - lead의 각 줄은 한 문장(25자 안팎)으로 짧게 끊고, 한 줄에 여러 문장을 쉼표로 길게 잇지 마세요.
 ${isInformationalIntent(context.intent)
     ? `- 이 글은 정보성 검색 질문에 답하는 글입니다(intent: ${context.intent}). lead의 첫 1~2줄에서 검색 질문에 대한 답의 핵심(결론·기준·범위)을 먼저 제시하세요. 검색자가 스크롤 없이 "이 글에 답이 있다"를 확인해야 합니다.
-- 며칠 기록·일주일 실험 같은 지어낸 체험 서사를 lead에 쓰지 마세요. 일반적인 설명과 독자 상황을 구분하고 직접 확인했다는 경험을 만들지 않습니다.
-- 나머지 줄은 이 글이 어디까지 다루는지(효능만인지, 주의점·방법까지인지)를 예고합니다.`
-    : `- lead에는 독자가 처한 구체적인 상황과 판단할 질문을 담으세요. 화자의 직접 경험은 만들지 마세요.`}
+- 며칠 기록·일주일 실험 같은 체험 서사로 답을 미루지 마세요. 1인칭 경험은 계기 1줄("저도 헷갈려서 찾아봤어요" 정도)로 절제합니다.
+- 나머지 줄은 답을 조금 더 구체적으로 풀거나(주의점·방법의 핵심 한 가지) 독자 상황에 공감합니다.`
+    : `- lead에는 화자의 1인칭 직접 경험(저는·제가·직접·해보니 등)이 한 줄 이상 드러나야 합니다. 쇼핑 상품 사용 후기와 치료 효과 체험은 쓰지 않습니다.`}
+- lead는 해요체("~해요/~예요/~죠")로 씁니다.
+- "이 글은 ~", "~정리해 볼게요", "이어서 ~나눠볼게요", "~에 집중해요"처럼 글을 소개·예고하는 문장은 쓰지 마세요. 예고 대신 내용을 말하세요.
 - intro 후보에는 인사말, H2, fence, 이미지 문법을 넣지 마세요.
 - 최종 조립 시 코드가 hook과 lead 사이에 고정 인사말을 삽입합니다. 인사말을 직접 생성하지 마세요.
 - XML 선언, 주석, CDATA, 코드펜스, 숫자 entity를 쓰지 말고 root와 attribute는 아래 예시 그대로 작성하세요.

@@ -52,10 +52,11 @@ for (const [instant, phase] of phases) {
     const body = buildDraftUserPrompt(topic, marked, experience, [], selection, editorialBrief);
     for (const prompt of [candidatePrompt, body]) {
       assert.ok(prompt.includes(editorialBrief));
-      assert.ok(prompt.includes("[편집 안전 우선 계약]"));
-      assert.ok(prompt.includes("사건을 지어내지 말고"));
+      // 2026-11-04 경험 허용: 편집 브리프 뒤에 체험 금지 계약을 덧붙이지 않는다.
+      assert.ok(!prompt.includes("[편집 안전 우선 계약]"));
       assert.ok(!prompt.includes("editorialFocus"));
     }
+    assert.ok(body.includes("쇼핑 상품 체험"));
     assert.ok(body.includes("계절·시기: occasion: 추석"));
     assert.ok(body.includes(selection.selectedIntro));
     assert.ok(selection.fallback);
@@ -75,7 +76,7 @@ test("unmarked topics retain ordinary prompts and fallback even during the focus
     assert.deepEqual(buildFallbackStudioCandidates({ ...context, editorialBrief }), buildFallbackStudioCandidates(context));
   }
   assert.ok(baselineBody.includes(experience));
-  assert.ok(baselineStudio.includes("화자의 직접 경험은 만들지 마세요"));
+  assert.ok(baselineStudio.includes("화자의 1인칭 직접 경험"));
   assert.ok(!baselineBody.includes("[편집 안전 우선 계약]"));
   assert.ok(!baselineStudio.includes("[편집 안전 우선 계약]"));
 });

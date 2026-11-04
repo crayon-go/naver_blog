@@ -170,14 +170,16 @@ export function buildExperiencePrompt(plan: ExperiencePlan, counts: { h2Count: n
   return [
     "[경험 구성 참고 계획]",
     `경험 유형: ${plan.profile.label} (${plan.archetype})`,
-    "도입: 독자의 구체적인 질문과 조건에서 시작한다. 실제 체험 기록이 없으므로 화자의 경험을 만들지 않는다.",
-    "본문: 비교할 조건과 명시적인 예시를 사용한다. 1인칭, 측정 기록, 대화, 성공담을 의무적으로 넣지 않는다.",
-    "마무리: 독자가 판단할 조건과 다음 행동을 짧게 알려준다. 지어낸 경험으로 결론 내리지 않는다.",
-    `결과 톤 참고: ${plan.outcomeTone}. 성공·실패 결과를 만들어 이 톤에 맞추지 않는다.`,
+    `도입: ${plan.profile.introDirection} 화자의 1인칭 경험 장면으로 연다.`,
+    `본문 장면 1: ${plan.profile.bodyMoments[0]}`,
+    `본문 장면 2: ${plan.profile.bodyMoments[1]}`,
+    "본문 경험 배치: 두 장면을 서로 다른 소제목 섹션에 한 토막씩 1인칭으로 녹인다. 장면이 섹션의 정보를 대신하지 않게 정보 → 경험 순서로 짧게 쓰고, 독자에게 기록·메모를 숙제로 내주는 섹션으로 바꾸지 않는다.",
+    `마무리: ${plan.profile.closingDirection} 화자의 판단을 한 문장 남긴다.`,
+    `결과 톤: ${plan.outcomeTone}. 쇼핑 상품 사용 후기와 치료 효과(병이 나았다·수치가 바뀌었다)는 경험으로 쓰지 않는다.`,
     `구체성 축: ${plan.profile.detailAxes.join(", ")}`,
     `피할 최근 표현: ${plan.profile.avoidPhrases.join(" / ")}`,
     `구조 계획: H2 ${counts.h2Count}개(4~7개), 인용구 ${counts.quoteCount}개는 참고이며 필요 없으면 생략한다.`,
-    "마지막 H2 바로 앞에는 체크리스트를 두고, 마지막 H2는 판단 기준과 다음 행동을 담은 closing으로 쓴다.",
+    "마지막 H2 바로 앞에는 체크리스트를 두고, 마지막 H2는 경험에서 얻은 판단과 다음 행동을 담은 closing으로 쓴다.",
     `이미지 계약: 발행 단계에서 closing을 제외한 모든 H2마다 이미지 1개, 총 ${Math.max(0, counts.h2Count - 1)}개가 자동으로 붙는다. 본문에는 이미지 문법이나 이미지 설명을 추가하지 않는다.`,
   ].join("\n");
 }

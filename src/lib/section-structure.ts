@@ -139,7 +139,7 @@ export function buildSectionStructurePrompt(plan: SectionStructurePlan, topicWor
       }
       const contracts = [
         `목적: ${section.purpose}`,
-        section.experienceMoment ? "구체적인 독자 상황을 '예를 들어'로 구분해 설명한다. 실제 경험담으로 만들지 않는다." : null,
+        section.experienceMoment ? `경험 장면(1인칭 한 토막): ${section.experienceMoment}` : null,
         `:::quote 참고 ${section.quoteCount}개(중복되거나 강조할 내용이 없으면 생략)`,
         section.checklist ? "섹션 마지막에 연속 목록 체크리스트 3~5개" : null,
         section.imageRole ? `자동 이미지 역할: ${section.imageRole}` : "이미지 없음",

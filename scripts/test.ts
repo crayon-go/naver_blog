@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { __testOrderDraftsForCategoryDiversity, __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
-import { extractBodyHeadings, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
+import { extractBodyHeadings, limitExampleMarkers, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
 import { closeDb, db, setSetting } from "../src/lib/db";
@@ -176,6 +176,7 @@ import {
   stripCanonicalGreeting,
   textSimilarity,
   type ContentStudioContext,
+  stripIntroPreviewLines,
 } from "../src/lib/content-studio";
 import {
   buildContentStudioCandidatePrompt,
@@ -357,6 +358,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "draft-generation: connects content studio selection through writer and persistence", fn: testDraftContentStudioSourceContract },
   { name: "draft UI: renders generation choices without adding them to PATCH", fn: testDraftGenerationChoicesUiContract },
   { name: "draft prompt: preserves experience, structure, quote, checklist, and image contracts", fn: testDraftSystemPromptContract },
+  { name: "writing cleanup: keeps one '예를 들어' and strips intro preview lines", fn: testWritingCleanup },
   { name: "experience-archetypes: inspects good, partial, and absent experiences", fn: testExperienceCompositionInspection },
   { name: "topic-universe-store: merges entities and stores blueprint shadows", fn: testTopicUniverseStore },
   { name: "topic-universe-store: reads valid blueprints and draft experience history", fn: testTopicUniverseReadHelpers },
@@ -4377,8 +4379,8 @@ function testExperiencePromptContract() {
   const prompt = buildExperiencePrompt(plan, { h2Count: 6, quoteCount: 4 });
   const metadata = buildExperienceMetadata(plan, STRUCTURE_ARCHETYPES[2]);
   assert.match(prompt, /경험 구성 참고 계획/);
-  assert.match(prompt, /화자의 경험을 만들지 않는다/);
-  assert.match(prompt, /성공담을 의무적으로 넣지 않는다/);
+  assert.match(prompt, /화자의 1인칭 경험 장면으로 연다/);
+  assert.match(prompt, /쇼핑 상품 사용 후기와 치료 효과/);
   assert.match(prompt, /H2 6개\(4~7개\)/);
   assert.match(prompt, /인용구 4개는 참고이며 필요 없으면 생략/);
   assert.match(prompt, /체크리스트/);
@@ -4439,18 +4441,18 @@ function testDraftUserPromptContract() {
   }, blueprint, experiencePrompt, ["첫시도", "중단"]);
 
   assert.match(prompt, /실패 뒤 방법을 바꾼 경험 \(실패후조정\)/);
-  assert.match(prompt, /실제 체험 기록이 없으므로 화자의 경험을 만들지 않는다/);
+  assert.match(prompt, /화자의 1인칭 경험 장면으로 연다/);
   assert.match(prompt, /최근 실제 초안 경험 유형[\s\S]*첫시도, 중단/);
   assert.match(prompt, /H2 5개, :::quote 4개/);
   assert.match(prompt, /비마무리 H2마다 이미지 4개가 자동 배치/);
   assert.match(prompt, /Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선/);
   // storage는 정보성 의도 — 본문도 첫 H2에서 답을 먼저 내야 한다.
   assert.match(prompt, /\[정보성 검색 의도 계약\]/);
-  assert.match(prompt, /첫 번째 H2 섹션의 첫 문단에서 검색 질문의 답/);
+  assert.match(prompt, /첫 번째 H2는 핵심 키워드를 그대로 담고 검색 질문 자체에 답합니다/);
   assert.match(prompt, /H2 구조 조립 필수 계약/);
   assert.ok(sectionPlan.sections.slice(0, -1).every((section) => prompt.includes(`역할 예시: ${section.heading}`)));
   assert.match(prompt, /주제 핵심어\(장마철, 보관/);
-  assert.match(prompt, /<title>\/<meta>\/<tags>\/<body>/);
+  assert.match(prompt, /<title>\/<tags>\/<body>/);
 
   const studioSelection = createContentStudioSelection(null, contentStudioContext({
     primaryQuery: blueprint.primaryQuery,
@@ -4545,9 +4547,21 @@ async function testDraftGenerationChoicesUiContract() {
   assert.match(bodyImagesRoute, /storedImage\?\.heading === s\.heading/);
 }
 
+function testWritingCleanup() {
+  assert.equal(limitExampleMarkers("예를 들어 A.\n그리고 예를 들어, B.\n(예를 들면 C)"), "예를 들어 A.\n그리고 B.\n(C)");
+  const lead = "대부분은 피로 때문에 생겨요.\n잠을 설치면 살펴볼 만해요.\n이 글은 원인을 먼저 정리해요.\n저도 한동안 밤마다 그랬어요.\n가볍게 넘길 때와 아닐 때가 달라요.\n이어서 구분 기준을 나눠볼게요.";
+  assert.equal(stripIntroPreviewLines(lead), "대부분은 피로 때문에 생겨요.\n잠을 설치면 살펴볼 만해요.\n저도 한동안 밤마다 그랬어요.\n가볍게 넘길 때와 아닐 때가 달라요.");
+  // 지우면 4줄 미만이 되면 원문을 유지한다.
+  const short = "A예요.\n이 글은 B를 정리해요.\nC예요.\nD예요.";
+  assert.equal(stripIntroPreviewLines(short), short);
+}
+
 function testDraftSystemPromptContract() {
-  assert.match(draftSystemPrompt(), /실제 사용자 체험 기록은 제공되지 않았습니다/);
-  assert.match(draftSystemPrompt(), /기관명만 넣어 근거를 꾸미지 마세요/);
+  // 2026-11-04: 생활 경험은 허용, 쇼핑 상품 사용 후기·치료 효과 체험만 금지.
+  assert.match(draftSystemPrompt(), /화자\(블로거\)의 1인칭 경험을 자연스럽게 씁니다/);
+  assert.match(draftSystemPrompt(), /① 쇼핑 상품 체험/);
+  assert.match(draftSystemPrompt(), /② 치료 효과 체험/);
+  assert.match(draftSystemPrompt(), /해요체 중심/);
   assert.doesNotMatch(draftSystemPrompt(), /구체 경험 \*\*2회 이상/);
   assert.match(draftSystemPrompt(), /소제목\(`##`\) 4~7개/);
   assert.match(draftSystemPrompt(), /0~3개 권장/);
@@ -5647,8 +5661,9 @@ function testContentStudioGenerationPrompt() {
   assert.match(prompt, /<candidates version="1">/);
   assert.match(prompt, /<hook>한 줄 hook<\/hook><lead>첫 문장\./);
   assert.match(prompt, /lead는 정확히 4~6개의 문장을 각각 별도의 줄로 씁니다/);
-  // 실제 체험 기록이 없는 후기 주제도 경험을 만들어내지 않는다.
-  assert.match(prompt, /화자의 직접 경험은 만들지 마세요/);
+  // 2026-11-04 경험 허용: 비정보성 lead는 1인칭 경험을 요구하고, 글 소개 문장은 금지한다.
+  assert.match(prompt, /lead에는 화자의 1인칭 직접 경험/);
+  assert.match(prompt, /글을 소개·예고하는 문장은 쓰지 마세요/);
   assert.doesNotMatch(prompt, /정보성 검색 질문에 답하는 글/);
 
   // 정보성 의도는 정답 선행 계약으로 갈아탄다 — 지어낸 체험 일기("월요일부터 시작했어요")가
@@ -5656,7 +5671,7 @@ function testContentStudioGenerationPrompt() {
   const informationalPrompt = buildContentStudioCandidatePrompt(contentStudioContext({ intent: "how_to" }));
   assert.match(informationalPrompt, /정보성 검색 질문에 답하는 글입니다\(intent: how_to\)/);
   assert.match(informationalPrompt, /첫 1~2줄에서 검색 질문에 대한 답의 핵심/);
-  assert.match(informationalPrompt, /지어낸 체험 서사를 lead에 쓰지 마세요/);
+  assert.match(informationalPrompt, /체험 서사로 답을 미루지 마세요/);
   assert.doesNotMatch(informationalPrompt, /lead에는 화자의 1인칭 직접 경험/);
 }
 

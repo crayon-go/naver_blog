@@ -261,9 +261,19 @@ export function splitBodyByHeadings(md: string): BodyBlock[] {
 }
 
 export function normalizeGeneratedMarkdown(md: string): string {
-  return removeDuplicatePullQuotes(
+  return limitExampleMarkers(removeDuplicatePullQuotes(
     normalizeBoldMarkers(removeLeadingSummaryBlockquote(md))
-  ).trim();
+  )).trim();
+}
+
+// '예를 들어'가 글마다 2~3번씩 반복돼 양산 티가 났다(10-27 이후 56건 중 55건이 2회 이상).
+// 첫 번째만 남기고 뒤의 것은 표지만 지운다 — "예를 들어 퇴근 직전…" → "퇴근 직전…".
+export function limitExampleMarkers(md: string, keep = 1): string {
+  let seen = 0;
+  return md.replace(/(^|[\s(])예를 들(어|면)[,\s]\s*/gm, (whole, lead: string) => {
+    seen += 1;
+    return seen <= keep ? whole : lead;
+  });
 }
 
 function removeLeadingSummaryBlockquote(md: string): string {

@@ -1,6 +1,7 @@
 import { findFirstH2OutsideFences } from "./body-intro";
 import { greeting } from "./blog-identity";
 import { josa } from "./korean-josa";
+import { isInformationalIntent } from "./topic-strategy";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
 
 // 클라이언트(편집 페이지)도 쓰는 순수 함수라 서버 전용 의존성이 없는 모듈에 둔다.
@@ -172,11 +173,20 @@ function normalizeLeadLines(lead: string): string {
   return (sentences.length >= existing.length ? sentences : existing).join("\n");
 }
 
+// "이 글은 원인을 먼저 정리해요. 이어서 ~나눠볼게요." 같은 글 소개 문장은 답을 늦추고 목차처럼 읽힌다.
+// 감점 대신 지운다 — 지워도 4줄이 남을 때만(줄이 모자라면 원문 유지, 채점은 그대로).
+const INTRO_PREVIEW_LINE = /^(이 글(은|에서는?)|이번 글(은|에서는?)|오늘(은| 글은))|(정리해\s?(볼게요|드릴게요|봤어요|보겠습니다)|나눠\s?(볼게요|보겠습니다)|살펴\s?(볼게요|보겠습니다)|짚어\s?(볼게요|보겠습니다)|집중해요|다뤄\s?(볼게요|보겠습니다))[.!]?$/;
+export function stripIntroPreviewLines(lead: string): string {
+  const lines = lead.split("\n").map((line) => line.trim()).filter(Boolean);
+  const kept = lines.filter((line) => !INTRO_PREVIEW_LINE.test(line));
+  return kept.length >= 4 && kept.length < lines.length ? kept.join("\n") : lines.join("\n");
+}
+
 function parseIntroBody(body: string): { hook: string; lead: string } {
   const match = body.match(/^\s*<hook>([\s\S]*?)<\/hook>\s*<lead>([\s\S]*?)<\/lead>\s*$/);
   if (!match) throw new Error("intro는 hook과 lead를 이 순서로 한 번씩 포함해야 합니다.");
   const hook = decodeXml(match[1].trim());
-  const lead = normalizeLeadLines(decodeXml(match[2].trim()));
+  const lead = stripIntroPreviewLines(normalizeLeadLines(decodeXml(match[2].trim())));
   assertCandidateText(hook, "hook");
   assertCandidateText(lead, "lead");
   if (introForbidden().test(`${hook}\n${lead}`)) throw new Error("intro candidate에 인사말, H2, fence 또는 이미지를 넣을 수 없습니다.");
@@ -582,7 +592,12 @@ export function scoreIntroCandidates(
     score += addReason(reasons, entityPresent || coverage >= 0.5, 6, "hook keyword");
     score += addReason(reasons, candidate.archetype === context.assignedIntroArchetype, 10, "assigned archetype");
     score += addReason(reasons, leadLines >= 4 && leadLines <= 7, 10, "lead lines");
-    // No score bonus for "며칠/기록/직접": no actual experience record was supplied.
+    // 1인칭 경험 가점(2026-11-04 경험 허용). 예전 경험 어휘 가점('기록'·'며칠')은 모든 글에 기록 숙제를 퍼뜨려
+    // 되살리지 않고, 화자가 드러나는지만 본다. 정보성 의도는 정답 선행이 우선이라 끈다.
+    if (!isInformationalIntent(context.intent) && /(저는|제가|저도|저희|직접|해보니|써보니|먹어보니)/.test(candidate.lead)) {
+      score += 6;
+      reasons.push("first-person lead +6");
+    }
     if ((previewCounts.get(preview) ?? 0) === 1) { score += 4; reasons.push("scroll preview variation +4"); }
     else { score -= 7; reasons.push("repeated scroll preview -7"); }
     if (similarity >= 0.72) { score -= 25; reasons.push("recent similarity -25"); }
