@@ -101,6 +101,12 @@ const CLUSTER_STOPWORDS = [
 ];
 
 export function inferTopicIntent(title: string, keyword: string | null | undefined): TopicIntent {
+  // 검색 의도는 키워드가 정한다. "모과차 효능, 목 칼칼한 환절기에"는 제목의 '환절기'가 먼저 걸려 seasonal이 됐고,
+  // 정보성 계약(첫 H2에서 효능에 답하기)이 빠져 효능 섹션 없는 글이 나왔다(2026-11-04). 키워드에 정보성 표지가 있으면 그걸 쓴다.
+  const fromKeyword = keyword?.trim()
+    ? INTENT_PATTERNS.find((p) => isInformationalIntent(p.intent) && p.re.test(keyword))?.intent
+    : undefined;
+  if (fromKeyword) return fromKeyword;
   const text = `${title} ${keyword ?? ""}`.replace(/\s+/g, " ");
   return INTENT_PATTERNS.find((p) => p.re.test(text))?.intent ?? "general";
 }

@@ -3210,7 +3210,11 @@ async function testHomeModuleBoundaries() {
 }
 
 function testTopicStrategyScoring() {
-  assert.equal(inferTopicIntent("바나나 효능과 부작용 알아봐요", "바나나 효능"), "side_effect");
+  // 키워드의 정보성 표지가 제목보다 먼저다(2026-11-04).
+  assert.equal(inferTopicIntent("바나나 효능과 부작용 알아봐요", "바나나 효능"), "benefit");
+  assert.equal(inferTopicIntent("모과차 효능, 목 칼칼한 환절기에 마셔볼까", "모과차 효능"), "benefit");
+  assert.equal(inferTopicIntent("바나나 효능과 부작용 알아봐요", null), "side_effect");
+  assert.equal(inferTopicIntent("김장봉투 고르는 기준, 김치 소분할 때", "김장봉투"), "comparison");
 
   const result = scoreTopicSuggestion({
     title: "바나나 보관방법 갈변 막는 법",
