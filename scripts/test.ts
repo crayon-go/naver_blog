@@ -1111,7 +1111,7 @@ function testSchedulerSlots() {
 }
 
 // 2026-11-04 배분(출근 > 점심 > 저녁 > 낮): 6건 = 출근2·점심2·저녁1·낮1, 8건 = 출근3·점심2·저녁2·낮1,
-// 10건 = 출근3·점심2·저녁3·낮2. 두 글 사이는 항상 60분 이상이고 건수가 빠지지 않아야 한다.
+// 10건 = 출근3·점심2·저녁3·낮2. 두 글 사이는 항상 40분 이상이고 건수가 빠지지 않아야 한다.
 function testSchedulerSixPerDay() {
   const day = new Date(2026, 0, 2, 0, 0, 0, 0);
   const early = new Date(2026, 0, 1, 6, 0, 0, 0);
@@ -1123,7 +1123,7 @@ function testSchedulerSixPerDay() {
       assert.equal(slots.length, count);
       const minutes = slots.map((s) => s.scheduledAt.getHours() * 60 + s.scheduledAt.getMinutes());
       for (let i = 1; i < minutes.length; i++) {
-        assert.ok(minutes[i] - minutes[i - 1] >= 60, `간격 ${minutes[i] - minutes[i - 1]}분: ${minutes.join(",")}`);
+        assert.ok(minutes[i] - minutes[i - 1] >= 40, `간격 ${minutes[i] - minutes[i - 1]}분: ${minutes.join(",")}`);
       }
       assert.equal(minutes.filter((m) => inWindow(m, 6 * 60 + 30, 9 * 60 + 30)).length, commute, `${count}건 출근`);
       assert.equal(minutes.filter((m) => inWindow(m, 11 * 60, 13 * 60)).length, lunch, `${count}건 점심`);
@@ -1147,7 +1147,7 @@ function testSchedulerRespectsExistingTimes() {
     assert.ok(minutes.some((m) => m < 12 * 60), `오전 배치 없음: ${minutes.join(",")}`);
     for (const m of minutes) {
       for (const e of existing) {
-        assert.ok(Math.abs(m - e) >= 60, `기존 ${e}분과 ${m}분이 ${Math.abs(m - e)}분 간격`);
+        assert.ok(Math.abs(m - e) >= 40, `기존 ${e}분과 ${m}분이 ${Math.abs(m - e)}분 간격`);
       }
     }
   }

@@ -1252,7 +1252,9 @@ test("same-day scoped planning counts elapsed reservations and preserves their s
   assert.equal(publishDayBudget(scope()).occupied, 6);
   const added = (schedules() as { id: number; scheduled_at: string }[]).filter((row) => !protectedRows.some((previous) => previous.id === row.id));
   assert.equal(added.length, 1);
-  assert.ok(new Date(added[0].scheduled_at).getHours() >= 14, "elapsed noon reservation still excludes nearby lunch slots");
+  // 지난 12:00 예약도 점유로 남아 그 40분 안(MIN_GAP_MIN, 11-04 60 → 40)은 비운다.
+  const addedAt = new Date(added[0].scheduled_at);
+  assert.ok(addedAt.getHours() * 60 + addedAt.getMinutes() >= 12 * 60 + 40, "elapsed noon reservation still excludes nearby lunch slots");
   for (const row of protectedRows) assert.deepEqual(schedules().find((item) => (item as { id: number }).id === row.id), row);
 });
 
