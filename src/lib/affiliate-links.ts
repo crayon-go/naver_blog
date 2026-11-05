@@ -1,4 +1,6 @@
-// 쇼핑 커넥트(브랜드커넥트 어필리에이트) 상품 링크 — 글마다 서로 다른 상품 2개를 본문 중간에 넣는다(2026-10-22 사용자 결정).
+// 쇼핑 상품 링크 — 글마다 서로 다른 상품 2개를 본문 중간에 넣는다(2026-10-22 사용자 결정).
+// 2026-11-05 사용자 결정: 쇼핑 커넥트(브랜드커넥트) 효과가 적어 쿠팡파트너스로 바꾼다(AFFILIATE_PROVIDER). 쇼핑 커넥트
+// 코드는 지우지 않고 남겨 둔다 — 상품 고르는 흐름은 같고, 검색·링크 생성 클라이언트만 다르다(쿠팡은 coupang-partners.ts).
 //
 // 흐름: 글에서 상품 검색어 후보를 뽑고(Haiku) → 브랜드커넥트 상품찾기를 검색 → 상위 20개(판매중·중복 제외)를
 // Haiku가 이 글 독자에게 맞는지 판정 → 관련도 높은 순, 같으면 검색 결과 순서로 고른다 → 이미 발급된 링크가
@@ -23,9 +25,18 @@ import { CONTENT_STUDIO_MODEL_ID, createWithMinThinking } from "./anthropic";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { dataPath, sessionPath } from "./data-path";
 import { extractBodyHeadings, productSectionIndexes, splitBodyByHeadings } from "./markdown";
+import { openCoupangClient } from "./coupang-partners";
 
-export const AFFILIATE_DISCLOSURE =
-  "이 포스팅은 네이버 쇼핑 커넥트 활동의 일환으로, 판매 발생 시 수수료를 제공받습니다.";
+export type AffiliateProvider = "coupang" | "brandconnect";
+export const AFFILIATE_PROVIDER: AffiliateProvider = "coupang";
+export const AFFILIATE_PROVIDER_LABEL = AFFILIATE_PROVIDER === "coupang" ? "쿠팡파트너스" : "쇼핑 커넥트(브랜드커넥트)";
+
+// 대가성 문구 — 쿠팡 문구는 링크 생성 화면 '활동 시 주의 사항'의 필수 문구 그대로(2026-11-05 실측).
+const DISCLOSURES: Record<AffiliateProvider, string> = {
+  coupang: "이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.",
+  brandconnect: "이 포스팅은 네이버 쇼핑 커넥트 활동의 일환으로, 판매 발생 시 수수료를 제공받습니다.",
+};
+export const AFFILIATE_DISCLOSURE = DISCLOSURES[AFFILIATE_PROVIDER];
 export const AFFILIATE_LINKS_PER_POST = 2;
 // 관련도 판정에 보여줄 검색 결과 수.
 const JUDGE_TOP = 20;
@@ -67,6 +78,8 @@ const PLAN_VERSION = 3;
 
 interface StoredPlan {
   version?: number;
+  // 없으면 쿠팡 전환 전 저장분(쇼핑 커넥트).
+  provider?: AffiliateProvider;
   bodyHash: string;
   title: string;
   picks: AffiliatePick[];
@@ -207,7 +220,7 @@ export function buildCandidatePrompt(draft: AffiliateDraft): string {
     "소제목(번호: 소제목 — 내용 앞부분):",
     ...sections.map((section) => `${section.sectionIndex}: ${section.heading} — ${section.text}`),
     "",
-    "네이버 쇼핑에서 이 글 독자가 실제로 살 만한 상품 검색어 4개를 고르세요.",
+    "쇼핑몰에서 이 글 독자가 실제로 살 만한 상품 검색어 4개를 고르세요.",
     "- 검색어는 2~12자 일반명사(브랜드명·모델명 금지). 그대로 쇼핑 검색에 넣습니다.",
     "- 글이 권하거나 글의 상황에 필요한 물건. 본문에 직접 나온 준비물·도구·식품이 있으면 그것을 먼저 고르세요.",
     "- 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
@@ -330,6 +343,8 @@ export function loadAffiliatePlan(draft: Pick<AffiliateDraft, "draftId" | "title
   try {
     const stored = JSON.parse(fs.readFileSync(planPath(draft.draftId), "utf8")) as StoredPlan;
     if (stored.version !== PLAN_VERSION || stored.bodyHash !== bodyHash(draft.title, draft.bodyMd)) return null;
+    // 다른 쇼핑몰 링크로 저장된 것(쿠팡 전환 전 naver.me 링크)은 다시 고른다.
+    if ((stored.provider ?? "brandconnect") !== AFFILIATE_PROVIDER) return null;
     return Array.isArray(stored.picks) && stored.picks.length > 0 ? stored.picks : null;
   } catch {
     return null;
@@ -339,7 +354,7 @@ export function loadAffiliatePlan(draft: Pick<AffiliateDraft, "draftId" | "title
 function savePlan(draft: AffiliateDraft, picks: AffiliatePick[]): void {
   const file = planPath(draft.draftId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const stored: StoredPlan = { version: PLAN_VERSION, bodyHash: bodyHash(draft.title, draft.bodyMd), title: draft.title, picks, createdAt: new Date().toISOString() };
+  const stored: StoredPlan = { version: PLAN_VERSION, provider: AFFILIATE_PROVIDER, bodyHash: bodyHash(draft.title, draft.bodyMd), title: draft.title, picks, createdAt: new Date().toISOString() };
   fs.writeFileSync(file, JSON.stringify(stored, null, 2));
 }
 
@@ -377,7 +392,7 @@ export async function planAffiliateLinks(
       searchErrors = 0;
     } catch (error) {
       if (++searchErrors >= 3) {
-        throw new Error(`쇼핑 커넥트 검색이 연달아 실패했습니다(브랜드커넥트 문제 추정): ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`${AFFILIATE_PROVIDER_LABEL} 검색이 연달아 실패했습니다(쇼핑몰 쪽 문제 추정): ${error instanceof Error ? error.message : String(error)}`);
       }
       continue;
     }
@@ -402,9 +417,9 @@ export async function planAffiliateLinks(
     const product = pickRelevant(top, grades, taken, 0);
     if (product) take(candidate, product);
   }
-  // 검색 결과 전체에 상품이 하나뿐이면 그 하나라도 넣는다. 하나도 없으면 브랜드커넥트 쪽 문제로 본다.
+  // 검색 결과 전체에 상품이 하나뿐이면 그 하나라도 넣는다. 하나도 없으면 쇼핑몰 쪽 문제로 본다.
   if (chosen.length === 0) {
-    throw new Error(`쇼핑 커넥트 검색이 모두 실패하거나 비어 상품을 못 가져왔습니다(검색어 ${queue.map((c) => c.keyword).join(", ")}).`);
+    throw new Error(`${AFFILIATE_PROVIDER_LABEL} 검색이 모두 실패하거나 비어 상품을 못 가져왔습니다(검색어 ${queue.map((c) => c.keyword).join(", ")}).`);
   }
   const picks: AffiliatePick[] = [];
   for (const { candidate, product } of chosen) {
@@ -506,7 +521,7 @@ const OPEN_RETRY_DELAYS_MS = [15_000, 45_000];
 
 export async function prepareAffiliateLinks(
   drafts: readonly AffiliateDraft[],
-  open: () => Promise<BrandConnectClient> = () => openBrandConnect(),
+  open: () => Promise<BrandConnectClient> = () => (AFFILIATE_PROVIDER === "coupang" ? openCoupangClient() : openBrandConnect()),
   ask?: AskModel,
   retryDelaysMs: readonly number[] = OPEN_RETRY_DELAYS_MS,
   copy?: AskModel

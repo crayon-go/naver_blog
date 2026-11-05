@@ -24,7 +24,7 @@ import { ensureNaverSession } from "./ensure-naver-session";
 import { parseNaverTags } from "./tags";
 import { dataPath } from "./data-path";
 import { imageGenerationEnabled } from "./image-mode";
-import { AFFILIATE_DISCLOSURE, prepareAffiliateLinks, type AffiliatePick } from "./affiliate-links";
+import { AFFILIATE_DISCLOSURE, AFFILIATE_PROVIDER_LABEL, prepareAffiliateLinks, type AffiliatePick } from "./affiliate-links";
 
 // 상품 링크 넣는 방식: card = 소개 문장만 붙여 넣고 발행기가 그 아래에 주소를 쳐 상품 카드로 바꾼다,
 // text = 소개 문장 + '상품명 보러가기' 글자 링크를 함께 붙여 넣는다(카드가 계속 안 될 때의 마지막 방식).
@@ -90,7 +90,7 @@ export interface WorkerServices {
   backfillPostUrls: typeof backfillPostUrls;
   ensureNaverSession: typeof ensureNaverSession;
   resolveNaverCategoryNo: typeof resolveNaverCategoryNo;
-  // 쇼핑 커넥트 상품 링크 준비. 없으면(오프라인 테스트) 링크 없이 발행한다 — 운영 기본값에는 항상 있다.
+  // 쇼핑 상품 링크(쿠팡파트너스) 준비. 없으면(오프라인 테스트) 링크 없이 발행한다 — 운영 기본값에는 항상 있다.
   prepareAffiliateLinks?: typeof prepareAffiliateLinks;
 }
 
@@ -201,7 +201,7 @@ export async function runScheduledRegistrations(
     });
   }
 
-  // 쇼핑 커넥트 상품 링크 2개(필수) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
+  // 쇼핑 상품 링크 2개(필수) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
   // 못 채운 글은 아래에서 실패로 남겨 다음 실행이 다시 준비한다(그 글만 빠지고 배치는 계속).
   const affiliate = services.prepareAffiliateLinks && registrable.length > 0 && !options.signal?.aborted
     ? await services.prepareAffiliateLinks(registrable.map((it) => ({
@@ -263,13 +263,13 @@ export async function runScheduledRegistrations(
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
       const prepared = affiliate?.get(it.draft_id);
-      // 검색만 되면 관련도가 낮아도 상품 2개를 채운다(affiliate-links.ts). 여기 오는 건 브랜드커넥트 쪽 문제(접속
+      // 검색만 되면 관련도가 낮아도 상품 2개를 채운다(affiliate-links.ts). 여기 오는 건 쇼핑몰(쿠팡파트너스) 쪽 문제(접속
       // 불가·차단·검색 실패)로 상품을 못 가져온 경우 — 그때는 상품 없이 글을 예정대로 올린다(2026-10-25 사용자 결정).
       if (affiliate && !Array.isArray(prepared)) {
         logOperation({
           kind: "publish",
           status: "warn",
-          message: `쇼핑 커넥트 상품을 못 가져와 상품 없이 등록합니다(브랜드커넥트 문제): ${it.draft_title}`,
+          message: `${AFFILIATE_PROVIDER_LABEL} 상품을 못 가져와 상품 없이 등록합니다: ${it.draft_title}`,
           topicId: it.topic_id,
           draftId: it.draft_id,
           scheduleId: it.schedule_id,

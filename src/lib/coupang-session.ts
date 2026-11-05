@@ -76,7 +76,7 @@ export function coupangSessionSaved(): boolean {
 }
 
 const isLoginUrl = (url: string) => /login\.coupang\.com/.test(url);
-const LINK_PAGE = "https://partners.coupang.com/#affiliate/ws/link";
+export const LINK_PAGE = "https://partners.coupang.com/#affiliate/ws/link";
 
 // 파트너스 화면은 /api/v1/config를 받아야 그려진다. 쿠팡 봇 차단(Akamai)이 403을 주면 화면이 빈 채로 남는다 —
 // 빈 화면을 '로그인됨'으로 보면 안 된다(2026-11-05 실측: 로그인 직후에도 config·region이 403).
@@ -216,7 +216,7 @@ export async function openCoupangPartners(opts: { manualWaitMs?: number } = {}):
 
 // 쿠팡 브라우저는 한 번에 하나 — 같은 프로필 폴더는 두 Chrome이 동시에 열 수 없다.
 const LOCK_KEY = "__coupangSessionChain__";
-type Chain = { tail: Promise<unknown>; busy: number };
+type Chain = { tail: Promise<void>; busy: number };
 function chain(): Chain {
   const g = globalThis as unknown as Record<string, Chain | undefined>;
   return (g[LOCK_KEY] ??= { tail: Promise.resolve(), busy: 0 });
@@ -226,15 +226,30 @@ export function coupangBusy(): boolean {
   return chain().busy > 0;
 }
 
-export async function withCoupangLock<T>(fn: () => Promise<T>): Promise<T> {
+/** 쿠팡 브라우저 차례를 받는다 — 돌려받은 함수로 반납(여러 번 불러도 한 번만 반납). */
+export async function acquireCoupangLock(): Promise<() => void> {
   const c = chain();
   c.busy++;
-  const run = c.tail.then(fn, fn);
-  c.tail = run.catch(() => {});
-  try {
-    return await run;
-  } finally {
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => (release = resolve));
+  const prev = c.tail;
+  c.tail = prev.then(() => mine);
+  await prev;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
     c.busy--;
+    release();
+  };
+}
+
+export async function withCoupangLock<T>(fn: () => Promise<T>): Promise<T> {
+  const release = await acquireCoupangLock();
+  try {
+    return await fn();
+  } finally {
+    release();
   }
 }
 

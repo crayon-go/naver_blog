@@ -18,11 +18,12 @@ import {
   type BrandConnectClient,
   type BrandConnectProduct,
 } from "../src/lib/affiliate-links";
+import { linkGenerationUrl, toAffiliateProduct, type CoupangProduct } from "../src/lib/coupang-partners";
 import { setImageGenerationEnabled } from "../src/lib/image-mode";
 import { bodyImageHeadings, productSectionIndexes } from "../src/lib/markdown";
 import { buildBodyBlocks, runScheduledRegistrations } from "../src/lib/naver-worker";
 
-// 쇼핑 커넥트 상품 링크(2026-10-22): 랭킹 상위 10개 중 최고 수수료, 서로 다른 상품 2개 필수, 기존 링크 재사용,
+// 쇼핑 상품 링크(2026-10-22, 11-05 쿠팡파트너스로 교체 — 선택 흐름은 같다): 랭킹 상위 10개 중 최고 수수료, 서로 다른 상품 2개 필수, 기존 링크 재사용,
 // 대가성 문구는 맨 끝. 브랜드커넥트·모델·네이버는 모두 가짜다.
 let root: string;
 
@@ -227,6 +228,51 @@ test("stored links are reused without opening Brand Connect; open failure fails 
   assert.equal(opened, 3, "open is retried twice, then not again for every draft");
   assert.match(String(changed.get(6)), /로그인 만료/);
   assert.match(String(changed.get(7)), /로그인 만료/);
+});
+
+test("a plan saved before the Coupang switch (naver.me links, no provider) is chosen again", async () => {
+  const draft = { draftId: 21, title: "t", category: "c", bodyMd: md };
+  const fake = fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] });
+  await planAffiliateLinks(draft, fake.client, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));
+  const file = path.join(root, "affiliate-links", "21.json");
+  const stored = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  assert.equal(stored.provider, "coupang");
+  delete stored.provider;
+  fs.writeFileSync(file, JSON.stringify(stored));
+  let opened = 0;
+  await prepareAffiliateLinks([draft], async () => { opened++; return fake.client; }, ask([{ keyword: "행주", sectionIndex: 0 }]), undefined, noCopy);
+  assert.equal(opened, 1, "old Naver Shopping plan is not reused");
+});
+
+// 쿠팡파트너스(2026-11-05): 검색 결과를 선택 로직 모양으로 바꾸고, 품절·성인·무효 상품은 빼고, 링크 생성 화면 주소를 만든다.
+test("coupang: sold-out, adult and invalid products are not usable; order is kept", () => {
+  const base: CoupangProduct = { productId: 1, itemId: 10, vendorItemId: 100, title: "스텐 텀블러 500ml" };
+  const items = [
+    { ...base, productId: 1, isSoldOut: true },
+    { ...base, productId: 2, title: "성인용품", isAdult: true },
+    { ...base, productId: 3, title: "무효", valid: false },
+    { ...base, productId: 4, title: "보온병" },
+    { ...base, productId: 5, title: "밀폐용기" },
+  ].map(toAffiliateProduct);
+  assert.deepEqual(usableTop(items).map((p) => p.id), [4, 5]);
+  assert.equal(items[3].commissionRate, 0);
+  assert.equal(items[3].shortenUrl, null);
+});
+
+test("coupang: link generation URL matches the screen's '링크 생성' route", () => {
+  const url = linkGenerationUrl({
+    productId: 8640872937, itemId: 25569783821, vendorItemId: 92080155955, type: "PRODUCT",
+    title: "허니앤버니 텀블러, 1개", image: "https://t5a.coupangcdn.com/a.png", discountRate: 17, originPrice: 34800, salesPrice: 28700, travel: false,
+  });
+  assert.ok(url.startsWith("https://partners.coupang.com/#affiliate/ws/linkgeneration/PRODUCT/8640872937/25569783821?"));
+  const params = new URLSearchParams(url.split("?")[1]);
+  assert.equal(params.get("product[vendorItemId]"), "92080155955");
+  assert.equal(params.get("product[title]"), "허니앤버니 텀블러, 1개");
+  assert.equal(params.get("product[travel]"), "false");
+});
+
+test("disclosure is Coupang's required sentence", () => {
+  assert.equal(AFFILIATE_DISCLOSURE, "이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.");
 });
 
 const picks: AffiliatePick[] = [

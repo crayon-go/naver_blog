@@ -56,11 +56,12 @@ async function main() {
     fs.writeFileSync(path.join(OUT, "2-results.html"), await page.content());
 
     if (create) {
-      const card = page.locator("[class*='product'] img, .search-product img").first();
-      await card.hover();
+      const button = page.locator("button.btn-generate-link").first();
+      // 버튼은 상품 썸네일에 마우스를 올려야 보인다 — 버튼을 감싼 카드 위로 올린다.
+      await button.locator("xpath=ancestor::*[.//img][1]").hover();
       await page.waitForTimeout(800);
       await page.screenshot({ path: path.join(OUT, "3-hover.png") });
-      await page.locator("button:has-text('링크 생성'), button:has-text('링크생성'), a:has-text('링크 생성'), a:has-text('링크생성')").first().click({ timeout: 8_000 });
+      await button.click({ timeout: 8_000 });
       await page.waitForTimeout(5_000);
       console.log("[probe] link page url", page.url());
       await page.screenshot({ path: path.join(OUT, "4-link-created.png"), fullPage: true });
