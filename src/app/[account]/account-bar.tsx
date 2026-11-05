@@ -5,6 +5,7 @@ import { Plus, Settings2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { accountHref, useAccount } from "@/lib/account-client";
 import { ImageModeToggle } from "../image-mode-toggle";
+import { CoupangButton, CoupangPanel, useCoupangStatus } from "../coupang-login-control";
 
 export interface AccountBarItem {
   key: string;
@@ -29,12 +30,13 @@ const ACCENTS = [
 const INPUT =
   "h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900";
 
-type Panel = "add" | "edit" | null;
+type Panel = "add" | "edit" | "coupang" | null;
 
 export default function AccountBar({ accounts }: { accounts: AccountBarItem[] }) {
   const current = useAccount();
   const [panel, setPanel] = useState<Panel>(null);
   const currentItem = accounts.find((account) => account.key === current.key);
+  const coupang = useCoupangStatus();
 
   return (
     <nav aria-label="블로그 계정" className="border-b border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
@@ -61,6 +63,11 @@ export default function AccountBar({ accounts }: { accounts: AccountBarItem[] })
         )}
         <div className="ml-auto flex items-center gap-1">
           <ImageModeToggle />
+          <CoupangButton
+            status={coupang.status}
+            open={panel === "coupang"}
+            onToggle={() => setPanel(panel === "coupang" ? null : "coupang")}
+          />
           {currentItem && !currentItem.isDefault && (
             <button
               type="button"
@@ -83,6 +90,9 @@ export default function AccountBar({ accounts }: { accounts: AccountBarItem[] })
       </div>
       {panel === "add" && <AccountForm mode="add" onDone={() => setPanel(null)} />}
       {panel === "edit" && currentItem && <AccountForm mode="edit" initial={currentItem} onDone={() => setPanel(null)} />}
+      {panel === "coupang" && coupang.status && (
+        <CoupangPanel status={coupang.status} onChange={() => void coupang.refresh()} onDone={() => setPanel(null)} />
+      )}
     </nav>
   );
 }
