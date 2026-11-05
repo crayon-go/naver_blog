@@ -475,6 +475,16 @@ test("planner puts products only on the product slots", async () => {
   assert.deepEqual(picksOut.map((pick) => pick.sectionIndex).sort(), [1, 2], "an off-slot section is pulled back onto a product slot");
 });
 
+test("publish: hook before the cover is 19px bold, two blank lines after the disclosure; greeting stays plain", () => {
+  const body = ["겨울마다 난방텐트를 꺼내는데,", "아낀 돈보다 위험이 클 수 있어요.", "", "안녕하세요.", "호두방정입니다.", "", "## 미리 준비할 것", "본문입니다.", "", "## 마무리", "끝."].join("\n");
+  const withLinks = buildBodyBlocks(body, null, false, picks)!;
+  assert.ok(withLinks[0].html.includes(`${AFFILIATE_DISCLOSURE}</p><p style="margin:0;line-height:1.6;">&nbsp;</p><p style="margin:0;line-height:1.6;">&nbsp;</p><p style`), "two blank lines between disclosure and hook");
+  assert.match(withLinks[0].html, /font-size:19px;"><b style="font-weight:bold;">겨울마다 난방텐트를 꺼내는데,<br>아낀 돈보다 위험이 클 수 있어요\.<\/b>/);
+  assert.ok(!withLinks[1].html.includes("font-size:19px"), "greeting keeps the normal style");
+  const plain = buildBodyBlocks(body, null, false, [])!;
+  assert.ok(!plain[0].html.includes(AFFILIATE_DISCLOSURE) && plain[0].html.startsWith('<p style="margin:0 0 16px;line-height:1.9;color:#1f2937;text-align:center;font-size:19px;">'), "hook is emphasized even without products");
+});
+
 test("publish: product sections carry the card only; stock posts with images everywhere drop those two", () => {
   const dir = path.join(root, "thumbnails", "77");
   fs.mkdirSync(dir, { recursive: true });

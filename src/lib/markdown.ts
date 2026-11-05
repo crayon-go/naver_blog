@@ -47,6 +47,20 @@ const H3_STYLE =
 const P_STYLE = "margin:0 0 16px;line-height:1.9;color:#1f2937;text-align:center;";
 // 단락 사이 시각적 공백을 강제하기 위한 spacer. 두 칸짜리(약 2배 줄높이)로 가독성 ↑.
 const SPACER_HTML = '<p style="margin:0;line-height:1.6;">&nbsp;</p>';
+// 빈 줄 하나(에디터에 빈 문단으로 남는다).
+export const BLANK_LINE_HTML = SPACER_HTML;
+
+/**
+ * 글머리(첫 이미지 앞 후킹 문장) — 본문 문단보다 크고 굵게(2026-11-05 사용자 결정: 19px·굵게).
+ * SE3는 문단 style의 font-size:19px를 se-fs19로, <b>를 굵게로 받는다(실측). 다른 문단은 그대로.
+ */
+export function hookToHtml(md: string): string {
+  return mdToHtml(md).split(`<p style="${P_STYLE}">`).map((part, i) => {
+    if (i === 0) return part;
+    const end = part.indexOf("</p>");
+    return `<p style="${P_STYLE}font-size:19px;"><b style="font-weight:bold;">${part.slice(0, end)}</b>${part.slice(end)}`;
+  }).join("");
+}
 
 // 컬러 콜아웃 (tip / warn / info) — 본문 중간 짧은 강조 박스
 type CalloutKind = "tip" | "warn" | "info";

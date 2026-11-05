@@ -13,7 +13,7 @@ import { db } from "./db";
 import { blogName, blogSignature, requireBlogId } from "./blog-identity";
 import { prepareChecklistCard } from "./checklist-card";
 import { currentAccountKeyOrNull } from "./account-context";
-import { bodyImageHeadings, extractBodyHeadings, mdToHtml, splitBodyByHeadings } from "./markdown";
+import { BLANK_LINE_HTML, bodyImageHeadings, extractBodyHeadings, hookToHtml, mdToHtml, splitBodyByHeadings } from "./markdown";
 import { resolveNaverCategoryNo } from "./naver-categories";
 import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-publisher";
 import type { BodyImagesPayload } from "./db";
@@ -539,7 +539,7 @@ export function buildBodyBlocks(
       // 대표 이미지가 없으면(미포함 모드) 그 자리에 스티커 — 이미지 자리를 스티커가 채우는 규칙과 같다.
       const coverInserts: BlockInsert[] = repPath ? [{ type: "image", filePath: repPath }] : sticker();
       if (opening.hook) {
-        out.push({ html: mdToHtml(opening.hook), after: coverInserts.length ? coverInserts : undefined });
+        out.push({ html: hookToHtml(opening.hook), after: coverInserts.length ? coverInserts : undefined });
         out.push({ html: mdToHtml(opening.greeting) });
       } else {
         out.push({ html: mdToHtml(intro.before), after: coverInserts.length ? coverInserts : undefined });
@@ -576,8 +576,9 @@ export function buildBodyBlocks(
   }
   // 상품 링크가 있는 글은 대가성 문구를 글 맨 위에(2026-11-05 사용자 결정 — 쿠팡파트너스 규칙: 가장 상단).
   // 따로 블록으로 두면 다음 블록 첫 문단이 붙여 넣기에서 문구 문단에 합쳐진다(11-05 실측) — 첫 블록 앞머리에 넣는다.
+  // 글머리와는 빈 줄 두 개를 둔다(사용자 결정 — 문구와 글머리가 붙어 보이지 않게).
   if (affiliate.length > 0) {
-    const disclosure = `${DISCLOSURE_P}${escapeHtml(AFFILIATE_DISCLOSURE)}</p>`;
+    const disclosure = `${DISCLOSURE_P}${escapeHtml(AFFILIATE_DISCLOSURE)}</p>${BLANK_LINE_HTML}${BLANK_LINE_HTML}`;
     if (out.length) out[0] = { ...out[0], html: disclosure + out[0].html };
     else out.push({ html: disclosure });
   }
