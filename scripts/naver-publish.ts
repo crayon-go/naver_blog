@@ -15,6 +15,8 @@
 //   --stop         now/reserve 최종 제출 생략 (draft는 실제 임시저장)
 //   --dry-run      사전 점검 후 --stop과 동일하게 실행
 //   --check-only   브라우저 실행 없이 로컬 입력/파일 점검 (DB 초기화는 수행)
+//   --affiliate    예약 발행과 같은 쇼핑 상품 링크(쿠팡파트너스 2개 + 글 맨 위 대가성 문구)를 넣는다
+//   --title "..."  제목을 바꿔 올린다(시험 글 표시용)
 //   --help         도움말
 
 import "./_account-arg";
@@ -30,6 +32,8 @@ import { selectRelatedPosts } from "../src/lib/related-posts";
 import { publishToNaver, type NaverPublishInput } from "../src/lib/naver-publisher";
 import { ensureNaverSession } from "../src/lib/ensure-naver-session";
 import { buildBodyBlocks, resolveRepresentativePath } from "../src/lib/naver-worker";
+import { AFFILIATE_DISCLOSURE, prepareAffiliateLinks, type AffiliatePick } from "../src/lib/affiliate-links";
+import { extractBodyHeadings } from "../src/lib/markdown";
 import { sessionPath } from "../src/lib/data-path";
 import fs from "node:fs";
 
@@ -41,6 +45,8 @@ interface CliArgs {
   stop: boolean;
   dryRun: boolean;
   checkOnly: boolean;
+  affiliate: boolean;
+  title?: string;
 }
 
 interface CheckItem {
@@ -56,6 +62,7 @@ function parseArgs(): CliArgs {
     stop: false,
     dryRun: false,
     checkOnly: false,
+    affiliate: false,
     mode: "draft",
   };
   for (let i = 0; i < argv.length; i++) {
@@ -87,6 +94,12 @@ function parseArgs(): CliArgs {
       case "--check-only":
         out.checkOnly = true;
         break;
+      case "--affiliate":
+        out.affiliate = true;
+        break;
+      case "--title":
+        out.title = argv[++i];
+        break;
       default:
         console.error("unknown arg:", a);
         process.exit(1);
@@ -116,6 +129,8 @@ function printHelp() {
     `  --stop          now/reserve 최종 제출 생략 (draft는 실제 임시저장)\n` +
     `  --dry-run       사전 점검 후 --stop과 동일하게 실행\n` +
     `  --check-only    브라우저 없이 로컬 입력/파일 점검 (DB 초기화는 수행)\n` +
+    `  --affiliate     쇼핑 상품 링크 2개 + 글 맨 위 대가성 문구(예약 발행과 같은 준비)\n` +
+    `  --title "..."   제목을 바꿔 올린다(시험 글 표시용)\n` +
     `  --help          도움말`);
 }
 
@@ -203,7 +218,19 @@ async function main() {
   const checklistCard = await prepareChecklistCard(draft.id, bodyMd, {
     title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
   });
-  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, [], "card", checklistCard);
+  const title = args.title?.trim() || draft.title;
+  // --affiliate: 예약 발행(naver-worker)과 같은 상품 준비 — 검색·링크 생성까지 실제로 한다(점검만이면 건너뜀).
+  let picks: AffiliatePick[] = [];
+  if (args.affiliate && !args.checkOnly) {
+    const prepared = (await prepareAffiliateLinks([{ draftId: draft.id, title, category: draft.topic_category, bodyMd }])).get(draft.id);
+    if (Array.isArray(prepared)) picks = prepared;
+    checks.push({
+      label: "상품 링크",
+      status: picks.length ? "ok" : "warn",
+      detail: picks.length ? picks.map((pick) => `${pick.keyword} → ${pick.productName.slice(0, 30)} ${pick.url}`).join(" | ") : `상품 없이 진행: ${prepared instanceof Error ? prepared.message : "결과 없음"}`,
+    });
+  }
+  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, picks, "card", checklistCard);
   // 통짜 폴백일 때만 대표이미지를 맨 앞에 삽입.
   const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(bodyImagesPayload);
   const imageCheck = inspectImages(draft.body_md ?? "", bodyImagesPayload);
@@ -247,7 +274,7 @@ async function main() {
     process.exit(hasDown ? 1 : 0);
   }
 
-  console.log(`[publish] draft=${draft.id} title="${draft.title}"`);
+  console.log(`[publish] draft=${draft.id} title="${title}"`);
   console.log(`[publish] category="${draft.topic_category}" → ${categoryNo} (${reason}) matched=${matched}`);
   console.log(`[publish] body images=${bodyBlocks ? "있음(블록 발행)" : "없음(통짜)"}`);
   if (args.dryRun) {
@@ -256,13 +283,22 @@ async function main() {
 
   const input: NaverPublishInput = {
     blogId: requireBlogId(),
-    title: draft.title,
+    title,
     bodyHtml: html,
     bodyBlocks: bodyBlocks ?? undefined,
     tags,
     categoryNo,
     thumbnailFilePath: thumbPath,
     relatedUrls,
+    affiliateCards: picks.length ? picks.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
+    verifyBody: picks.length
+      ? {
+        headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
+        links: picks.map((pick) => pick.url),
+        minCards: picks.length + relatedUrls.length,
+        disclosure: AFFILIATE_DISCLOSURE,
+      }
+      : undefined,
     visibility: "전체공개",
     mode: args.mode,
     scheduledAt,

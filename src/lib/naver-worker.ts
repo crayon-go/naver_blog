@@ -300,12 +300,12 @@ export async function runScheduledRegistrations(
           thumbnailFilePath: thumbPath,
           relatedUrls,
           affiliateCards: mode === "card" ? picks?.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
-          closingNote: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
           // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크·카드가 있으면 다시 입력한다.
           verifyBody: {
             headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
             links: picks?.map((pick) => pick.url) ?? [],
             minCards: minCards(mode),
+            disclosure: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
           },
           visibility: "전체공개",
           mode: "reserve",
@@ -574,6 +574,13 @@ export function buildBodyBlocks(
     const sectionLinks = links.get(b.sectionIndex);
     out.push({ html: mdToHtml(b.md) + (sectionLinks ? affiliateHtml(sectionLinks, affiliateMode) : ""), after: after.length ? after : undefined });
   }
+  // 상품 링크가 있는 글은 대가성 문구를 글 맨 위에(2026-11-05 사용자 결정 — 쿠팡파트너스 규칙: 가장 상단).
+  // 따로 블록으로 두면 다음 블록 첫 문단이 붙여 넣기에서 문구 문단에 합쳐진다(11-05 실측) — 첫 블록 앞머리에 넣는다.
+  if (affiliate.length > 0) {
+    const disclosure = `${DISCLOSURE_P}${escapeHtml(AFFILIATE_DISCLOSURE)}</p>`;
+    if (out.length) out[0] = { ...out[0], html: disclosure + out[0].html };
+    else out.push({ html: disclosure });
+  }
   return out;
 }
 
@@ -596,6 +603,8 @@ function placeAffiliateLinks(picks: readonly AffiliatePick[], bodyIdx: readonly 
 // 뒤이은 소제목까지 지웠다(2026-10-23, ai_daily·차곡이 공개 글 16건 — 글마다 소제목 2개 누락).
 // 문단 모양은 mdToHtml 본문 문단과 같게(가운데 정렬) — 소개 문장만 왼쪽으로 붙어 보이지 않게.
 const AFFILIATE_P = '<p style="margin:0 0 16px;line-height:1.9;color:#1f2937;text-align:center;">';
+// 글 맨 위 대가성 문구 — 본문과 구분되게 회색, 가운데.
+const DISCLOSURE_P = '<p style="margin:0 0 16px;line-height:1.7;color:#6b7280;text-align:center;">';
 
 function affiliateHtml(picks: readonly AffiliatePick[], mode: AffiliateMode): string {
   return picks.map((pick) => {

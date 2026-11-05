@@ -98,13 +98,13 @@ export interface NaverPublishInput {
   // 본문 끝에 붙일 관련글 URL 목록. 각 URL을 타이핑+Enter → 네이버가 썸네일 카드로 변환(가운데 정렬).
   // 비어있으면 아무것도 안 붙인다. (마크다운 블록 ❌ — 링크 주소만)
   relatedUrls?: string[];
-  // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 쇼핑 상품 링크의 대가성 문구를 넣는다.
+  // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 대가성 문구는 11-05부터 글 맨 위 블록이라(naver-worker) 지금은 쓰지 않는다.
   closingNote?: string;
   // 쇼핑 상품 카드(쿠팡파트너스 단축 URL) — 본문을 다 붙여 넣은 뒤 소개 문장(lead) 바로 아래에 주소를 쳐서 카드로 바꾼다.
   affiliateCards?: { lead: string; url: string }[];
   // 발행 패널을 열기 전 본문 검사 — 원고의 소제목·링크 주소(·카드 수)가 에디터에 다 있어야 한다. 빠지면 던진다
-  // (최종 버튼 전이라 worker가 에디터를 새로 열어 다시 입력한다).
-  verifyBody?: { headings: string[]; links: string[]; minCards?: number };
+  // (최종 버튼 전이라 worker가 에디터를 새로 열어 다시 입력한다). disclosure는 본문 첫 문단이어야 한다.
+  verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string };
   // 디버그: headed=true면 화면 띄움
   headed?: boolean;
   // 1단계 안전장치: 최종 '발행' 버튼은 누르지 않고 패널 열린 상태에서 멈춤.
@@ -612,24 +612,27 @@ async function enterAndWaitForCard(page: Page): Promise<boolean> {
 
 // 에디터 본문을 원고와 대조한다. 공백을 지우고 비교한다(소제목은 표·줄바꿈으로 감싸져 들어간다).
 // 2026-10-23: 링크 입력 단계가 뒤이은 소제목을 지운 글이 그대로 발행됐다 — 원인이 무엇이든 여기서 막는다.
-async function verifyEditorBody(page: Page, expect: { headings: string[]; links: string[]; minCards?: number }, closingNote?: string) {
+async function verifyEditorBody(page: Page, expect: NonNullable<NaverPublishInput["verifyBody"]>, closingNote?: string) {
   const cards = await countCardsIn(page);
   const found = await page.evaluate(() => ({
     text: (document.querySelector(".se-section-text")?.closest("[class*='se-content'], .se-components-wrap, body") ?? document.body).textContent ?? "",
     html: document.body.innerHTML,
+    firstParagraph: document.querySelector(".se-section-text .se-text-paragraph")?.textContent ?? "",
   }));
   const squash = (value: string) => value.replace(/\s+/g, "");
   const text = squash(found.text);
   const missingHeadings = expect.headings.filter((heading) => !text.includes(squash(heading)));
   // 붙여 넣은 <a>는 SE3가 span.se-link[data-href]로 바꿔 둔다 — 주소 문자열이 아니라 링크 속성으로 확인한다.
   const missingLinks = expect.links.filter((url) => !found.html.includes(`href="${url}"`));
-  const missingNote = closingNote && !text.includes(squash(closingNote));
+  // 대가성 문구는 글 맨 위(본문 첫 문단)에 있어야 한다(2026-11-05 사용자 결정 — 쿠팡파트너스 규칙).
+  const missingNote = (closingNote && !text.includes(squash(closingNote))) ||
+    (expect.disclosure && squash(found.firstParagraph) !== squash(expect.disclosure));
   const missingCards = expect.minCards != null && cards < expect.minCards ? expect.minCards - cards : 0;
   if (missingHeadings.length || missingLinks.length || missingNote || missingCards) {
     throw new Error(`본문 확인 실패: ${[
       missingHeadings.length ? `빠진 소제목 ${missingHeadings.length}개(${missingHeadings.map((h) => h.slice(0, 20)).join(" | ")})` : "",
       missingLinks.length ? `빠진 상품 링크 ${missingLinks.length}개` : "",
-      missingNote ? "대가성 문구 없음" : "",
+      missingNote ? (expect.disclosure ? "글 맨 위 대가성 문구 없음" : "대가성 문구 없음") : "",
       missingCards ? `카드 ${missingCards}개 부족(${cards}/${expect.minCards})` : "",
     ].filter(Boolean).join(", ")}`);
   }

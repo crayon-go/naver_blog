@@ -319,7 +319,7 @@ test("when Brand Connect fails, the post is still published without products; th
       .run(draftId, new Date(Date.now() + (n + 1) * 3_600_000).toISOString());
     return draftId;
   });
-  const published: { bodyBlocks?: unknown; closingNote?: string; affiliateCards?: { lead: string; url: string }[]; verifyBody?: { headings: string[]; links: string[]; minCards?: number } }[] = [];
+  const published: { bodyBlocks?: { html: string }[]; closingNote?: string; affiliateCards?: { lead: string; url: string }[]; verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string } }[] = [];
   const summary = await runScheduledRegistrations({}, {}, {
     async publishToNaver(input) { published.push(input); return { ok: true as const, lastStep: "offline" }; },
     async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
@@ -331,10 +331,14 @@ test("when Brand Connect fails, the post is still published without products; th
   assert.equal(summary.failed, 0);
   assert.equal(published.length, 2, "posting never waits for Brand Connect");
   const withoutLinks = published.shift()!;
-  assert.equal(withoutLinks.closingNote, undefined, "no disclosure without products");
+  assert.equal(withoutLinks.verifyBody?.disclosure, undefined, "no disclosure without products");
+  assert.ok(!withoutLinks.bodyBlocks?.some((block) => block.html.includes(AFFILIATE_DISCLOSURE)));
   assert.equal(withoutLinks.affiliateCards, undefined);
   assert.deepEqual(withoutLinks.verifyBody?.links, []);
-  assert.equal(published[0].closingNote, AFFILIATE_DISCLOSURE);
+  // 대가성 문구는 글 맨 위 첫 블록(11-05 사용자 결정), 끝에는 붙이지 않는다.
+  assert.equal(published[0].closingNote, undefined);
+  assert.ok(published[0].bodyBlocks?.[0].html.includes(AFFILIATE_DISCLOSURE), "disclosure is in the very first block");
+  assert.equal(published[0].verifyBody?.disclosure, AFFILIATE_DISCLOSURE);
   assert.deepEqual(published[0].affiliateCards, picks.map((pick) => ({ lead: pick.lead, url: pick.url })), "cards are added after the body");
   assert.deepEqual(published[0].verifyBody?.links, picks.map((pick) => pick.url), "publisher checks both links before publishing");
   assert.ok(published[0].verifyBody?.headings.includes("미리 준비할 것") && published[0].verifyBody.headings.includes("마무리"));
@@ -484,10 +488,11 @@ test("publish: product sections carry the card only; stock posts with images eve
   const stock = buildBodyBlocks(fiveSections, JSON.stringify({ images }), true, slotPicks)!;
   // 인사말(대표, 11-04부터 그 자리 스티커 없음), 0 이미지, 1·2 상품만, 3 이미지, 4 이미지(+중간 스티커는 2번 상품 자리라 생략), 마무리 스티커
   assert.deepEqual(typesBySection(stock), ["image", "image", "", "", "image", "image", "sticker", ""]);
+  assert.ok(stock[0].html.startsWith(`<p style="margin:0 0 16px;line-height:1.7;color:#6b7280;text-align:center;">${AFFILIATE_DISCLOSURE}</p>`), "disclosure leads the first block");
 
   const fresh = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, slotPicks)!;
   assert.deepEqual(typesBySection(fresh), typesBySection(stock), "new posts never needed images for product slots");
 
   const outage = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, [])!;
-  assert.deepEqual(typesBySection(outage).slice(2, 4), ["sticker", "sticker"], "Brand Connect down: the empty product slots get stickers");
+  assert.deepEqual(typesBySection(outage).slice(2, 4), ["sticker", "sticker"], "shop down: no disclosure block, the empty product slots get stickers");
 });
