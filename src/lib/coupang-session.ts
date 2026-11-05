@@ -12,14 +12,13 @@ import { machineStatePath } from "./account-context";
 import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
 import { getCoupangCredentials } from "./coupang-credentials";
 
-export const PARTNERS_HOME = "https://partners.coupang.com/";
 const SESSION_FILE = "coupang.json";
 const BACKOFF_FILE = "coupang-login-backoff.json";
 // 연속 실패 시 다음 자동 로그인까지 대기(분). 3번 연속 실패면 사용자가 정보를 다시 저장하거나 직접 로그인할 때까지 멈춘다.
 const BACKOFF_MIN = [10, 30];
 const MAX_FAILURES = 3;
 
-export type CoupangLoginCode = "ok" | "no-credentials" | "captcha" | "bad-credentials" | "backoff" | "error";
+export type CoupangLoginCode = "ok" | "no-credentials" | "captcha" | "bad-credentials" | "backoff" | "blocked" | "error";
 
 export class CoupangLoginError extends Error {
   constructor(readonly code: CoupangLoginCode, message: string) {
@@ -79,6 +78,28 @@ async function saveSession(context: BrowserContext): Promise<void> {
 }
 
 const isLoginUrl = (url: string) => /login\.coupang\.com/.test(url);
+const LINK_PAGE = "https://partners.coupang.com/#affiliate/ws/link";
+
+// 파트너스 화면은 /api/v1/config를 받아야 그려진다. 쿠팡 봇 차단(Akamai)이 403을 주면 화면이 빈 채로 남는다 —
+// 빈 화면을 '로그인됨'으로 보면 안 된다(2026-11-05 실측: 로그인 직후에도 config·region이 403).
+function watchConfig(page: Page): () => number | null {
+  let status: number | null = null;
+  page.on("response", (res) => {
+    if (/partners\.coupang\.com\/api\/v1\/config(\?|$)/.test(res.url())) status = res.status();
+  });
+  return () => status;
+}
+
+async function assertPartnersReady(page: Page, configStatus: () => number | null): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && configStatus() === null) await page.waitForTimeout(500);
+  if (isLoginUrl(page.url())) throw new CoupangLoginError("error", "쿠팡 로그인 뒤에도 로그인 화면에 머물러 있습니다.");
+  const status = configStatus();
+  const text = await page.evaluate(() => document.body?.innerText.trim() ?? "").catch(() => "");
+  if (status !== 200 || !text) {
+    throw new CoupangLoginError("blocked", `쿠팡파트너스 화면이 쿠팡 봇 차단에 막혔습니다(config ${status ?? "응답 없음"}${text ? "" : ", 빈 화면"}).`);
+  }
+}
 
 // 파트너스 첫 화면은 SPA가 prelogin을 부른 뒤에야 로그인 화면으로 보낸다(실측 6~10초) — 그동안 기다린다.
 async function landedOnLogin(page: Page): Promise<boolean> {
@@ -152,7 +173,9 @@ export async function openCoupangPartners(opts: { headless?: boolean; manualWait
       ...(coupangSessionSaved() ? { storageState: machineStatePath(SESSION_FILE) } : {}),
     });
     const page = await context.newPage();
-    await page.goto(PARTNERS_HOME, { waitUntil: "load", timeout: 60_000 });
+    let configStatus = watchConfig(page);
+    // 링크 생성 화면으로 바로 간다 — 로그아웃 상태면 SPA가 로그인 화면으로 보낸다(첫 화면은 소개 페이지만 보여 준다).
+    await page.goto(LINK_PAGE, { waitUntil: "load", timeout: 60_000 });
     if (await landedOnLogin(page)) {
       if (!opts.manualWaitMs) {
         const blocked = coupangLoginBlockReason();
@@ -165,8 +188,11 @@ export async function openCoupangPartners(opts: { headless?: boolean; manualWait
         throw error;
       }
       clearCoupangLoginBackoff();
-      await page.waitForTimeout(3_000);
+      await saveSession(context);
+      configStatus = watchConfig(page);
+      await page.goto(LINK_PAGE, { waitUntil: "load", timeout: 60_000 });
     }
+    await assertPartnersReady(page, configStatus);
     await saveSession(context);
     return {
       browser,
