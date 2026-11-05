@@ -19,7 +19,7 @@ async function main() {
   const headed = process.argv.includes("--headed");
   const create = process.argv.includes("--create");
   fs.mkdirSync(OUT, { recursive: true });
-  const session = await openCoupangPartners({ headless: !headed });
+  const session = await openCoupangPartners(headed ? { manualWaitMs: 120_000 } : {});
   const { page, context } = session;
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "https://partners.coupang.com" });
   const responses: { method: string; url: string; status: number; file: string; post?: string }[] = [];

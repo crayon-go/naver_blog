@@ -1,18 +1,22 @@
 // 쿠팡파트너스 로그인 세션 — 세 블로그 공용 쿠팡 계정 하나(2026-11-05 사용자 결정).
 //
-// 세션 파일은 기기 공용 위치(machineStatePath("coupang.json")). 열 때 partners.coupang.com이 login.coupang.com으로
+// 쿠팡 전용 크롬 프로필(기기 공용 machineStatePath("coupang-profile"))을 계속 쓴다. 열 때 파트너스가 login.coupang.com으로
 // 보내면 저장된 아이디·비밀번호로 자동 로그인한다. 캡차·추가 인증이 뜨면 봇이 풀지 않고 실패로 돌려준다 —
 // 그때는 대시보드의 '직접 로그인'(창을 띄워 사용자가 마무리)으로 푼다.
 // 로그인 화면 실측(2026-11-05): #login-email-input, #login-password-input, #login-keep-state(자동 로그인),
-// button._loginSubmitButton, 캡차 #login-captcha-input. 실제 Chrome 채널이면 headless로도 막히지 않는다.
+// button._loginSubmitButton, 캡차 #login-captcha-input.
+// 왜 전용 프로필 + 실제 창인가(2026-11-05 실측): 로그인은 되지만 그 뒤 파트너스 화면의 /api/v1/config·region이
+// 쿠팡 봇 차단(Akamai) 403을 받아 빈 화면이 된다. 매번 새 컨텍스트·headless면 거의 항상 막혔다. 사람이 로그인한
+// 프로필을 그대로 이어 쓰고 headless를 쓰지 않는다(사용자 선택 1안). 자동 실행 창은 화면 밖에 둔다.
+// 탐지를 속이는 조작(마우스 흉내·패치 드라이버)은 하지 않는다 — 약관·계정 정지 위험(사용자에게 고지).
 
 import fs from "node:fs";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type BrowserContext, type Page } from "playwright";
 import { machineStatePath } from "./account-context";
-import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from "./browser-ua";
+import { chromiumLaunchOptions, DESKTOP_VIEWPORT } from "./browser-ua";
 import { getCoupangCredentials } from "./coupang-credentials";
 
-const SESSION_FILE = "coupang.json";
+const PROFILE_DIR = "coupang-profile";
 const BACKOFF_FILE = "coupang-login-backoff.json";
 // 연속 실패 시 다음 자동 로그인까지 대기(분). 3번 연속 실패면 사용자가 정보를 다시 저장하거나 직접 로그인할 때까지 멈춘다.
 const BACKOFF_MIN = [10, 30];
@@ -27,7 +31,6 @@ export class CoupangLoginError extends Error {
 }
 
 export interface CoupangSession {
-  browser: Browser;
   context: BrowserContext;
   page: Page;
   close(): Promise<void>;
@@ -69,12 +72,7 @@ function recordFailure(reason: string): void {
 }
 
 export function coupangSessionSaved(): boolean {
-  return fs.existsSync(machineStatePath(SESSION_FILE));
-}
-
-async function saveSession(context: BrowserContext): Promise<void> {
-  await context.storageState({ path: machineStatePath(SESSION_FILE) });
-  fs.chmodSync(machineStatePath(SESSION_FILE), 0o600);
+  return fs.existsSync(machineStatePath(PROFILE_DIR));
 }
 
 const isLoginUrl = (url: string) => /login\.coupang\.com/.test(url);
@@ -90,15 +88,21 @@ function watchConfig(page: Page): () => number | null {
   return () => status;
 }
 
-async function assertPartnersReady(page: Page, configStatus: () => number | null): Promise<void> {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && configStatus() === null) await page.waitForTimeout(500);
+async function partnersRendered(page: Page): Promise<boolean> {
+  const text = await page.evaluate(() => document.body?.innerText.trim() ?? "").catch(() => "");
+  return text.length > 0;
+}
+
+/** config 200 + 화면이 그려질 때까지 waitMs 기다린다. 직접 로그인이면 사용자가 창에서 새로고침할 수 있다. */
+async function assertPartnersReady(page: Page, configStatus: () => number | null, waitMs: number): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    if (configStatus() === 200 && (await partnersRendered(page))) return;
+    await page.waitForTimeout(1_000);
+  }
   if (isLoginUrl(page.url())) throw new CoupangLoginError("error", "쿠팡 로그인 뒤에도 로그인 화면에 머물러 있습니다.");
   const status = configStatus();
-  const text = await page.evaluate(() => document.body?.innerText.trim() ?? "").catch(() => "");
-  if (status !== 200 || !text) {
-    throw new CoupangLoginError("blocked", `쿠팡파트너스 화면이 쿠팡 봇 차단에 막혔습니다(config ${status ?? "응답 없음"}${text ? "" : ", 빈 화면"}).`);
-  }
+  throw new CoupangLoginError("blocked", `쿠팡파트너스 화면이 쿠팡 봇 차단에 막혔습니다(config ${status ?? "응답 없음"}). '직접 로그인' 창에서 화면이 뜨는지 확인해 주세요.`);
 }
 
 // 파트너스 첫 화면은 SPA가 prelogin을 부른 뒤에야 로그인 화면으로 보낸다(실측 6~10초) — 그동안 기다린다.
@@ -161,23 +165,27 @@ async function loginOnPage(page: Page, manualWaitMs = 0): Promise<void> {
 }
 
 /**
- * 로그인된 파트너스 페이지를 연다. 세션이 만료됐으면 자동 로그인 1회(백오프 중이면 바로 실패).
- * headed + manualWaitMs는 대시보드 '직접 로그인' 전용 — 사용자가 창에서 마무리한다.
+ * 로그인된 파트너스 링크 생성 화면을 연다. 로그아웃 상태면 자동 로그인 1회(백오프 중이면 바로 실패).
+ * manualWaitMs는 대시보드 '직접 로그인' 전용 — 창을 화면에 띄우고 사용자가 마무리할 때까지 기다린다.
  */
-export async function openCoupangPartners(opts: { headless?: boolean; manualWaitMs?: number } = {}): Promise<CoupangSession> {
-  const headless = opts.headless ?? true;
-  const browser = await chromium.launch(chromiumLaunchOptions(headless));
+export async function openCoupangPartners(opts: { manualWaitMs?: number } = {}): Promise<CoupangSession> {
+  const manual = Boolean(opts.manualWaitMs);
+  const launch = chromiumLaunchOptions(false);
+  const context = await chromium.launchPersistentContext(machineStatePath(PROFILE_DIR), {
+    ...launch,
+    // 자동 실행은 화면 밖에 둔다(창은 실제로 뜬다 — headless는 봇 차단에 막혔다).
+    args: [...(launch.args ?? []), ...(manual ? [] : ["--window-position=-2400,-2400"])],
+    locale: "ko-KR",
+    timezoneId: "Asia/Seoul",
+    viewport: { ...DESKTOP_VIEWPORT },
+  });
   try {
-    const context = await newContextOrClose(browser, {
-      ...desktopContextOptions(browser),
-      ...(coupangSessionSaved() ? { storageState: machineStatePath(SESSION_FILE) } : {}),
-    });
-    const page = await context.newPage();
+    const page = context.pages()[0] ?? (await context.newPage());
     let configStatus = watchConfig(page);
     // 링크 생성 화면으로 바로 간다 — 로그아웃 상태면 SPA가 로그인 화면으로 보낸다(첫 화면은 소개 페이지만 보여 준다).
     await page.goto(LINK_PAGE, { waitUntil: "load", timeout: 60_000 });
     if (await landedOnLogin(page)) {
-      if (!opts.manualWaitMs) {
+      if (!manual) {
         const blocked = coupangLoginBlockReason();
         if (blocked) throw new CoupangLoginError("backoff", blocked);
       }
@@ -188,28 +196,25 @@ export async function openCoupangPartners(opts: { headless?: boolean; manualWait
         throw error;
       }
       clearCoupangLoginBackoff();
-      await saveSession(context);
+      await page.waitForTimeout(2_000);
       configStatus = watchConfig(page);
       await page.goto(LINK_PAGE, { waitUntil: "load", timeout: 60_000 });
     }
-    await assertPartnersReady(page, configStatus);
-    await saveSession(context);
+    await assertPartnersReady(page, configStatus, opts.manualWaitMs ?? 20_000);
     return {
-      browser,
       context,
       page,
       async close() {
-        await saveSession(context).catch(() => {});
-        await browser.close().catch(() => {});
+        await context.close().catch(() => {});
       },
     };
   } catch (error) {
-    await browser.close().catch(() => {});
+    await context.close().catch(() => {});
     throw error;
   }
 }
 
-// 쿠팡 브라우저는 한 번에 하나 — 발행 배치의 상품 준비와 대시보드 로그인 확인이 겹치면 세션 파일을 서로 덮는다.
+// 쿠팡 브라우저는 한 번에 하나 — 같은 프로필 폴더는 두 Chrome이 동시에 열 수 없다.
 const LOCK_KEY = "__coupangSessionChain__";
 type Chain = { tail: Promise<unknown>; busy: number };
 function chain(): Chain {
@@ -237,7 +242,7 @@ export async function withCoupangLock<T>(fn: () => Promise<T>): Promise<T> {
 export async function checkCoupangLogin(opts: { headed?: boolean } = {}): Promise<{ ok: boolean; code: CoupangLoginCode; message: string }> {
   return withCoupangLock(async () => {
     try {
-      const session = await openCoupangPartners(opts.headed ? { headless: false, manualWaitMs: 180_000 } : {});
+      const session = await openCoupangPartners(opts.headed ? { manualWaitMs: 180_000 } : {});
       await session.close();
       return { ok: true, code: "ok" as const, message: "쿠팡파트너스 로그인 확인 완료" };
     } catch (error) {
