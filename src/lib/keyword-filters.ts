@@ -208,8 +208,13 @@ const OFF_TOPIC_PATTERNS: RegExp[] = [
   /(최저가|쿠팡|네이버페이|공동구매|직구|중고)/i,
 ];
 
+// 회사·학교·기관 이름 — 띄어쓰기를 지운 형태로 본다. 구글 연관 급상승어는 "현대 제철 당진 공장"·"다이 소 수면 양말"처럼
+// 음절 단위로 띄어 와서 '제철'·'수면' 같은 주제 낱말이 독립 어절로 보인다(2026-11-07 실측: 서로이웃 신청 검색어로
+// '현대 제철 방문 신청'·'동서 식품 인재상'·'대한 수면 학회'·'서서울 생활 과학고'가 뽑혔다).
+const ORGANIZATION_PATTERN = /(공장|본사|인재상|공채|연봉|주가|고등학교|중학교|초등학교|대학교|과학고|공업고|학회|협회|방문신청|견학|다이소)/;
+
 export function isOffTopicKeyword(keyword: string): boolean {
-  return OFF_TOPIC_PATTERNS.some((re) => re.test(keyword));
+  return OFF_TOPIC_PATTERNS.some((re) => re.test(keyword)) || ORGANIZATION_PATTERN.test(compactKeyword(keyword));
 }
 
 export function normalizeKeyword(value: string): string {

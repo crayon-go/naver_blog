@@ -5939,6 +5939,13 @@ function testKeywordFilters() {
   ]) {
     assert.ok(isOffTopicKeyword(off), `${off}는 주제 이탈로 걸러야 함`);
   }
+  // 회사·학교·기관 이름 — 구글 연관 급상승어는 음절 단위로 띄어 와서 주제 낱말('제철'·'수면')이 어절로 보인다(2026-11-07).
+  for (const org of ["현대 제철 방문 신청", "현대 제철 당진 공장", "포항 제철 공업 고등학교", "대한 수면 학회", "서서울 생활 과학고", "동서 식품 인재상", "다이 소 수면 양말"]) {
+    assert.ok(isOffTopicKeyword(org), `${org}는 기관·회사 이름이라 걸러야 함`);
+  }
+  for (const good of ["과메기 제철", "11 월 제철 과일", "수면 양말", "건강검진 공가 서류"]) {
+    assert.ok(!isOffTopicKeyword(good), `${good}는 주제 이탈이 아님`);
+  }
 
   // 공백 제거 비교형 — 검색광고가 "갱년기영양제"처럼 붙여 주므로 어절 비교로는 매칭이 안 된다.
   assert.equal(compactKeyword("갱년기 영양제"), "갱년기영양제");

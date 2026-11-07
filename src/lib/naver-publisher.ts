@@ -126,6 +126,14 @@ export interface NaverPublishResult {
   // 최종 '발행' 버튼을 누른 뒤에 오류가 났다 — 네이버에 이미 반영됐을 수 있어 실패로 돌리지 않는다.
   // worker가 '확인 필요'(submitted_unverified)로 기록하고, 사용자가 네이버에서 확인한다.
   unverified?: boolean;
+  // 카드로 못 넣은 상품 — worker가 다시 입력할 때 이 상품만 글자 링크로 바꾼다(나머지 카드는 그대로).
+  affiliateCardMisses?: AffiliateCardMiss[];
+}
+
+// lead-not-found: 소개 문장 문단을 못 찾아 주소를 못 쳤다 / no-card: 주소는 쳤지만 12초 안에 카드로 안 바뀌었다.
+export interface AffiliateCardMiss {
+  url: string;
+  reason: "lead-not-found" | "no-card";
 }
 
 export async function publishToNaver(input: NaverPublishInput): Promise<NaverPublishResult> {
@@ -148,6 +156,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
 
   let lastStep = "navigate";
   let clickedFinal = false;
+  const cardMisses: AffiliateCardMiss[] = [];
   const step = (value: string) => {
     lastStep = value;
     input.onStep?.(value);
@@ -195,7 +204,8 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       // 변환이 늦을 때 뒤이은 소제목까지 지워지는 일이 없다(2026-10-23 사고).
       for (const [i, card] of (input.affiliateCards ?? []).entries()) {
         step(`insert-affiliate-card:${i + 1}`);
-        await insertCardAfterLead(page, card.lead, card.url);
+        const outcome = await insertCardAfterLead(page, card.lead, card.url);
+        if (outcome !== "ok") cardMisses.push({ url: card.url, reason: outcome });
       }
     } else {
       await fillBodyHtml(page, input.bodyHtml);
@@ -332,7 +342,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       // ignore
     }
     if (clickedFinal) return { ok: true, unverified: true, lastStep, error: `발행 버튼을 누른 뒤 오류: ${msg}` };
-    return { ok: false, lastStep, error: msg };
+    return { ok: false, lastStep, error: msg, affiliateCardMisses: cardMisses.length ? cardMisses : undefined };
   }
 }
 
@@ -553,8 +563,8 @@ async function typeRelatedUrls(page: Page, urls: string[]) {
 }
 
 // 소개 문장 문단 끝에 실제 마우스로 커서를 두고(SE3는 JS 포커스를 안 받는다) 새 줄에 주소 → 카드.
-// 문단을 못 찾거나 카드가 안 생기면 false — 본문 검사(verifyEditorBody)가 잡아 worker가 다시 입력한다.
-async function insertCardAfterLead(page: Page, lead: string, url: string): Promise<boolean> {
+// 문단을 못 찾거나 카드가 안 생기면 그 이유를 돌려준다 — 본문 검사(verifyEditorBody)가 잡아 worker가 다시 입력한다.
+async function insertCardAfterLead(page: Page, lead: string, url: string): Promise<"ok" | AffiliateCardMiss["reason"]> {
   const point = await page.evaluate((text: string) => {
     const target = text.replace(/\s+/g, "");
     const paras = [...document.querySelectorAll(".se-text-paragraph")];
@@ -570,7 +580,7 @@ async function insertCardAfterLead(page: Page, lead: string, url: string): Promi
   }, lead);
   if (!point) {
     console.warn(`[publisher] 상품 카드 자리(소개 문장)를 찾지 못했습니다: ${lead.slice(0, 30)}`);
-    return false;
+    return "lead-not-found";
   }
   await page.mouse.click(point.x, point.y);
   await page.waitForTimeout(300);
@@ -581,7 +591,7 @@ async function insertCardAfterLead(page: Page, lead: string, url: string): Promi
   await page.keyboard.type(url, { delay: 15 });
   await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
   await page.waitForTimeout(300);
-  return enterAndWaitForCard(page);
+  return (await enterAndWaitForCard(page)) ? "ok" : "no-card";
 }
 
 function countCardsIn(page: Page): Promise<number> {

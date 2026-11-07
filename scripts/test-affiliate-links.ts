@@ -384,6 +384,36 @@ test("a body-check miss re-enters the post: cards twice, then text links — nev
   assert.equal(summary.failed, 0);
 });
 
+test("a card the editor would not make is re-entered as a text link alone — the other card stays", async () => {
+  setImageGenerationEnabled(false);
+  const conn = db();
+  const topicId = Number(conn.prepare("INSERT INTO topics (title, category, status) VALUES ('miss', 'test', 'scheduled')").run().lastInsertRowid);
+  const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, '카드 실패 글', ?, '[]')").run(topicId, md).lastInsertRowid);
+  conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', 'pending')")
+    .run(draftId, new Date(Date.now() + 3 * 3_600_000).toISOString());
+  const calls: { affiliateCards?: { url: string }[]; bodyBlocks?: unknown; verifyBody?: { minCards?: number } }[] = [];
+  const summary = await runScheduledRegistrations({}, {}, {
+    async publishToNaver(input) {
+      calls.push(input);
+      return calls.length === 1
+        ? { ok: false as const, lastStep: "verify-body", error: "본문 확인 실패: 빠진 상품 링크 1개, 카드 1개 부족(1/2)", affiliateCardMisses: [{ url: picks[1].url, reason: "no-card" as const }] }
+        : { ok: true as const, lastStep: "offline" };
+    },
+    async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
+    async ensureNaverSession() { return { ok: true as const, message: "offline", reloggedIn: false }; },
+    resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
+    async prepareAffiliateLinks() { return new Map<number, AffiliatePick[] | Error>([[draftId, picks]]); },
+  });
+  assert.equal(calls.length, 2, "no second identical card attempt");
+  assert.deepEqual(calls[1].affiliateCards?.map((card) => card.url), [picks[0].url]);
+  assert.equal(calls[1].verifyBody?.minCards, 1, "only the remaining card is counted");
+  assert.deepEqual(JSON.stringify(calls[1].bodyBlocks).match(/naver\.me\/./g), ["naver.me/b"]);
+  assert.equal(summary.success, 1);
+  const warn = conn.prepare("SELECT message, detail FROM operation_logs WHERE kind = 'publish' AND status = 'warn' AND draft_id = ?").get(draftId) as { message: string; detail: string };
+  assert.match(warn.message, /상품 1개만 글자 링크/);
+  assert.equal(JSON.parse(warn.detail).cardMisses[0].keyword, "보온병");
+});
+
 test("plans chosen under the old commission rule are re-chosen", async () => {
   const draft = { draftId: 13, title: "t", category: "c", bodyMd: md };
   await planAffiliateLinks(draft, fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] }).client, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));

@@ -278,16 +278,21 @@ export async function runScheduledRegistrations(
       }
       const picks = Array.isArray(prepared) ? prepared : undefined;
       // 블록 분할 발행: 인사말 뒤 스티커+대표이미지, 소제목별 본문이미지/스티커 + 상품 링크.
-      // 상품 링크가 있으면 카드 방식으로 두 번, 그래도 본문 검사에 걸리면 글자 링크 방식으로 한 번 더 입력한다.
+      // 상품 링크는 카드 방식으로 넣고, 본문 검사에 걸리면 다시 입력한다(최대 3번). 발행기가 카드로 못 넣은 상품을
+      // 알려 주면 그 상품만 글자 링크로 바꾸고 나머지 카드는 그대로, 모르면 카드로 한 번 더, 마지막엔 전부 글자 링크.
+      // 같은 상품이 두 번 다 카드로 안 바뀌는 일이 있어(2026-11-06 3건, 매번 같은 실패) 같은 방식만 반복하지 않는다.
       // 검사는 최종 버튼 전이라 에디터를 새로 열어 다시 입력해도 중복 글이 생기지 않는다(2026-10-23 사용자 결정: 실패 없이 제대로 올린다).
-      const attempts: (AffiliateMode | null)[] = picks?.length ? ["card", "card", "text"] : [null];
-      const minCards = (mode: AffiliateMode | null) => mode === "card" ? (picks?.length ?? 0) + relatedUrls.length : undefined;
+      const maxAttempts = picks?.length ? 3 : 1;
+      const textUrls = new Set<string>();
+      const modeOf = (pick: AffiliatePick): AffiliateMode => (textUrls.has(pick.url) ? "text" : "card");
       let result!: Awaited<ReturnType<typeof services.publishToNaver>>;
       const checklistCard = await prepareChecklistCard(it.draft_id, bodyMd, {
         title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
       });
-      for (const [attempt, mode] of attempts.entries()) {
-        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], mode ?? "card", checklistCard);
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0 && attempt === maxAttempts - 1) picks?.forEach((pick) => textUrls.add(pick.url));
+        const cardPicks = picks?.filter((pick) => modeOf(pick) === "card") ?? [];
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard);
         // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
         const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
         result = await services.publishToNaver({
@@ -299,12 +304,12 @@ export async function runScheduledRegistrations(
           categoryNo,
           thumbnailFilePath: thumbPath,
           relatedUrls,
-          affiliateCards: mode === "card" ? picks?.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
+          affiliateCards: cardPicks.length ? cardPicks.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
           // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크·카드가 있으면 다시 입력한다.
           verifyBody: {
             headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
             links: picks?.map((pick) => pick.url) ?? [],
-            minCards: minCards(mode),
+            minCards: cardPicks.length ? cardPicks.length + relatedUrls.length : undefined,
             disclosure: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
           },
           visibility: "전체공개",
@@ -317,15 +322,24 @@ export async function runScheduledRegistrations(
             step,
           }),
         });
-        if (result.ok || result.lastStep !== "verify-body" || attempt === attempts.length - 1) break;
+        if (result.ok || result.lastStep !== "verify-body" || attempt === maxAttempts - 1) break;
+        const misses = result.affiliateCardMisses ?? [];
+        misses.forEach((miss) => textUrls.add(miss.url));
+        const how = attempt + 1 < maxAttempts - 1
+          ? (misses.length ? `, 카드가 안 된 상품 ${misses.length}개만 글자 링크` : "")
+          : ", 글자 링크 방식";
         logOperation({
           kind: "publish",
           status: "warn",
-          message: `본문 확인에 걸려 다시 입력합니다(${attempt + 2}/${attempts.length}${attempts[attempt + 1] === "text" ? ", 글자 링크 방식" : ""}): ${it.draft_title}`,
+          message: `본문 확인에 걸려 다시 입력합니다(${attempt + 2}/${maxAttempts}${how}): ${it.draft_title}`,
           topicId: it.topic_id,
           draftId: it.draft_id,
           scheduleId: it.schedule_id,
-          detail: { error: result.error, mode },
+          detail: {
+            error: result.error,
+            // 어느 상품이 왜 카드가 안 됐는지 — lead-not-found(소개 문장 못 찾음) / no-card(주소가 카드로 안 바뀜)
+            cardMisses: misses.map((miss) => ({ ...miss, keyword: picks?.find((pick) => pick.url === miss.url)?.keyword })),
+          },
         });
       }
 
@@ -365,8 +379,10 @@ export async function runScheduledRegistrations(
           detail: {
             url: result.url,
             lastStep: result.lastStep,
-            affiliate: picks?.map(({ keyword, productId, productName, commissionRate, url, reused }) =>
-              ({ keyword, productId, productName, commissionRate, url, reused })),
+            affiliate: picks?.map((pick) => {
+              const { keyword, productId, productName, commissionRate, url, reused } = pick;
+              return { keyword, productId, productName, commissionRate, url, reused, mode: modeOf(pick) };
+            }),
           },
         });
         summary.success++;
@@ -486,7 +502,8 @@ export function buildBodyBlocks(
   bodyImagesPayload: string | null,
   imagesRequired = imageGenerationEnabled(),
   affiliate: readonly AffiliatePick[] = [],
-  affiliateMode: AffiliateMode = "card",
+  // 상품마다 다르게 줄 수 있다 — 카드가 안 된 상품만 글자 링크로 다시 넣을 때.
+  affiliateMode: AffiliateMode | ((pick: AffiliatePick) => AffiliateMode) = "card",
   checklistCard: { sectionIndex: number; filePath: string } | null = null
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
@@ -607,9 +624,9 @@ const AFFILIATE_P = '<p style="margin:0 0 16px;line-height:1.9;color:#1f2937;tex
 // 글 맨 위 대가성 문구 — 본문과 구분되게 회색, 가운데.
 const DISCLOSURE_P = '<p style="margin:0 0 16px;line-height:1.7;color:#6b7280;text-align:center;">';
 
-function affiliateHtml(picks: readonly AffiliatePick[], mode: AffiliateMode): string {
+function affiliateHtml(picks: readonly AffiliatePick[], modeOf: AffiliateMode | ((pick: AffiliatePick) => AffiliateMode)): string {
   return picks.map((pick) => {
-    if (mode === "card") return `${AFFILIATE_P}${escapeHtml(pick.lead)}</p>`;
+    if ((typeof modeOf === "function" ? modeOf(pick) : modeOf) === "card") return `${AFFILIATE_P}${escapeHtml(pick.lead)}</p>`;
     const name = pick.productName.length > 32 ? `${pick.productName.slice(0, 32).trim()}…` : pick.productName;
     return `${AFFILIATE_P}${escapeHtml(pick.lead)}</p>${AFFILIATE_P}<a href="${escapeHtml(pick.url)}">👉 ${escapeHtml(name)} 보러가기</a></p>`;
   }).join("");
