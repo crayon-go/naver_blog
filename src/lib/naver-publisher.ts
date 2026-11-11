@@ -104,7 +104,10 @@ export interface NaverPublishInput {
   affiliateCards?: { lead: string; url: string }[];
   // 발행 패널을 열기 전 본문 검사 — 원고의 소제목·링크 주소(·카드 수)가 에디터에 다 있어야 한다. 빠지면 던진다
   // (최종 버튼 전이라 worker가 에디터를 새로 열어 다시 입력한다). disclosure는 본문 첫 문단이어야 한다.
-  verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string };
+  // links: 글자 링크로 넣은 상품 주소만 — 에디터의 카드(oglink)는 주소를 DOM에 남기지 않아, 카드 위 주소 줄을 지우면
+  // 주소로는 확인할 수 없다(11-11 실측). 카드 상품은 minCards(카드 수)와 leads(소개 문장)로 확인한다.
+  // leads: 상품 소개 문장 — 카드 위 주소 줄을 지울 때 소개 문장까지 지워지지 않았는지 본다.
+  verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string; leads?: string[] };
   // 디버그: headed=true면 화면 띄움
   headed?: boolean;
   // 1단계 안전장치: 최종 '발행' 버튼은 누르지 않고 패널 열린 상태에서 멈춤.
@@ -562,10 +565,9 @@ async function typeRelatedUrls(page: Page, urls: string[]) {
   await page.waitForTimeout(2_000);
 }
 
-// 소개 문장 문단 끝에 실제 마우스로 커서를 두고(SE3는 JS 포커스를 안 받는다) 새 줄에 주소 → 카드.
-// 문단을 못 찾거나 카드가 안 생기면 그 이유를 돌려준다 — 본문 검사(verifyEditorBody)가 잡아 worker가 다시 입력한다.
-async function insertCardAfterLead(page: Page, lead: string, url: string): Promise<"ok" | AffiliateCardMiss["reason"]> {
-  const point = await page.evaluate((text: string) => {
+// 소개 문장 문단의 끝 좌표(화면 안으로 스크롤한 뒤). 못 찾으면 null.
+function leadEndPoint(page: Page, lead: string): Promise<{ x: number; y: number } | null> {
+  return page.evaluate((text: string) => {
     const target = text.replace(/\s+/g, "");
     const paras = [...document.querySelectorAll(".se-text-paragraph")];
     const para = paras.find((el) => (el.textContent ?? "").replace(/\s+/g, "") === target) ??
@@ -577,7 +579,13 @@ async function insertCardAfterLead(page: Page, lead: string, url: string): Promi
     const rects = [...range.getClientRects()];
     const last = rects[rects.length - 1] ?? para.getBoundingClientRect();
     return { x: last.right - 1, y: last.top + last.height / 2 };
-  }, lead);
+  }, lead).catch(() => null);
+}
+
+// 소개 문장 문단 끝에 실제 마우스로 커서를 두고(SE3는 JS 포커스를 안 받는다) 새 줄에 주소 → 카드.
+// 문단을 못 찾거나 카드가 안 생기면 그 이유를 돌려준다 — 본문 검사(verifyEditorBody)가 잡아 worker가 다시 입력한다.
+async function insertCardAfterLead(page: Page, lead: string, url: string): Promise<"ok" | AffiliateCardMiss["reason"]> {
+  const point = await leadEndPoint(page, lead);
   if (!point) {
     console.warn(`[publisher] 상품 카드 자리(소개 문장)를 찾지 못했습니다: ${lead.slice(0, 30)}`);
     return "lead-not-found";
@@ -591,7 +599,58 @@ async function insertCardAfterLead(page: Page, lead: string, url: string): Promi
   await page.keyboard.type(url, { delay: 15 });
   await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
   await page.waitForTimeout(300);
-  return (await enterAndWaitForCard(page)) ? "ok" : "no-card";
+  if (!(await enterAndWaitForCard(page))) return "no-card";
+  await removeUrlLineAboveCard(page, lead, url);
+  return "ok";
+}
+
+// 카드가 생긴 뒤 그 위에 남는 주소 글자 줄(https://link.coupang.com/a/…)을 지운다 — 상품 카드 위에 주소가 그대로 보여
+// 광고 티가 났다(2026-11-11 사용자 결정). 관련글 카드의 주소 줄은 그대로 둔다.
+// SE3는 JS로 고친 본문을 저장하지 않아 실제 마우스·키보드로 지운다: 카드를 넣을 때와 같이 소개 문장 끝을 누르고,
+// 앞으로 지우기(Delete)로 다음 줄(주소 줄)을 끌어올린 뒤 주소 글자 수만큼 지운다. 주소 줄을 직접 누르면 커서가 줄 앞에
+// 서서 소개 문장 끝을 지웠다(11-11 실측). 지운 뒤 카드·소개 문장이 그대로인지 보고, 아니면 되돌린다(못 지워도 발행은 그대로).
+// 되돌리기까지 어긋나면 본문 검사(소개 문장 확인)가 잡아 에디터를 새로 열어 다시 입력한다.
+async function removeUrlLineAboveCard(page: Page, lead: string, url: string): Promise<boolean> {
+  // SE3 문단에는 보이지 않는 글자(U+200B 등)가 섞인다 — 공백과 함께 지우고 비교한다.
+  // evaluate 안에서는 함수를 따로 선언하지 않는다(tsx가 붙이는 __name 도우미가 브라우저에 없어 통째로 실패했다, 11-11).
+  const state = async () => {
+    const raw = await page.evaluate(() => [...document.querySelectorAll(".se-text-paragraph")].map((el) => el.textContent ?? ""))
+      .catch(() => [] as string[]);
+    const squash = (value: string) => value.replace(/[\s\u200b\u200c\u200d\ufeff]+/g, "");
+    const paras = raw.map(squash);
+    const at = paras.indexOf(squash(lead));
+    return {
+      urlLeft: paras.some((text) => text.includes(url)),
+      leadOk: at >= 0,
+      // 소개 문장 바로 다음 문단이 주소 줄이어야 지운다(다른 구조면 손대지 않는다).
+      urlNext: at >= 0 && paras[at + 1] === url,
+      urlChars: at >= 0 ? (raw[at + 1] ?? "").length : 0,
+    };
+  };
+  const before = await state();
+  if (!before.urlNext) {
+    console.warn(`[publisher] 카드 위 주소 줄을 찾지 못해 그대로 둡니다(소개 문장=${before.leadOk}, 주소 남음=${before.urlLeft}).`);
+    return false;
+  }
+  const cardsBefore = await countCardsIn(page);
+  const point = await leadEndPoint(page, lead);
+  if (!point) return false;
+  await page.mouse.click(point.x, point.y);
+  await page.waitForTimeout(250);
+  await page.keyboard.press("End");
+  // 첫 Delete는 주소 줄을 소개 문장 줄 끝으로 합치고, 나머지는 주소 줄 글자(보이지 않는 글자 포함)를 하나씩 지운다.
+  for (let i = 0; i <= before.urlChars; i++) await page.keyboard.press("Delete");
+  await page.waitForTimeout(500);
+  const after = await state();
+  if (!after.urlLeft && after.leadOk && (await countCardsIn(page)) === cardsBefore) return true;
+  console.warn(`[publisher] 카드 위 주소 줄을 지우지 못해 되돌립니다(주소 남음=${after.urlLeft}, 소개 문장=${after.leadOk}).`);
+  const undo = process.platform === "darwin" ? "Meta+Z" : "Control+Z";
+  // 에디터가 Delete를 한 번에 되돌릴지 한 글자씩 되돌릴지 몰라 원래 모양(소개 문장 다음 줄이 주소)이 될 때까지.
+  for (let i = 0; i < before.urlChars + 2 && !(await state()).urlNext; i++) {
+    await page.keyboard.press(undo);
+    await page.waitForTimeout(150);
+  }
+  return false;
 }
 
 function countCardsIn(page: Page): Promise<number> {
@@ -634,16 +693,19 @@ async function verifyEditorBody(page: Page, expect: NonNullable<NaverPublishInpu
   const missingHeadings = expect.headings.filter((heading) => !text.includes(squash(heading)));
   // 붙여 넣은 <a>는 SE3가 span.se-link[data-href]로 바꿔 둔다 — 주소 문자열이 아니라 링크 속성으로 확인한다.
   const missingLinks = expect.links.filter((url) => !found.html.includes(`href="${url}"`));
+
   // 대가성 문구는 글 맨 위(본문 첫 문단)에 있어야 한다(2026-11-05 사용자 결정 — 쿠팡파트너스 규칙).
   const missingNote = (closingNote && !text.includes(squash(closingNote))) ||
     (expect.disclosure && squash(found.firstParagraph) !== squash(expect.disclosure));
   const missingCards = expect.minCards != null && cards < expect.minCards ? expect.minCards - cards : 0;
-  if (missingHeadings.length || missingLinks.length || missingNote || missingCards) {
+  const missingLeads = (expect.leads ?? []).filter((lead) => !text.includes(squash(lead)));
+  if (missingHeadings.length || missingLinks.length || missingNote || missingCards || missingLeads.length) {
     throw new Error(`본문 확인 실패: ${[
       missingHeadings.length ? `빠진 소제목 ${missingHeadings.length}개(${missingHeadings.map((h) => h.slice(0, 20)).join(" | ")})` : "",
       missingLinks.length ? `빠진 상품 링크 ${missingLinks.length}개` : "",
       missingNote ? (expect.disclosure ? "글 맨 위 대가성 문구 없음" : "대가성 문구 없음") : "",
       missingCards ? `카드 ${missingCards}개 부족(${cards}/${expect.minCards})` : "",
+      missingLeads.length ? `상품 소개 문장 ${missingLeads.length}개 어긋남` : "",
     ].filter(Boolean).join(", ")}`);
   }
 }

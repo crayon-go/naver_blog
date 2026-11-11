@@ -15,7 +15,7 @@
 //   --stop         now/reserve 최종 제출 생략 (draft는 실제 임시저장)
 //   --dry-run      사전 점검 후 --stop과 동일하게 실행
 //   --check-only   브라우저 실행 없이 로컬 입력/파일 점검 (DB 초기화는 수행)
-//   --affiliate    예약 발행과 같은 쇼핑 상품 링크(쿠팡파트너스 2개 + 글 맨 위 대가성 문구)를 넣는다
+//   --affiliate    예약 발행과 같은 쇼핑 상품 링크(쿠팡파트너스 1개 + 글 맨 위 대가성 문구)를 넣는다
 //   --title "..."  제목을 바꿔 올린다(시험 글 표시용)
 //   --help         도움말
 
@@ -129,7 +129,7 @@ function printHelp() {
     `  --stop          now/reserve 최종 제출 생략 (draft는 실제 임시저장)\n` +
     `  --dry-run       사전 점검 후 --stop과 동일하게 실행\n` +
     `  --check-only    브라우저 없이 로컬 입력/파일 점검 (DB 초기화는 수행)\n` +
-    `  --affiliate     쇼핑 상품 링크 2개 + 글 맨 위 대가성 문구(예약 발행과 같은 준비)\n` +
+    `  --affiliate     쇼핑 상품 링크 1개 + 글 맨 위 대가성 문구(예약 발행과 같은 준비)\n` +
     `  --title "..."   제목을 바꿔 올린다(시험 글 표시용)\n` +
     `  --help          도움말`);
 }
@@ -227,7 +227,7 @@ async function main() {
     checks.push({
       label: "상품 링크",
       status: picks.length ? "ok" : "warn",
-      detail: picks.length ? picks.map((pick) => `${pick.keyword} → ${pick.productName.slice(0, 30)} ${pick.url}`).join(" | ") : `상품 없이 진행: ${prepared instanceof Error ? prepared.message : "결과 없음"}`,
+      detail: picks.length ? picks.map((pick) => `${pick.keyword} → ${pick.productName.slice(0, 30)} ${pick.url}${pick.backup ? ` (예비: ${pick.backup.productName.slice(0, 20)})` : ""}`).join(" | ") : `상품 없이 진행: ${prepared instanceof Error ? prepared.message : "결과 없음"}`,
     });
   }
   const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, picks, "card", checklistCard);
@@ -294,9 +294,10 @@ async function main() {
     verifyBody: picks.length
       ? {
         headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
-        links: picks.map((pick) => pick.url),
+        links: [],
         minCards: picks.length + relatedUrls.length,
         disclosure: AFFILIATE_DISCLOSURE,
+        leads: picks.map((pick) => pick.lead),
       }
       : undefined,
     visibility: "전체공개",
@@ -304,6 +305,39 @@ async function main() {
     scheduledAt,
     headed: args.headed,
     stopBeforeFinalSubmit: args.stop,
+    // --stop/--dry-run 점검: 최종 버튼 전 에디터 본문의 카드 수·카드 위에 남은 상품 주소 줄을 보여 준다.
+    inspectBeforeStop: args.stop
+      ? async (page) => {
+        const seen = await page.evaluate(() => ({
+          cards: [...document.querySelectorAll("[class*='oglink']")].filter((el) => /(^|\s)se-component(\s|$)/.test(el.className)).length,
+          bareProductUrls: [...document.querySelectorAll(".se-text-paragraph")]
+            .map((el) => (el.textContent ?? "").trim())
+            .filter((text) => /^https?:\/\/(link\.coupang\.com|naver\.me)\//.test(text)),
+        }));
+        const around = await page.evaluate(() => {
+          const paras = [...document.querySelectorAll(".se-text-paragraph")];
+          const i = paras.findIndex((el) => /^https?:\/\/link\.coupang\.com\//.test((el.textContent ?? "").trim()));
+          return i < 0 ? [] : paras.slice(Math.max(0, i - 2), i + 2).map((el) => JSON.stringify(el.textContent ?? "") + " comp=" + (el.closest(".se-component")?.id ?? "?"));
+        });
+        if (process.env.PUBLISH_DEBUG) {
+          console.log(around.join("\n"));
+          // 첫 상품 카드(소개 문장 다음 카드) 주변 스크린샷
+          const lead = picks[0]?.lead.replace(/\s+/g, "") ?? "";
+          const box = await page.evaluate((target) => {
+            const para = [...document.querySelectorAll(".se-text-paragraph")].find((el) => (el.textContent ?? "").replace(/[\s\u200b\ufeff]+/g, "") === target);
+            const comp = para?.closest(".se-component");
+            const next = comp?.nextElementSibling;
+            if (!para || !next) return null;
+            para.scrollIntoView({ block: "start" });
+            const a = para.getBoundingClientRect();
+            const b = next.getBoundingClientRect();
+            return { x: Math.min(a.left, b.left), y: a.top - 10, width: Math.max(a.right, b.right) - Math.min(a.left, b.left), height: b.bottom - a.top + 20 };
+          }, lead);
+          if (box) await page.screenshot({ path: "/tmp/cp_trial/card.png", clip: box });
+        }
+        console.log(`[publish] 점검: 카드 ${seen.cards}개, 카드 위 상품 주소 줄 ${seen.bareProductUrls.length}개${seen.bareProductUrls.length ? ` (${seen.bareProductUrls.join(", ")})` : ""}`);
+      }
+      : undefined,
   };
 
   // 대시보드 발행과 같은 세션 보증 — 세션 파일이 다른 네이버 계정이면 인증 쿠키만 지우고 이 블로그

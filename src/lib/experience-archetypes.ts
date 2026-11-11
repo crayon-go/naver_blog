@@ -175,7 +175,7 @@ export function buildExperiencePrompt(plan: ExperiencePlan, counts: { h2Count: n
     `본문 장면 2: ${plan.profile.bodyMoments[1]}`,
     "본문 경험 배치: 두 장면을 서로 다른 소제목 섹션에 한 토막씩 1인칭으로 녹인다. 장면이 섹션의 정보를 대신하지 않게 정보 → 경험 순서로 짧게 쓰고, 독자에게 기록·메모를 숙제로 내주는 섹션으로 바꾸지 않는다.",
     `마무리: ${plan.profile.closingDirection} 화자의 판단을 한 문장 남긴다.`,
-    `결과 톤: ${plan.outcomeTone}. 쇼핑 상품 사용 후기와 치료 효과(병이 나았다·수치가 바뀌었다)는 경험으로 쓰지 않는다.`,
+    `결과 톤: ${plan.outcomeTone}. 쇼핑 상품 사용 후기와 치료 효과(병이 나았다·수치가 바뀌었다)는 경험으로 쓰지 않는다. 주제가 살 수 있는 물건이면 그 물건을 써 보고 효과를 평가하지 말고, 고르기·치수 재기·확인 과정이나 그 물건과 별개인 습관을 관찰·기록한다.`,
     `구체성 축: ${plan.profile.detailAxes.join(", ")}`,
     `피할 최근 표현: ${plan.profile.avoidPhrases.join(" / ")}`,
     `구조 계획: H2 ${counts.h2Count}개(4~7개), 인용구 ${counts.quoteCount}개는 참고이며 필요 없으면 생략한다.`,

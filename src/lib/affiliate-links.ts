@@ -1,17 +1,19 @@
-// 쇼핑 상품 링크 — 글마다 서로 다른 상품 2개를 본문 중간에 넣는다(2026-10-22 사용자 결정).
+// 쇼핑 상품 링크 — 글마다 가장 잘 맞는 상품 1개를 본문 중간에 넣는다(2026-11-11 사용자 결정: 2개 → 1개. 상품이
+// 너무 많이 보이고, 둘째 칸을 억지로 채우다 엉뚱한 상품이 들어갔다. 쿠팡은 클릭 뒤 24시간 안의 다른 구매도 수수료라
+// 카드 수보다 잘 맞는 카드 하나가 낫다).
 // 2026-11-05 사용자 결정: 쇼핑 커넥트(브랜드커넥트) 효과가 적어 쿠팡파트너스로 바꾼다(AFFILIATE_PROVIDER). 쇼핑 커넥트
 // 코드는 지우지 않고 남겨 둔다 — 상품 고르는 흐름은 같고, 검색·링크 생성 클라이언트만 다르다(쿠팡은 coupang-partners.ts).
 //
-// 흐름: 글에서 상품 검색어 후보를 뽑고(Haiku) → 브랜드커넥트 상품찾기를 검색 → 상위 20개(판매중·중복 제외)를
-// Haiku가 이 글 독자에게 맞는지 판정 → 관련도 높은 순, 같으면 검색 결과 순서로 고른다 → 이미 발급된 링크가
-// 있으면 그대로, 없으면 '링크 발급'(naver.me 단축 링크).
+// 흐름: 글 본문에서 상품 검색어 후보를 뽑고(Haiku — 본문이 '있으면 편하다'고 권한 물건이 1번) → 검색 → 상위 20개에서
+// 업소용·대량 묶음·의료기기·검사용품·건강기능식품을 뺀 뒤 Haiku가 이 글 독자에게 맞는지 판정 → 딱 맞는(2) 상품, 없으면
+// 관련 있는(1) 상품, 같으면 최근에 안 쓴 상품·검색 결과 순서. 다음으로 잘 맞는 상품 하나는 예비로 링크까지 받아 둔다
+// (카드가 안 생기면 발행기가 그 예비 상품으로 바꿔 다시 넣는다).
 // 2026-10-25 사용자 결정: 수수료는 선택 기준에서 뺀다 — 수수료가 높아도 글과 무관하면(오리탕 글에 강아지 간식,
 // 낙상 글에 임산부 양말, 전기판넬 글에 축사 판넬) 아무도 사지 않는다. 리뷰·평점도 보지 않는다.
-// 검색이 되면 글마다 2개(사용자 결정 — 관련도가 낮아도 넣는다): 검색어별 맞는 상품 → 같은 검색 결과의 다음 상품
-// → 카테고리 기본 검색어 → 어느 글에나 붙는 공통 검색어 → 그래도 모자라면 판정과 관계없이 검색 결과 상위 상품.
-// 판정 호출이 실패하면 검색 순서로만 고른다. 검색 오류는 한 번 더, 브랜드커넥트 접속은 간격을 두고 세 번까지.
-// 브랜드커넥트 쪽 문제(접속 불가·차단·검색 실패)로 상품을 하나도 못 가져오면 던지고, 워커가 상품 없이 글을 올린다.
-// 대가성 문구(AFFILIATE_DISCLOSURE)는 글 맨 마지막에 넣는다.
+// 검색이 되면 상품은 늘 넣는다(사용자 결정): 글 검색어에 맞는 상품이 없으면 카테고리 기본·공통 생활용품 검색어로.
+// 판정 호출이 실패하면 검색 순서로만 고른다. 검색 오류는 한 번 더, 쇼핑몰 접속은 간격을 두고 세 번까지.
+// 쇼핑몰 쪽 문제(접속 불가·차단·검색 실패)로 상품을 하나도 못 가져오면 던지고, 워커가 상품 없이 글을 올린다.
+// 대가성 문구(AFFILIATE_DISCLOSURE)는 글 맨 위에 넣는다(naver-worker).
 //
 // 브랜드커넥트 API는 화면 앱처럼 로그인한 Chrome 페이지 안에서 부른다(같은 지문·쿠키). 필수 조건 실측(2026-10-22):
 //   - 공통 데스크톱 UA — headless Chrome 기본 UA("HeadlessChrome")면 연결이 끊긴다
@@ -37,7 +39,7 @@ const DISCLOSURES: Record<AffiliateProvider, string> = {
   brandconnect: "이 포스팅은 네이버 쇼핑 커넥트 활동의 일환으로, 판매 발생 시 수수료를 제공받습니다.",
 };
 export const AFFILIATE_DISCLOSURE = DISCLOSURES[AFFILIATE_PROVIDER];
-export const AFFILIATE_LINKS_PER_POST = 2;
+export const AFFILIATE_LINKS_PER_POST = 1;
 // 관련도 판정에 보여줄 검색 결과 수.
 const JUDGE_TOP = 20;
 const GW = "https://gw-brandconnect.naver.com";
@@ -71,10 +73,12 @@ export interface AffiliatePick {
   reused: boolean;
   sectionIndex: number;
   lead: string;
+  // 카드가 안 생길 때 바꿔 넣을 다음으로 잘 맞는 상품(링크 발급까지 끝난 것). 예비의 예비는 없다.
+  backup?: AffiliatePick;
 }
 
-// 선택 규칙이 바뀌면 올린다 — 예전 규칙(수수료 최고)으로 고른 저장분은 다시 고른다.
-const PLAN_VERSION = 3;
+// 선택 규칙이 바뀌면 올린다 — 예전 규칙(수수료 최고 → 2개 채우기)으로 고른 저장분은 다시 고른다.
+const PLAN_VERSION = 4;
 
 interface StoredPlan {
   version?: number;
@@ -128,21 +132,49 @@ export function usableTop(items: readonly BrandConnectProduct[], n = JUDGE_TOP):
   return top;
 }
 
+// 이 블로그 독자의 집에서 쓰지 않거나 광고 규제가 걸리는 상품 — 판정 전에 상품명으로 뺀다(2026-11-11 사용자 결정).
+// 업소·산업·반려동물용, 의료기기·검사용품(검사키트·채혈침·혈당 시험지·소변 용기·청력검사 헤드폰 — 의료기기 광고 심의),
+// 건강기능식품·영양제(효능 글 옆 링크는 건강기능식품 광고가 된다). 11-05~10 실측: 국가암검진 글에 분변잠혈 검사시약,
+// 빈혈검사 글에 채혈침+혈당 시험지, 신장검사 글에 2L 소변백, 코엔자임·철분·유산균 영양제.
+const EXCLUDED_PRODUCT_RE = new RegExp([
+  "업소용", "업무용", "영업용", "산업용", "공업용", "축사", "병원용", "요양원용",
+  "반려", "애견", "애묘", "강아지", "고양이",
+  "의료기기", "의료용", "검사\\s*키트", "검사\\s*시약", "진단\\s*키트", "자가\\s*검사", "채혈", "란셋", "시험지",
+  "소변\\s*(?:컵|백|용기|채취)", "유린", "청력\\s*검사", "혈압계", "혈당계", "체온계",
+  "건강기능식품", "영양제", "유산균", "프로바이오틱스", "프리바이오틱스", "비타민", "오메가\\s*-?\\s*3", "루테인",
+  "코엔자임", "큐텐", "밀크씨슬", "철분", "마그네슘", "글루코사민", "콜라겐", "홍삼", "보스웰리아", "소프트젤",
+  "연질\\s*캡슐", "\\d+\\s*정(?![가-힣])",
+].join("|"));
+
+/** 가정에서 쓰기엔 지나친 대량 묶음(흡수패드 500매, 죽 용기 500개입, 생강·베이킹소다 10kg). 김장용 쌀·배추는 예외. */
+export function isBulkProduct(name: string): boolean {
+  const many = [...name.matchAll(/(\d{3,})\s*(?:매|개입|개|장|롤|p|P|ea|EA)(?![가-힣])/g)].some((m) => Number(m[1]) >= 300);
+  const heavy = [...name.matchAll(/(\d+(?:\.\d+)?)\s*kg/gi)].some((m) => Number(m[1]) >= 10) && !/쌀|배추|절임|김장/.test(name);
+  return many || heavy;
+}
+
+export function isExcludedProduct(name: string): boolean {
+  return EXCLUDED_PRODUCT_RE.test(name) || isBulkProduct(name);
+}
+
 /**
  * 관련도 grade(2 딱 맞음·1 관련 있음·0 무관, 없으면 판정 실패 → 모두 1로 본다)가 minGrade 이상인 것 중
- * 관련도 높은 순, 같으면 검색 결과 순서. 이미 고른 상품은 건너뛴다. 수수료는 보지 않는다.
+ * 관련도 높은 순, 같으면 최근 다른 글에 안 쓴 상품, 그다음 검색 결과 순서. 이미 고른 상품은 건너뛴다. 수수료는 보지 않는다.
+ * (같은 수면 안대 하나가 6일간 5개 글에 붙었다 — 2026-11-11)
  */
 export function pickRelevant(
   top: readonly BrandConnectProduct[],
   grades: readonly number[] | null,
   taken: { ids: ReadonlySet<number>; names: ReadonlySet<string> },
-  minGrade: number
+  minGrade: number,
+  recent: ReadonlySet<number> = new Set()
 ): BrandConnectProduct | null {
-  let best: { product: BrandConnectProduct; grade: number } | null = null;
+  let best: { product: BrandConnectProduct; grade: number; fresh: boolean } | null = null;
   top.forEach((product, i) => {
     const grade = grades ? grades[i] ?? 0 : 1;
     if (grade < minGrade || taken.ids.has(product.id) || taken.names.has(normalizeName(product.productName))) return;
-    if (!best || grade > best.grade) best = { product, grade };
+    const fresh = !recent.has(product.id);
+    if (!best || grade > best.grade || (grade === best.grade && fresh && !best.fresh)) best = { product, grade, fresh };
   });
   return (best as { product: BrandConnectProduct } | null)?.product ?? null;
 }
@@ -157,10 +189,10 @@ export function buildJudgePrompt(draft: Pick<AffiliateDraft, "title" | "category
     "검색된 상품(번호: 상품명):",
     ...top.map((product, i) => `${i}: ${product.productName}`),
     "",
-    "이 블로그 독자는 40~60대 성인과 그 부모님 세대입니다. 각 상품이 이 글을 읽는 사람이 실제로 살 만한 물건인지 판정하세요.",
-    "- 2: 글 주제·검색어에 딱 맞고 독자(성인·어르신)가 쓰는 상품",
+    "이 블로그 독자는 40~60대 성인과 그 부모님 세대입니다. 각 상품이 이 글을 읽는 사람이 실제로 집에서 살 만한 물건인지 판정하세요.",
+    "- 2: 글 주제·검색어에 딱 맞고, 독자(성인·어르신)가 집에서 한두 개 사서 쓰는 상품",
     "- 1: 관련은 있지만 조금 벗어남",
-    "- 0: 무관하거나 대상이 다름 — 반려동물용, 축사·업소·산업용, 신생아·아기·유아·어린이·임산부·산모 전용, 글이 피하라고 한 것",
+    "- 0: 무관하거나 대상이 다름 — 반려동물용, 축사·업소·산업용, 가게에서나 쓰는 대량 묶음(수백 매·수백 개입·10kg 이상), 의료기기·검사용품(검사키트·채혈·혈당·소변 용기), 건강기능식품·영양제, 계절이 안 맞는 것(겨울 글에 여름옷), 신생아·아기·유아·어린이·임산부·산모 전용, 글이 피하라고 한 것",
     `출력 형식: {"grades":[번호 순서대로 0~2 정수 ${top.length}개]}`,
   ].join("\n");
 }
@@ -177,11 +209,11 @@ export function parseGrades(raw: string, count: number): number[] | null {
   }
 }
 
-// 검색어 후보가 다 비었을 때의 카테고리 기본 검색어 — 관련 상품이 마땅치 않은 글도 2개는 넣는다.
+// 글 검색어로 맞는 상품을 못 찾았을 때의 카테고리 기본 검색어. 수면 안대는 뺐다 — 꿈·심리 글마다 안대가 붙었다(11-11).
 const FALLBACK_KEYWORDS: { match: RegExp; keywords: string[] }[] = [
   { match: /리빙/, keywords: ["수납 정리함", "극세사 행주", "주방 세제", "제습제"] },
   { match: /부모님/, keywords: ["효도 안마기", "미끄럼방지 매트", "돋보기 안경", "보온 물주머니"] },
-  { match: /심리|꿈/, keywords: ["수면 안대", "아로마 디퓨저", "다이어리", "숙면 베개"] },
+  { match: /심리|꿈/, keywords: ["다이어리", "아로마 디퓨저", "무드등", "허브차"] },
   { match: /.*/, keywords: ["보온 텀블러", "족욕기", "목 마사지기", "스테인리스 밀폐용기"] },
 ];
 
@@ -191,22 +223,28 @@ const UNIVERSAL_KEYWORDS = ["텀블러", "수납함", "물티슈", "보온병", 
 export function fallbackCandidates(category: string, bodySections: readonly number[]): AffiliateCandidate[] {
   const own = (FALLBACK_KEYWORDS.find((entry) => entry.match.test(category)) ?? FALLBACK_KEYWORDS.at(-1)!).keywords;
   const keywords = [...own, ...UNIVERSAL_KEYWORDS.filter((keyword) => !own.includes(keyword))];
-  return keywords.map((keyword, i) => ({
+  return keywords.map((keyword) => ({
     keyword,
-    sectionIndex: bodySections.length ? bodySections[Math.min(bodySections.length - 1, Math.floor(((i % 2) + 1) * bodySections.length / 3))] : -1,
+    sectionIndex: bodySections[0] ?? -1,
     lead: "글을 정리하며 함께 보면 좋을 만한 상품도 남겨 둘게요.",
   }));
 }
 
-function bodySectionsOf(bodyMd: string): { sectionIndex: number; heading: string; text: string }[] {
+function bodySectionsOf(bodyMd: string): { sectionIndex: number; heading: string; text: string; full: string }[] {
   const texts = new Map(splitBodyByHeadings(bodyMd).map((block) => [block.sectionIndex, block.md]));
   return extractBodyHeadings(bodyMd)
     .filter((heading) => !heading.isClosing)
-    .map((heading) => ({
-      sectionIndex: heading.sectionIndex,
-      heading: heading.heading,
-      text: (texts.get(heading.sectionIndex) ?? "").replace(/^#+.*$/m, "").replace(/[>*_`#\-:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240),
-    }));
+    .map((heading) => {
+      const full = (texts.get(heading.sectionIndex) ?? "").replace(/^#+.*$/m, "").replace(/[>*_`#\-:|]/g, " ").replace(/\s+/g, " ").trim();
+      return { sectionIndex: heading.sectionIndex, heading: heading.heading, text: full.slice(0, 240), full };
+    });
+}
+
+// 본문이 물건을 권한 문장('○○가 있으면 덜 번거로워요', '고를 때는…') — 상품 자리 소제목에서 찾아 검색어 1순위로 준다.
+const RECOMMEND_SENTENCE_RE = /있으면|덜 번거|고를 때|고를 땐|고르세요|골라|살펴보세요|비교해 보세요/;
+
+export function recommendedSentences(text: string): string[] {
+  return text.split(/(?<=[.!?요다])\s+/).filter((sentence) => RECOMMEND_SENTENCE_RE.test(sentence)).slice(0, 3);
 }
 
 const CANDIDATE_SYSTEM = `당신은 네이버 블로그 글에 붙일 쇼핑 상품 검색어를 고르는 편집자입니다. JSON만 출력합니다.`;
@@ -214,18 +252,27 @@ const CANDIDATE_SYSTEM = `당신은 네이버 블로그 글에 붙일 쇼핑 상
 export function buildCandidatePrompt(draft: AffiliateDraft): string {
   const sections = bodySectionsOf(draft.bodyMd);
   const slots = productSectionIndexes(draft.bodyMd);
+  const recommended = sections
+    .filter((section) => slots.includes(section.sectionIndex))
+    .flatMap((section) => recommendedSentences(section.full).map((sentence) => `${section.sectionIndex}: ${sentence}`));
   return [
     `글 제목: ${draft.title}`,
     `카테고리: ${draft.category}`,
-    "소제목(번호: 소제목 — 내용 앞부분):",
-    ...sections.map((section) => `${section.sectionIndex}: ${section.heading} — ${section.text}`),
+    "본문(번호: 소제목 — 내용):",
+    ...sections.map((section) => `${section.sectionIndex}: ${section.heading} — ${section.full.slice(0, 700)}`),
     "",
-    "쇼핑몰에서 이 글 독자가 실제로 살 만한 상품 검색어 4개를 고르세요.",
+    `상품 자리 소제목: ${slots.join(", ")}`,
+    ...(recommended.length ? ["상품 자리에서 본문이 물건을 권한 문장(번호: 문장):", ...recommended] : []),
+    "",
+    "이 글에는 쇼핑 상품 카드가 1개 붙습니다. 독자가 실제로 살 만한 상품 검색어 4개를 잘 맞는 순서로 고르세요(1번이 가장 잘 맞는 것).",
     "- 검색어는 2~12자 일반명사(브랜드명·모델명 금지). 그대로 쇼핑 검색에 넣습니다.",
-    "- 글이 권하거나 글의 상황에 필요한 물건. 본문에 직접 나온 준비물·도구·식품이 있으면 그것을 먼저 고르세요.",
-    "- 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
-    "- 의약품·주류·담배는 금지. 직접 관련 상품이 없으면 글 주제와 이어지는 생활용품을 고르세요.",
-    `- sectionIndex: 그 상품을 소개할 소제목 번호 — 반드시 ${slots.join(", ")} 중 하나(그 소제목들만 상품 자리로 비워 둠). 앞의 두 개는 서로 다른 소제목이면 좋습니다.`,
+    "- 상품 자리 소제목에서 본문이 '○○가 있으면 편하다'처럼 권한 물건이 있으면 그 물건을 1번으로 고르세요(sectionIndex는 그 소제목). 카드가 본문이 권한 물건과 같아야 어색하지 않습니다.",
+    "- 그다음은 글이 권하거나 글의 상황에 바로 필요한 물건. 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
+    "- 화자가 직접 사서 써 보고 효과·성능을 말한 물건(예: '붙여 보니 덜 추웠다', '먹어 보니 편해졌다')은 고르지 마세요. 카드가 붙으면 거짓 사용 후기가 됩니다. 그 물건과 함께 쓰는 다른 물건을 고르세요.",
+    "- 금지: 의약품·의약외품, 건강기능식품·영양제(유산균·비타민·오메가3 등), 의료기기·검사용품(체온계·혈압계·혈당·채혈·검사키트·소변 용기·청력검사 등), 업소용·대량 묶음, 주류·담배.",
+    "- 수면 안대·암막커튼은 글이 빛 때문에 잠을 설치는 상황을 직접 다룰 때만 고르세요.",
+    "- 직접 관련된 물건이 없으면 글 주제와 이어지는 생활용품을 고르세요.",
+    `- sectionIndex: 그 상품을 소개할 소제목 번호 — 반드시 ${slots.join(", ")} 중 하나(그 소제목들만 상품 자리로 비워 둠).`,
     "- lead: 그 자리에서 상품을 소개하는 한 문장(20~45자, 존댓말). 효능·효과 단정, 과장, 가격·할인 언급 금지.",
     '출력 형식: {"items":[{"keyword":"","sectionIndex":0,"lead":""}]}',
   ].join("\n");
@@ -323,13 +370,6 @@ const defaultCopy: AskModel = async (system, prompt) => {
   return res.content.filter((block) => block.type === "text").map((block) => (block as { text: string }).text).join("");
 };
 
-// 두 상품이 같은 소제목에 몰리면 둘째를 가까운 다른 소제목으로 옮긴다(소제목이 둘 이상일 때).
-function spreadSections(picks: AffiliatePick[], bodySections: readonly number[]): void {
-  if (picks.length < 2 || bodySections.length < 2 || picks[0].sectionIndex !== picks[1].sectionIndex) return;
-  const at = bodySections.indexOf(picks[0].sectionIndex);
-  picks[1].sectionIndex = bodySections[at + 1] ?? bodySections[at - 1] ?? picks[1].sectionIndex;
-}
-
 function bodyHash(title: string, bodyMd: string): string {
   return crypto.createHash("sha1").update(`${title}\n${bodyMd}`).digest("hex");
 }
@@ -358,74 +398,117 @@ function savePlan(draft: AffiliateDraft, picks: AffiliatePick[]): void {
   fs.writeFileSync(file, JSON.stringify(stored, null, 2));
 }
 
-/** 글 하나의 상품 링크 2개를 고르고 발급한다. 2개를 못 채우면 던진다(그 글은 발행하지 않는다). */
+// 최근 이 계정 다른 글에 넣은 상품 — 관련도가 같으면 안 쓴 상품을 먼저 고른다.
+const RECENT_DAYS = 14;
+
+export function recentProductIds(excludeDraftId: number, now = Date.now()): Set<number> {
+  const dir = dataPath("affiliate-links");
+  const out = new Set<number>();
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir).filter((name) => name.endsWith(".json") && name !== `${excludeDraftId}.json`);
+  } catch {
+    return out;
+  }
+  for (const name of files) {
+    try {
+      const stored = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as StoredPlan;
+      if (now - Date.parse(stored.createdAt) > RECENT_DAYS * 86_400_000) continue;
+      stored.picks?.forEach((pick) => out.add(pick.productId));
+    } catch {
+      // 깨진 저장분은 무시
+    }
+  }
+  return out;
+}
+
+/**
+ * 글 하나의 상품 링크 1개(+ 카드가 안 될 때 바꿔 넣을 예비 1개)를 고르고 발급한다.
+ * 검색이 되면 상품은 반드시 넣는다. 쇼핑몰 쪽 문제로 하나도 못 가져오면 던진다(워커가 상품 없이 올린다).
+ */
 export async function planAffiliateLinks(
   draft: AffiliateDraft,
   client: BrandConnectClient,
   ask: AskModel = defaultAsk,
-  copy: AskModel = defaultCopy
+  copy: AskModel = defaultCopy,
+  recent: ReadonlySet<number> = recentProductIds(draft.draftId)
 ): Promise<AffiliatePick[]> {
   // 상품은 미리 정해 둔 상품 자리 소제목에만 둔다 — 그 자리는 AI 이미지를 만들지 않았다(markdown.ts productSectionIndexes).
   const bodySections = productSectionIndexes(draft.bodyMd);
   const fromModel = await ask(CANDIDATE_SYSTEM, buildCandidatePrompt(draft))
     .then((raw) => parseCandidates(raw, bodySections))
     .catch(() => [] as AffiliateCandidate[]);
-  const queue = [...fromModel, ...fallbackCandidates(draft.category, bodySections)];
+  const fallbacks = fallbackCandidates(draft.category, bodySections);
   const taken = { ids: new Set<number>(), names: new Set<string>() };
-  const chosen: { candidate: AffiliateCandidate; product: BrandConnectProduct }[] = [];
-  const searched: { candidate: AffiliateCandidate; top: BrandConnectProduct[]; grades: number[] | null }[] = [];
-  const take = (candidate: AffiliateCandidate, product: BrandConnectProduct) => {
-    chosen.push({ candidate, product });
-    taken.ids.add(product.id);
-    taken.names.add(normalizeName(product.productName));
-  };
-  const enough = () => chosen.length >= AFFILIATE_LINKS_PER_POST;
-  // 검색 '오류'(빈 결과가 아니라)가 연달아 나면 브랜드커넥트 쪽 문제다 — 남은 검색어를 헛돌지 않고 바로 포기한다.
+  type Searched = { candidate: AffiliateCandidate; top: BrandConnectProduct[]; grades: number[] | null };
+  const modelSearched: Searched[] = [];
+  const fallbackSearched: Searched[] = [];
+  // 검색 '오류'(빈 결과가 아니라)가 연달아 나면 쇼핑몰 쪽 문제다 — 남은 검색어를 헛돌지 않고 바로 포기한다.
   let searchErrors = 0;
-  // ① 검색어마다 맞는 상품(관련도 1 이상) 하나씩 — 모델 검색어, 모자라면 카테고리 기본 검색어까지.
-  for (const candidate of queue) {
-    if (enough()) break;
-    // 검색 오류는 한 번 더(빈 결과는 그대로 다음 검색어로).
+  const searchAndJudge = async (candidate: AffiliateCandidate): Promise<Searched | null> => {
     let items: BrandConnectProduct[];
     try {
+      // 검색 오류는 한 번 더(빈 결과는 그대로 다음 검색어로).
       items = await client.search(candidate.keyword).catch(() => client.search(candidate.keyword));
       searchErrors = 0;
     } catch (error) {
       if (++searchErrors >= 3) {
         throw new Error(`${AFFILIATE_PROVIDER_LABEL} 검색이 연달아 실패했습니다(쇼핑몰 쪽 문제 추정): ${error instanceof Error ? error.message : String(error)}`);
       }
-      continue;
+      return null;
     }
-    const top = usableTop(items);
-    if (top.length === 0) continue;
+    const top = usableTop(items).filter((product) => !isExcludedProduct(product.productName));
+    if (top.length === 0) return null;
     const grades = await ask(JUDGE_SYSTEM, buildJudgePrompt(draft, candidate.keyword, top))
       .then((raw) => parseGrades(raw, top.length))
       .catch(() => null);
-    searched.push({ candidate, top, grades });
-    const product = pickRelevant(top, grades, taken, 1);
-    if (product) take(candidate, product);
+    return { candidate, top, grades };
+  };
+  // 검색어 순서(잘 맞는 순)대로 보며 minGrade 이상인 첫 상품.
+  const firstFrom = (list: readonly Searched[], minGrade: number) => {
+    for (const entry of list) {
+      const product = pickRelevant(entry.top, entry.grades, taken, minGrade, recent);
+      if (product) return { candidate: entry.candidate, product };
+    }
+    return null;
+  };
+  const take = (found: { candidate: AffiliateCandidate; product: BrandConnectProduct } | null) => {
+    if (!found) return null;
+    taken.ids.add(found.product.id);
+    taken.names.add(normalizeName(found.product.productName));
+    return found;
+  };
+  // ① 글 검색어를 잘 맞는 순서대로 — 딱 맞는(2) 상품이 나오면 더 검색하지 않는다.
+  for (const candidate of fromModel) {
+    const entry = await searchAndJudge(candidate);
+    if (!entry) continue;
+    modelSearched.push(entry);
+    if (pickRelevant(entry.top, entry.grades, taken, 2)) break;
   }
-  // ② 이미 검색한 결과에서 맞는 상품을 하나 더(같은 검색어 두 번째 상품).
-  for (const { candidate, top, grades } of searched) {
-    if (enough()) break;
-    const product = pickRelevant(top, grades, taken, 1);
-    if (product) take(candidate, product);
+  const best = () => firstFrom(modelSearched, 2) ?? firstFrom(modelSearched, 1);
+  let primary = take(best());
+  // ② 글 검색어에 맞는 상품이 없으면 카테고리 기본·공통 생활용품 검색어(관련 있는 것) — 상품은 늘 넣는다.
+  if (!primary) {
+    for (const candidate of fallbacks) {
+      const entry = await searchAndJudge(candidate);
+      if (!entry) continue;
+      fallbackSearched.push(entry);
+      if ((primary = take(firstFrom([entry], 1)))) break;
+    }
   }
-  // ③ 그래도 모자라면 판정과 관계없이 검색 결과 상위 상품 — 글은 반드시 상품 2개와 함께 나간다.
-  for (const { candidate, top, grades } of searched) {
-    if (enough()) break;
-    const product = pickRelevant(top, grades, taken, 0);
-    if (product) take(candidate, product);
+  // ③ 그래도 없으면 생활용품 검색 결과 상위(판정과 관계없이, 업소용·의료기기 등은 이미 걸렀다).
+  primary ??= take(firstFrom(fallbackSearched, 0));
+  if (!primary) {
+    throw new Error(`${AFFILIATE_PROVIDER_LABEL} 검색이 모두 실패하거나 비어 상품을 못 가져왔습니다(검색어 ${[...fromModel, ...fallbacks].map((c) => c.keyword).join(", ")}).`);
   }
-  // 검색 결과 전체에 상품이 하나뿐이면 그 하나라도 넣는다. 하나도 없으면 쇼핑몰 쪽 문제로 본다.
-  if (chosen.length === 0) {
-    throw new Error(`${AFFILIATE_PROVIDER_LABEL} 검색이 모두 실패하거나 비어 상품을 못 가져왔습니다(검색어 ${queue.map((c) => c.keyword).join(", ")}).`);
-  }
-  const picks: AffiliatePick[] = [];
-  for (const { candidate, product } of chosen) {
+  // 예비: 이미 검색한 결과에서 다음으로 잘 맞는 상품(같은 자리에 들어간다). 없으면 예비 없이 — 카드가 안 되면 글자 링크.
+  const spare = take(best() ?? firstFrom(fallbackSearched, 1));
+
+  const toPick = async (found: { candidate: AffiliateCandidate; product: BrandConnectProduct }, sectionIndex: number): Promise<AffiliatePick> => {
+    const { candidate, product } = found;
     const existing = product.shortenUrl?.trim();
     const url = existing || await client.issue(product.id);
-    picks.push({
+    return {
       keyword: candidate.keyword,
       productId: product.id,
       productName: product.productName,
@@ -433,20 +516,26 @@ export async function planAffiliateLinks(
       commissionRate: effectiveCommission(product),
       url,
       reused: Boolean(existing),
-      sectionIndex: candidate.sectionIndex,
+      sectionIndex,
       lead: candidate.lead,
-    });
-  }
-  spreadSections(picks, bodySections);
+    };
+  };
+  const main = await toPick(primary, primary.candidate.sectionIndex);
+  // 예비 링크 발급이 실패해도 본 상품은 그대로 쓴다.
+  const backup = spare ? await toPick(spare, main.sectionIndex).catch(() => null) : null;
   // 카드 위 소개 문장을 실제 상품·들어갈 소제목에 맞춰 다시 쓴다. 실패하면 검색어 단계의 짧은 문장을 쓴다.
   const sections = new Map(bodySectionsOf(draft.bodyMd).map((section) => [section.sectionIndex, section]));
-  const leads = await copy(COPY_SYSTEM, buildCopyPrompt(draft.title, picks.map((pick) => ({
+  const written = backup ? [main, backup] : [main];
+  const leads = await copy(COPY_SYSTEM, buildCopyPrompt(draft.title, written.map((pick) => ({
     heading: sections.get(pick.sectionIndex)?.heading ?? draft.title,
     text: sections.get(pick.sectionIndex)?.text ?? "",
     keyword: pick.keyword,
     productName: pick.productName,
-  })))).then((raw) => parseLeads(raw, picks.length)).catch(() => null);
-  if (leads) picks.forEach((pick, i) => { pick.lead = leads[i] ?? pick.lead; });
+  })))).then((raw) => parseLeads(raw, written.length)).catch(() => null);
+  if (leads) written.forEach((pick, i) => { pick.lead = leads[i] ?? pick.lead; });
+  // 예비는 본 상품을 통째로 대신한다(본 상품 문장은 빠진다) — 문장이 같아도 발행기가 헷갈리지 않는다.
+  if (backup) main.backup = backup;
+  const picks = [main];
   savePlan(draft, picks);
   return picks;
 }
@@ -514,7 +603,7 @@ export async function openBrandConnect(headless = true): Promise<BrandConnectCli
 
 /**
  * 발행 배치의 글마다 상품 링크를 준비한다. 저장된 것이 있으면 그대로 쓰고, 필요할 때만 브랜드커넥트를 연다.
- * 결과는 draftId → 링크 2개 또는 실패 사유. 실패한 글은 발행하지 않는다(호출부).
+ * 결과는 draftId → 상품 링크(1개, 예비 포함) 또는 실패 사유. 실패한 글은 상품 없이 올린다(호출부).
  */
 // 브랜드커넥트 접속 재시도 간격(첫 시도 뒤). 일시적 끊김이면 이 안에 붙는다.
 const OPEN_RETRY_DELAYS_MS = [15_000, 45_000];

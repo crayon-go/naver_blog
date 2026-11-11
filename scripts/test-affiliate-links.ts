@@ -12,6 +12,9 @@ import {
   parseGrades,
   pickRelevant,
   usableTop,
+  isExcludedProduct,
+  recentProductIds,
+  buildCandidatePrompt,
   planAffiliateLinks as planWithModels,
   prepareAffiliateLinks,
   type AffiliatePick,
@@ -23,8 +26,8 @@ import { setImageGenerationEnabled } from "../src/lib/image-mode";
 import { bodyImageHeadings, productSectionIndexes } from "../src/lib/markdown";
 import { buildBodyBlocks, runScheduledRegistrations } from "../src/lib/naver-worker";
 
-// 쇼핑 상품 링크(2026-10-22, 11-05 쿠팡파트너스로 교체 — 선택 흐름은 같다): 랭킹 상위 10개 중 최고 수수료, 서로 다른 상품 2개 필수, 기존 링크 재사용,
-// 대가성 문구는 맨 끝. 브랜드커넥트·모델·네이버는 모두 가짜다.
+// 쇼핑 상품 링크(2026-10-22, 11-05 쿠팡파트너스로 교체, 11-11 글당 1개 + 예비 1개): 관련도 높은 순, 업소용·의료기기·
+// 건강기능식품 제외, 기존 링크 재사용, 대가성 문구는 맨 위. 쇼핑몰·모델·네이버는 모두 가짜다.
 let root: string;
 
 before(() => {
@@ -123,7 +126,7 @@ test("candidate JSON is parsed out of prose and sections are validated", () => {
   assert.deepEqual(parseCandidates("모르겠어요", [0]), []);
 });
 
-test("two different products: existing links are reused, others issued, sections spread", async () => {
+test("one product — the best match; the next best is kept as a backup with its own link", async () => {
   const fake = fakeClient({
     흰죽: [product(1, 5, { shortenUrl: "https://naver.me/old1" }), product(2, 14)],
     보온병: [product(2, 14), product(3, 10)],
@@ -131,19 +134,38 @@ test("two different products: existing links are reused, others issued, sections
   const picks = await planAffiliateLinks(
     { draftId: 1, title: "대장내시경 식단", category: "생활건강::몸 건강정보", bodyMd: md },
     fake.client,
-    ask([{ keyword: "흰죽", sectionIndex: 0, lead: "검사 전날 준비하기 편한 흰죽이에요." }, { keyword: "보온병", sectionIndex: 0, lead: "맑은 물 챙기기 좋은 보온병이에요." }])
+    ask([{ keyword: "흰죽", sectionIndex: 0, lead: "검사 전날 준비하기 편한 흰죽이에요." }, { keyword: "보온병", sectionIndex: 1, lead: "맑은 물 챙기기 좋은 보온병이에요." }])
   );
-  // 판정이 없으면(가짜 judge 없음) 검색 순서: 흰죽 1위(기존 링크), 보온병은 1위가 이미 쓰였으니 2위.
-  assert.deepEqual(picks.map((p) => [p.keyword, p.productId]), [["흰죽", 1], ["보온병", 2]]);
-  assert.deepEqual(fake.issued, [2]);
-  assert.deepEqual(picks.map((p) => p.sectionIndex), [0, 1], "second link moves to another section");
+  // 판정이 없으면(가짜 judge 없음) 검색 순서: 흰죽 1위(기존 링크), 예비는 같은 검색 결과 2위.
+  assert.equal(picks.length, 1, "one card per post (2026-11-11)");
+  assert.deepEqual([picks[0].keyword, picks[0].productId, picks[0].url], ["흰죽", 1, "https://naver.me/old1"]);
+  assert.deepEqual([picks[0].backup?.productId, picks[0].backup?.sectionIndex], [2, 0], "backup sits in the same slot");
+  assert.equal(picks[0].backup?.backup, undefined);
+  assert.deepEqual(fake.issued, [2], "only the backup needed a new link");
 
   const reuse = await planAffiliateLinks(
     { draftId: 2, title: "t", category: "c", bodyMd: md },
     fakeClient({ 행주: [product(5, 5, { shortenUrl: "https://naver.me/old5" })], 텀블러: [product(6, 7, { shortenUrl: "https://naver.me/old6" })] }).client,
     ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }])
   );
-  assert.deepEqual(reuse.map((p) => [p.url, p.reused]), [["https://naver.me/old5", true], ["https://naver.me/old6", true]]);
+  assert.deepEqual([reuse[0].url, reuse[0].reused, reuse[0].backup?.url], ["https://naver.me/old5", true, "https://naver.me/old6"]);
+});
+
+test("a perfect match stops the search; grade order beats keyword order", async () => {
+  const fake = fakeClient({
+    "창틀 테이프": [product(1, 5, { productName: "창틀 결로 테이프" })],
+    방풍비닐커튼: [product(2, 5, { productName: "방풍비닐 커튼형" }), product(3, 5, { productName: "방풍비닐 커튼 대형" })],
+    습도계: [product(4, 5)],
+  });
+  const picks = await planAffiliateLinks(
+    { draftId: 31, title: "방풍비닐", category: "리빙::리빙 정보", bodyMd: md },
+    fake.client,
+    ask([{ keyword: "창틀 테이프", sectionIndex: 0 }, { keyword: "방풍비닐커튼", sectionIndex: 1 }, { keyword: "습도계", sectionIndex: 0 }],
+      (keyword, names) => names.map(() => (keyword === "방풍비닐커튼" ? 2 : 1)))
+  );
+  assert.deepEqual(fake.searches, ["창틀 테이프", "방풍비닐커튼"], "no more searches after a grade-2 match");
+  assert.deepEqual([picks[0].productId, picks[0].sectionIndex], [2, 1]);
+  assert.equal(picks[0].backup?.productId, 3, "backup: next grade-2 product");
 });
 
 test("off-target products are skipped even with high commission (오리탕 글에 강아지 간식)", async () => {
@@ -157,29 +179,32 @@ test("off-target products are skipped even with high commission (오리탕 글�
     ask([{ keyword: "오리탕", sectionIndex: 0 }, { keyword: "보온병", sectionIndex: 1 }],
       (_keyword, names) => names.map((name) => /강아지|축사/.test(name) ? 0 : 2))
   );
-  assert.deepEqual(picks.map((p) => p.productId), [2, 4]);
+  assert.deepEqual(picks.map((p) => p.productId), [2]);
+  assert.deepEqual(fake.searches, ["오리탕"], "grade 2 found — stop");
+  assert.equal(picks[0].backup, undefined, "a grade-0 dog treat is never a backup");
 });
 
-test("if every top product is judged unrelated, the post still gets two products", async () => {
-  const fake = fakeClient({ 오리탕: [product(1, 18), product(2, 5)], 보온병: [product(3, 9)] });
+test("unrelated results of the post's own keywords are not forced in — a household fallback is used", async () => {
+  const fake = fakeClient({ 오리탕: [product(1, 18)], 보온병: [product(3, 9)], 텀블러: [product(7, 5)] });
   const picks = await planAffiliateLinks(
     { draftId: 12, title: "오리탕 효능", category: "생활건강::몸 건강정보", bodyMd: md },
     fake.client,
     ask([{ keyword: "오리탕", sectionIndex: 0 }, { keyword: "보온병", sectionIndex: 1 }], (_k, names) => names.map(() => 0))
   );
-  assert.equal(picks.length, 2);
-  assert.deepEqual(picks.map((p) => p.productId), [1, 3], "top search result of each keyword");
+  assert.equal(picks.length, 1, "the post still gets a product");
+  assert.equal(picks[0].productId, 7, "everyday item from the universal keywords");
 });
 
-test("when model and category keywords find nothing, universal keywords still fill two products", async () => {
+test("when model and category keywords find nothing, universal keywords still give a product; no sleep mask default", async () => {
   const fake = fakeClient({ 텀블러: [product(1, 5)], 수납함: [product(2, 6)] });
   const picks = await planAffiliateLinks(
     { draftId: 14, title: "희귀한 주제", category: "생활건강::꿈 심리", bodyMd: md },
     fake.client,
     ask([{ keyword: "없는검색어", sectionIndex: 0 }])
   );
-  assert.deepEqual(picks.map((p) => p.productId), [1, 2]);
-  assert.ok(fake.searches.includes("수면 안대") && fake.searches.indexOf("텀블러") > fake.searches.indexOf("수면 안대"), "category keywords first, then universal");
+  assert.deepEqual(picks.map((p) => p.productId), [1]);
+  assert.ok(fake.searches.includes("다이어리") && fake.searches.indexOf("텀블러") > fake.searches.indexOf("다이어리"), "category keywords first, then universal");
+  assert.ok(!fake.searches.includes("수면 안대"), "꿈·심리 글마다 안대가 붙던 기본 검색어는 뺐다");
 });
 
 test("a search error is retried once before moving on", async () => {
@@ -190,26 +215,26 @@ test("a search error is retried once before moving on", async () => {
     async close() {},
   };
   const picks = await planAffiliateLinks({ draftId: 15, title: "t", category: "c", bodyMd: md }, client, ask([{ keyword: "행주", sectionIndex: 0 }]));
-  assert.deepEqual(picks.map((p) => p.productId), [1, 2]);
+  assert.deepEqual([picks[0].productId, picks[0].backup?.productId], [1, 2]);
 });
 
-test("unrelated posts still get two links: model failure falls back to category keywords", async () => {
-  const fake = fakeClient({ "수면 안대": [product(1, 8)], "아로마 디퓨저": [product(2, 9)] });
+test("unrelated posts still get a link: model failure falls back to category keywords", async () => {
+  const fake = fakeClient({ 다이어리: [product(1, 8)], "아로마 디퓨저": [product(2, 9)] });
   const picks = await planAffiliateLinks(
     { draftId: 3, title: "꿈 해몽", category: "생활건강::꿈 심리", bodyMd: md },
     fake.client,
     async () => { throw new Error("offline model"); }
   );
-  assert.deepEqual(picks.map((p) => p.productId), [1, 2]);
+  assert.deepEqual(picks.map((p) => p.productId), [1]);
 });
 
-test("a single keyword can supply both products; one product is used alone; none means Brand Connect failed", async () => {
+test("a single keyword supplies the product and its backup; a lone result is used alone; none means the shop failed", async () => {
   const picks = await planAffiliateLinks(
     { draftId: 4, title: "t", category: "c", bodyMd: md },
     fakeClient({ 흰죽: [product(1, 5), product(2, 9)] }).client,
     ask([{ keyword: "흰죽", sectionIndex: 0 }])
   );
-  assert.deepEqual(picks.map((p) => p.productId).sort(), [1, 2]);
+  assert.deepEqual([picks[0].productId, picks[0].backup?.productId], [1, 2]);
   const only = await planAffiliateLinks({ draftId: 16, title: "t", category: "c", bodyMd: md }, fakeClient({ 텀블러: [product(9, 5)] }).client, ask([]));
   assert.deepEqual(only.map((p) => p.productId), [9], "a lone search result is still used");
   await assert.rejects(planAffiliateLinks({ draftId: 5, title: "t", category: "c", bodyMd: md }, fakeClient({}).client, ask([])), /검색이 모두 실패하거나 비어/);
@@ -319,7 +344,7 @@ test("when Brand Connect fails, the post is still published without products; th
       .run(draftId, new Date(Date.now() + (n + 1) * 3_600_000).toISOString());
     return draftId;
   });
-  const published: { bodyBlocks?: { html: string }[]; closingNote?: string; affiliateCards?: { lead: string; url: string }[]; verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string } }[] = [];
+  const published: { bodyBlocks?: { html: string }[]; closingNote?: string; affiliateCards?: { lead: string; url: string }[]; verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string; leads?: string[] } }[] = [];
   const summary = await runScheduledRegistrations({}, {}, {
     async publishToNaver(input) { published.push(input); return { ok: true as const, lastStep: "offline" }; },
     async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
@@ -340,7 +365,8 @@ test("when Brand Connect fails, the post is still published without products; th
   assert.ok(published[0].bodyBlocks?.[0].html.includes(AFFILIATE_DISCLOSURE), "disclosure is in the very first block");
   assert.equal(published[0].verifyBody?.disclosure, AFFILIATE_DISCLOSURE);
   assert.deepEqual(published[0].affiliateCards, picks.map((pick) => ({ lead: pick.lead, url: pick.url })), "cards are added after the body");
-  assert.deepEqual(published[0].verifyBody?.links, picks.map((pick) => pick.url), "publisher checks both links before publishing");
+  assert.deepEqual(published[0].verifyBody?.links, [], "card products are checked by card count and lead, not href (the card keeps no URL in the editor)");
+  assert.deepEqual(published[0].verifyBody?.leads, picks.map((pick) => pick.lead));
   assert.ok(published[0].verifyBody?.headings.includes("미리 준비할 것") && published[0].verifyBody.headings.includes("마무리"));
   assert.ok((published[0].verifyBody?.minCards ?? 0) >= 2);
   const warned = conn.prepare("SELECT message FROM operation_logs WHERE draft_id = ? AND status = 'warn'").get(ids[0]) as { message: string };
@@ -391,7 +417,7 @@ test("a card the editor would not make is re-entered as a text link alone — th
   const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, '카드 실패 글', ?, '[]')").run(topicId, md).lastInsertRowid);
   conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', 'pending')")
     .run(draftId, new Date(Date.now() + 3 * 3_600_000).toISOString());
-  const calls: { affiliateCards?: { url: string }[]; bodyBlocks?: unknown; verifyBody?: { minCards?: number } }[] = [];
+  const calls: { affiliateCards?: { url: string }[]; bodyBlocks?: unknown; verifyBody?: { minCards?: number; links: string[] } }[] = [];
   const summary = await runScheduledRegistrations({}, {}, {
     async publishToNaver(input) {
       calls.push(input);
@@ -407,6 +433,7 @@ test("a card the editor would not make is re-entered as a text link alone — th
   assert.equal(calls.length, 2, "no second identical card attempt");
   assert.deepEqual(calls[1].affiliateCards?.map((card) => card.url), [picks[0].url]);
   assert.equal(calls[1].verifyBody?.minCards, 1, "only the remaining card is counted");
+  assert.deepEqual(calls[1].verifyBody?.links, [picks[1].url], "a text-link product is checked by its href");
   assert.deepEqual(JSON.stringify(calls[1].bodyBlocks).match(/naver\.me\/./g), ["naver.me/b"]);
   assert.equal(summary.success, 1);
   const warn = conn.prepare("SELECT message, detail FROM operation_logs WHERE kind = 'publish' AND status = 'warn' AND draft_id = ?").get(draftId) as { message: string; detail: string };
@@ -414,12 +441,122 @@ test("a card the editor would not make is re-entered as a text link alone — th
   assert.equal(JSON.parse(warn.detail).cardMisses[0].keyword, "보온병");
 });
 
+// 2026-11-11 실측(11-05~10, 240개): 업소용 대량 묶음·의료기기·검사용품·건강기능식품이 카드로 붙었다.
+test("household filter: bulk, medical/test supplies and supplements never reach the judge", async () => {
+  for (const name of [
+    "흡수패드 10x15 500매 소박스 미트페이퍼",
+    "아렌 죽용기 B-900ml (대) 블랙 PP / 뚜껑포함, 1세트, 500개입",
+    "[팜팜]26년 지금 수확 특품 햇 생강 흙생강, 1박스, 10kg",
+    "간편2분 대장검사이지디텍트 분변잠혈검사시약",
+    "케어센스 채혈침 100매 + 혈당 시험지 100매, 1세트",
+    "협성 유린백 2000ml 샘플포트있음",
+    "일회용 소변컵 120ml 100개 유린컵 눈금소변컵 PVC",
+    "청력검사용 헤드폰 6.3파이 3.5파이 SG-5000",
+    "[스테로이드 없는] 코에픽 노즈베리어99.7 비강 의료기기 코 스프레이",
+    "퀴놀 울트라 코엔자임큐텐 100mg 소프트젤, 1개, 60정",
+    "고려은단 프로바이오틱스 스페셜핏 100억 유산균",
+    "뉴트리코어 철분 프리미엄, 60정, 1개",
+    "아이사랑 비접촉 적외선방식 가정용 온도계 체온계",
+    "수제간식 더독 오리탕 강아지",
+  ]) assert.ok(isExcludedProduct(name), name);
+  for (const name of [
+    "촘촘애 맞춤 봉재 방풍비닐 PVC 두꺼운 투명 비닐 [중형], 1개",
+    "더리옹티 국내산 무카페인 대용량 블랙보리 티백, 2개, 20개입, 2g",
+    "토굴안애 추자도 국산 까나리액젓 4.5kg, 1개",
+    "해남 절임배추 20kg 김장용",
+    "리빙공감 다용도 원터치 캡슐세제 보관함 대형, 투명, 2개",
+    "일신한일의료기 두툼한 전자파없는 전기장판, 슈퍼싱글",
+    "정품 쿠쿠 고무패킹 3종세트",
+  ]) assert.ok(!isExcludedProduct(name), name);
+
+  const judged: string[][] = [];
+  const picks = await planAffiliateLinks(
+    { draftId: 32, title: "국가암검진", category: "부모님 건강::검진", bodyMd: md },
+    fakeClient({ 검사키트: [product(1, 5, { productName: "분변잠혈 검사키트" }), product(2, 5, { productName: "검진 서류 지퍼 파우치" })] }).client,
+    ask([{ keyword: "검사키트", sectionIndex: 0 }], (_k, names) => { judged.push(names); return names.map(() => 2); })
+  );
+  assert.deepEqual(judged[0], ["검진 서류 지퍼 파우치"], "excluded products are dropped before judging");
+  assert.equal(picks[0].productId, 2);
+});
+
+test("same relevance → a product not used in the last 14 days first (one sleep mask on five posts)", async () => {
+  const top = [product(1, 5), product(2, 5), product(3, 5)];
+  const none = { ids: new Set<number>(), names: new Set<string>() };
+  assert.equal(pickRelevant(top, [2, 2, 1], none, 1, new Set([1]))?.id, 2);
+  assert.equal(pickRelevant(top, [2, 1, 1], none, 1, new Set([1]))?.id, 1, "relevance still comes first");
+
+  const dir = path.join(root, "affiliate-links");
+  fs.mkdirSync(dir, { recursive: true });
+  const plan = (productId: number, createdAt: string) => JSON.stringify({ version: 4, provider: "coupang", bodyHash: "x", title: "t", createdAt, picks: [{ productId }] });
+  fs.writeFileSync(path.join(dir, "101.json"), plan(11, new Date().toISOString()));
+  fs.writeFileSync(path.join(dir, "102.json"), plan(12, new Date(Date.now() - 20 * 86_400_000).toISOString()));
+  fs.writeFileSync(path.join(dir, "103.json"), plan(13, new Date().toISOString()));
+  assert.deepEqual([...recentProductIds(103)].sort(), [11], "old plans and the post itself don't count");
+});
+
+test("candidate prompt: one card, body-recommended item first, no product the narrator 'tried', banned kinds", () => {
+  const prompt = buildCandidatePrompt({ draftId: 1, title: "방풍비닐", category: "리빙::리빙 정보", bodyMd: fiveSections });
+  assert.match(prompt, /카드가 1개 붙습니다/);
+  assert.match(prompt, /그 물건을 1번으로/);
+  assert.match(prompt, /화자가 직접 사서 써 보고 효과·성능을 말한 물건/);
+  assert.match(prompt, /건강기능식품·영양제/);
+  assert.match(prompt, /의료기기·검사용품/);
+  assert.match(prompt, /업소용·대량 묶음/);
+});
+
+test("a card that won't form is swapped for the backup product (new link) before any text link", async () => {
+  setImageGenerationEnabled(false);
+  const conn = db();
+  const topicId = Number(conn.prepare("INSERT INTO topics (title, category, status) VALUES ('swap', 'test', 'scheduled')").run().lastInsertRowid);
+  const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, '예비 상품 글', ?, '[]')").run(topicId, md).lastInsertRowid);
+  conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', 'pending')")
+    .run(draftId, new Date(Date.now() + 3 * 3_600_000).toISOString());
+  const backup: AffiliatePick = { ...picks[1], productId: 9, url: "https://naver.me/spare", lead: "예비 상품 문장이에요.", sectionIndex: 0 };
+  const main: AffiliatePick = { ...picks[0], backup };
+  const calls: { affiliateCards?: { url: string; lead: string }[]; bodyBlocks?: unknown; verifyBody?: { links: string[]; leads?: string[] } }[] = [];
+  const summary = await runScheduledRegistrations({}, {}, {
+    async publishToNaver(input) {
+      calls.push(input);
+      return calls.length === 1
+        ? { ok: false as const, lastStep: "verify-body", error: "본문 확인 실패: 카드 1개 부족(3/4)", affiliateCardMisses: [{ url: main.url, reason: "no-card" as const }] }
+        : { ok: true as const, lastStep: "offline" };
+    },
+    async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
+    async ensureNaverSession() { return { ok: true as const, message: "offline", reloggedIn: false }; },
+    resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
+    async prepareAffiliateLinks() { return new Map<number, AffiliatePick[] | Error>([[draftId, [main]]]); },
+  });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].verifyBody?.leads, [main.lead], "the lead is checked so URL-line cleanup can't eat it");
+  assert.deepEqual(calls[1].affiliateCards, [{ lead: backup.lead, url: backup.url }], "second try: backup product as a card");
+  assert.deepEqual(calls[1].verifyBody?.leads, [backup.lead]);
+  assert.ok(!JSON.stringify(calls[1].bodyBlocks).includes(main.lead), "the failed product's lead is gone too");
+  assert.equal(summary.success, 1);
+  const warn = conn.prepare("SELECT message, detail FROM operation_logs WHERE kind = 'publish' AND status = 'warn' AND draft_id = ?").get(draftId) as { message: string; detail: string };
+  assert.match(warn.message, /예비 상품으로/);
+  assert.equal(JSON.parse(warn.detail).cardMisses[0].keyword, main.keyword);
+  const done = conn.prepare("SELECT detail FROM operation_logs WHERE kind = 'publish' AND status = 'success' AND draft_id = ?").get(draftId) as { detail: string };
+  assert.deepEqual(JSON.parse(done.detail).affiliate.map((item: { productId: number; mode: string }) => [item.productId, item.mode]), [[9, "card"]]);
+});
+
+test("publisher: the bare URL line above a product card is removed with real keys, and undone if anything else moved", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "src/lib/naver-publisher.ts"), "utf8");
+  const insert = source.slice(source.indexOf("async function insertCardAfterLead"), source.indexOf("async function removeUrlLineAboveCard"));
+  assert.match(insert, /removeUrlLineAboveCard\(page, lead, url\)/);
+  const remove = source.slice(source.indexOf("async function removeUrlLineAboveCard"), source.indexOf("function countCardsIn"));
+  assert.match(remove, /page\.mouse\.click/);
+  assert.match(remove, /Meta\+Z/);
+  const related = source.slice(source.indexOf("async function typeRelatedUrls"), source.indexOf("async function insertCardAfterLead"));
+  assert.doesNotMatch(related, /removeUrlLineAboveCard/, "related-post URL lines stay");
+  assert.match(source, /missingLeads/);
+});
+
 test("plans chosen under the old commission rule are re-chosen", async () => {
   const draft = { draftId: 13, title: "t", category: "c", bodyMd: md };
   await planAffiliateLinks(draft, fakeClient({ 행주: [product(1, 5)], 텀블러: [product(2, 6)] }).client, ask([{ keyword: "행주", sectionIndex: 0 }, { keyword: "텀블러", sectionIndex: 1 }]));
   const file = path.join(root, "affiliate-links", "13.json");
   const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-  assert.equal(stored.version, 3);
+  assert.equal(stored.version, 4);
   delete stored.version;
   fs.writeFileSync(file, JSON.stringify(stored));
   let opened = 0;
@@ -448,7 +585,7 @@ test("card leads are rewritten from the chosen product and its section; banned o
     ask([{ keyword: "세척기", sectionIndex: 0, lead: "짧은 문장입니다." }, { keyword: "보온병", sectionIndex: 1, lead: "짧은 문장 둘." }]),
     async (_system, p) => { prompt = p; return JSON.stringify({ leads: [lead1, lead2] }); }
   );
-  assert.deepEqual(picks.map((p) => p.lead), [lead1, lead2]);
+  assert.deepEqual([picks[0].lead, picks[0].backup?.lead], [lead1, lead2], "backup gets its own lead for the same slot");
   assert.match(prompt, /들어갈 소제목: 검사 전날 먹는 것/);
   assert.match(prompt, /쇼핑몰 상품명: 26년형 홈마블 과일세척기/);
 
@@ -502,7 +639,8 @@ test("planner puts products only on the product slots", async () => {
     }
   );
   assert.match(prompts[0], /반드시 1, 2 중 하나/);
-  assert.deepEqual(picksOut.map((pick) => pick.sectionIndex).sort(), [1, 2], "an off-slot section is pulled back onto a product slot");
+  assert.match(prompts[0], /본문이 물건을 권한 문장[\s\S]*2: 있으면 편한 도구도 있어요\./, "the body's own recommendation is shown first");
+  assert.deepEqual([picksOut[0].sectionIndex, picksOut[0].backup?.sectionIndex], [1, 1], "an off-slot section is pulled back onto a product slot");
 });
 
 test("publish: hook before the cover is 19px bold, two blank lines after the disclosure; greeting stays plain", () => {

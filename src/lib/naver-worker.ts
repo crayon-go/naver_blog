@@ -201,8 +201,8 @@ export async function runScheduledRegistrations(
     });
   }
 
-  // 쇼핑 상품 링크 2개(필수) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
-  // 못 채운 글은 아래에서 실패로 남겨 다음 실행이 다시 준비한다(그 글만 빠지고 배치는 계속).
+  // 쇼핑 상품 링크 1개(+예비) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
+  // 쇼핑몰 쪽 문제로 못 가져온 글은 아래에서 상품 없이 올린다(그 글만 빠지고 배치는 계속).
   const affiliate = services.prepareAffiliateLinks && registrable.length > 0 && !options.signal?.aborted
     ? await services.prepareAffiliateLinks(registrable.map((it) => ({
       draftId: it.draft_id,
@@ -263,7 +263,7 @@ export async function runScheduledRegistrations(
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
       const prepared = affiliate?.get(it.draft_id);
-      // 검색만 되면 관련도가 낮아도 상품 2개를 채운다(affiliate-links.ts). 여기 오는 건 쇼핑몰(쿠팡파트너스) 쪽 문제(접속
+      // 검색만 되면 상품은 늘 넣는다(affiliate-links.ts). 여기 오는 건 쇼핑몰(쿠팡파트너스) 쪽 문제(접속
       // 불가·차단·검색 실패)로 상품을 못 가져온 경우 — 그때는 상품 없이 글을 예정대로 올린다(2026-10-25 사용자 결정).
       if (affiliate && !Array.isArray(prepared)) {
         logOperation({
@@ -276,11 +276,12 @@ export async function runScheduledRegistrations(
           detail: { error: prepared?.message ?? "결과 없음" },
         });
       }
-      const picks = Array.isArray(prepared) ? prepared : undefined;
+      let picks = Array.isArray(prepared) ? prepared : undefined;
       // 블록 분할 발행: 인사말 뒤 스티커+대표이미지, 소제목별 본문이미지/스티커 + 상품 링크.
       // 상품 링크는 카드 방식으로 넣고, 본문 검사에 걸리면 다시 입력한다(최대 3번). 발행기가 카드로 못 넣은 상품을
-      // 알려 주면 그 상품만 글자 링크로 바꾸고 나머지 카드는 그대로, 모르면 카드로 한 번 더, 마지막엔 전부 글자 링크.
-      // 같은 상품이 두 번 다 카드로 안 바뀌는 일이 있어(2026-11-06 3건, 매번 같은 실패) 같은 방식만 반복하지 않는다.
+      // 알려 주면 그 상품을 예비 상품(다음으로 잘 맞는 것, 링크도 새것)으로 바꿔 카드로 한 번 더, 예비가 없거나 또 안 되면
+      // 그 상품만 글자 링크. 모르면 카드로 한 번 더, 마지막엔 전부 글자 링크.
+      // 같은 주소를 다시 넣으면 매번 똑같이 카드가 안 됐다(10-28~11-06 6건 모두 두 번째도 실패) — 같은 주소로 반복하지 않는다.
       // 검사는 최종 버튼 전이라 에디터를 새로 열어 다시 입력해도 중복 글이 생기지 않는다(2026-10-23 사용자 결정: 실패 없이 제대로 올린다).
       const maxAttempts = picks?.length ? 3 : 1;
       const textUrls = new Set<string>();
@@ -308,9 +309,11 @@ export async function runScheduledRegistrations(
           // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크·카드가 있으면 다시 입력한다.
           verifyBody: {
             headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
-            links: picks?.map((pick) => pick.url) ?? [],
+            // 카드 상품은 카드 수·소개 문장으로 확인한다(카드는 주소를 에디터 DOM에 남기지 않는다).
+            links: picks?.filter((pick) => modeOf(pick) === "text").map((pick) => pick.url) ?? [],
             minCards: cardPicks.length ? cardPicks.length + relatedUrls.length : undefined,
             disclosure: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
+            leads: picks?.map((pick) => pick.lead),
           },
           visibility: "전체공개",
           mode: "reserve",
@@ -324,9 +327,22 @@ export async function runScheduledRegistrations(
         });
         if (result.ok || result.lastStep !== "verify-body" || attempt === maxAttempts - 1) break;
         const misses = result.affiliateCardMisses ?? [];
-        misses.forEach((miss) => textUrls.add(miss.url));
+        const missedUrls = new Set(misses.map((miss) => miss.url));
+        const missDetail = misses.map((miss) => ({ ...miss, keyword: picks?.find((pick) => pick.url === miss.url)?.keyword }));
+        let swapped = 0;
+        let texted = 0;
+        picks = picks?.map((pick) => {
+          if (!missedUrls.has(pick.url)) return pick;
+          if (pick.backup) {
+            swapped++;
+            return { ...pick.backup, sectionIndex: pick.sectionIndex };
+          }
+          texted++;
+          textUrls.add(pick.url);
+          return pick;
+        });
         const how = attempt + 1 < maxAttempts - 1
-          ? (misses.length ? `, 카드가 안 된 상품 ${misses.length}개만 글자 링크` : "")
+          ? [swapped ? `, 카드가 안 된 상품 ${swapped}개를 예비 상품으로` : "", texted ? `, 카드가 안 된 상품 ${texted}개만 글자 링크` : ""].join("")
           : ", 글자 링크 방식";
         logOperation({
           kind: "publish",
@@ -338,7 +354,7 @@ export async function runScheduledRegistrations(
           detail: {
             error: result.error,
             // 어느 상품이 왜 카드가 안 됐는지 — lead-not-found(소개 문장 못 찾음) / no-card(주소가 카드로 안 바뀜)
-            cardMisses: misses.map((miss) => ({ ...miss, keyword: picks?.find((pick) => pick.url === miss.url)?.keyword })),
+            cardMisses: missDetail,
           },
         });
       }
