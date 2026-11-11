@@ -103,7 +103,7 @@ test("usable top keeps search order and drops unsellable or duplicate products",
   ];
   const top = usableTop(items);
   assert.deepEqual(top.slice(0, 3).map((p) => p.id), [1, 4, 10]);
-  assert.equal(top.length, 20);
+  assert.equal(top.length, 15, "top 15 of the 36 search results are judged");
 });
 
 test("relevance beats commission; ties keep search order; grade 0 only as a last resort", () => {

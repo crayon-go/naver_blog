@@ -4,7 +4,7 @@
 // 2026-11-05 사용자 결정: 쇼핑 커넥트(브랜드커넥트) 효과가 적어 쿠팡파트너스로 바꾼다(AFFILIATE_PROVIDER). 쇼핑 커넥트
 // 코드는 지우지 않고 남겨 둔다 — 상품 고르는 흐름은 같고, 검색·링크 생성 클라이언트만 다르다(쿠팡은 coupang-partners.ts).
 //
-// 흐름: 글 본문에서 상품 검색어 후보를 뽑고(Haiku — 본문이 '있으면 편하다'고 권한 물건이 1번) → 검색 → 상위 20개에서
+// 흐름: 글 본문에서 상품 검색어 후보를 뽑고(Haiku — 본문이 '있으면 편하다'고 권한 물건이 1번) → 검색 → 상위 15개에서
 // 업소용·대량 묶음·의료기기·검사용품·건강기능식품을 뺀 뒤 Haiku가 이 글 독자에게 맞는지 판정 → 딱 맞는(2) 상품, 없으면
 // 관련 있는(1) 상품, 같으면 최근에 안 쓴 상품·검색 결과 순서. 다음으로 잘 맞는 상품 하나는 예비로 링크까지 받아 둔다
 // (카드가 안 생기면 발행기가 그 예비 상품으로 바꿔 다시 넣는다).
@@ -40,8 +40,8 @@ const DISCLOSURES: Record<AffiliateProvider, string> = {
 };
 export const AFFILIATE_DISCLOSURE = DISCLOSURES[AFFILIATE_PROVIDER];
 export const AFFILIATE_LINKS_PER_POST = 1;
-// 관련도 판정에 보여줄 검색 결과 수.
-const JUDGE_TOP = 20;
+// 관련도 판정에 보여줄 검색 결과 수 — 검색 한 번에 한 페이지(36개)를 받아 상위 15개를 본다(사용자 결정 11-11).
+const JUDGE_TOP = 15;
 const GW = "https://gw-brandconnect.naver.com";
 
 export interface BrandConnectProduct {
