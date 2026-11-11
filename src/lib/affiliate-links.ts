@@ -133,17 +133,15 @@ export function usableTop(items: readonly BrandConnectProduct[], n = JUDGE_TOP):
 }
 
 // 이 블로그 독자의 집에서 쓰지 않거나 광고 규제가 걸리는 상품 — 판정 전에 상품명으로 뺀다(2026-11-11 사용자 결정).
-// 업소·산업·반려동물용, 의료기기·검사용품(검사키트·채혈침·혈당 시험지·소변 용기·청력검사 헤드폰 — 의료기기 광고 심의),
-// 건강기능식품·영양제(효능 글 옆 링크는 건강기능식품 광고가 된다). 11-05~10 실측: 국가암검진 글에 분변잠혈 검사시약,
-// 빈혈검사 글에 채혈침+혈당 시험지, 신장검사 글에 2L 소변백, 코엔자임·철분·유산균 영양제.
+// 업소·산업·반려동물용, 의료기기·검사용품(검사키트·채혈침·혈당 시험지·소변 용기·청력검사 헤드폰 — 의료기기 광고 심의).
+// 11-05~10 실측: 국가암검진 글에 분변잠혈 검사시약, 빈혈검사 글에 채혈침+혈당 시험지, 신장검사 글에 2L 소변백.
+// 건강기능식품·영양제는 넣어도 된다(2026-11-11 사용자 결정 — 유산균·비타민은 독자에게 도움이 된다). 소개 문장의
+// 효능 단정 금지(COPY_BANNED)는 그대로.
 const EXCLUDED_PRODUCT_RE = new RegExp([
   "업소용", "업무용", "영업용", "산업용", "공업용", "축사", "병원용", "요양원용",
   "반려", "애견", "애묘", "강아지", "고양이",
   "의료기기", "의료용", "검사\\s*키트", "검사\\s*시약", "진단\\s*키트", "자가\\s*검사", "채혈", "란셋", "시험지",
   "소변\\s*(?:컵|백|용기|채취)", "유린", "청력\\s*검사", "혈압계", "혈당계", "체온계",
-  "건강기능식품", "영양제", "유산균", "프로바이오틱스", "프리바이오틱스", "비타민", "오메가\\s*-?\\s*3", "루테인",
-  "코엔자임", "큐텐", "밀크씨슬", "철분", "마그네슘", "글루코사민", "콜라겐", "홍삼", "보스웰리아", "소프트젤",
-  "연질\\s*캡슐", "\\d+\\s*정(?![가-힣])",
 ].join("|"));
 
 /** 가정에서 쓰기엔 지나친 대량 묶음(흡수패드 500매, 죽 용기 500개입, 생강·베이킹소다 10kg). 김장용 쌀·배추는 예외. */
@@ -159,8 +157,8 @@ export function isExcludedProduct(name: string): boolean {
 
 /**
  * 관련도 grade(2 딱 맞음·1 관련 있음·0 무관, 없으면 판정 실패 → 모두 1로 본다)가 minGrade 이상인 것 중
- * 관련도 높은 순, 같으면 최근 다른 글에 안 쓴 상품, 그다음 검색 결과 순서. 이미 고른 상품은 건너뛴다. 수수료는 보지 않는다.
- * (같은 수면 안대 하나가 6일간 5개 글에 붙었다 — 2026-11-11)
+ * 관련도 높은 순, 같으면 최근 며칠 다른 글에 안 쓴 상품, 그다음 검색 결과 순서. 이미 고른 상품은 건너뛴다. 수수료는 보지 않는다.
+ * 최근 사용은 제외가 아니라 같은 관련도 안에서의 순서일 뿐이다(같은 상품 ID만 — 판매자가 다르면 다른 상품).
  */
 export function pickRelevant(
   top: readonly BrandConnectProduct[],
@@ -192,7 +190,7 @@ export function buildJudgePrompt(draft: Pick<AffiliateDraft, "title" | "category
     "이 블로그 독자는 40~60대 성인과 그 부모님 세대입니다. 각 상품이 이 글을 읽는 사람이 실제로 집에서 살 만한 물건인지 판정하세요.",
     "- 2: 글 주제·검색어에 딱 맞고, 독자(성인·어르신)가 집에서 한두 개 사서 쓰는 상품",
     "- 1: 관련은 있지만 조금 벗어남",
-    "- 0: 무관하거나 대상이 다름 — 반려동물용, 축사·업소·산업용, 가게에서나 쓰는 대량 묶음(수백 매·수백 개입·10kg 이상), 의료기기·검사용품(검사키트·채혈·혈당·소변 용기), 건강기능식품·영양제, 계절이 안 맞는 것(겨울 글에 여름옷), 신생아·아기·유아·어린이·임산부·산모 전용, 글이 피하라고 한 것",
+    "- 0: 무관하거나 대상이 다름 — 반려동물용, 축사·업소·산업용, 가게에서나 쓰는 대량 묶음(수백 매·수백 개입·10kg 이상), 의료기기·검사용품(검사키트·채혈·혈당·소변 용기), 계절이 안 맞는 것(겨울 글에 여름옷), 신생아·아기·유아·어린이·임산부·산모 전용, 글이 피하라고 한 것",
     `출력 형식: {"grades":[번호 순서대로 0~2 정수 ${top.length}개]}`,
   ].join("\n");
 }
@@ -269,7 +267,7 @@ export function buildCandidatePrompt(draft: AffiliateDraft): string {
     "- 상품 자리 소제목에서 본문이 '○○가 있으면 편하다'처럼 권한 물건이 있으면 그 물건을 1번으로 고르세요(sectionIndex는 그 소제목). 카드가 본문이 권한 물건과 같아야 어색하지 않습니다.",
     "- 그다음은 글이 권하거나 글의 상황에 바로 필요한 물건. 글이 '피하라·빼라·먹지 말라'고 한 것은 절대 고르지 마세요.",
     "- 화자가 직접 사서 써 보고 효과·성능을 말한 물건(예: '붙여 보니 덜 추웠다', '먹어 보니 편해졌다')은 고르지 마세요. 카드가 붙으면 거짓 사용 후기가 됩니다. 그 물건과 함께 쓰는 다른 물건을 고르세요.",
-    "- 금지: 의약품·의약외품, 건강기능식품·영양제(유산균·비타민·오메가3 등), 의료기기·검사용품(체온계·혈압계·혈당·채혈·검사키트·소변 용기·청력검사 등), 업소용·대량 묶음, 주류·담배.",
+    "- 금지: 의약품·의약외품, 의료기기·검사용품(체온계·혈압계·혈당·채혈·검사키트·소변 용기·청력검사 등), 업소용·대량 묶음, 주류·담배. 건강기능식품·영양제(유산균·비타민 등)는 글과 맞으면 골라도 됩니다.",
     "- 수면 안대·암막커튼은 글이 빛 때문에 잠을 설치는 상황을 직접 다룰 때만 고르세요.",
     "- 직접 관련된 물건이 없으면 글 주제와 이어지는 생활용품을 고르세요.",
     `- sectionIndex: 그 상품을 소개할 소제목 번호 — 반드시 ${slots.join(", ")} 중 하나(그 소제목들만 상품 자리로 비워 둠).`,
@@ -398,8 +396,8 @@ function savePlan(draft: AffiliateDraft, picks: AffiliatePick[]): void {
   fs.writeFileSync(file, JSON.stringify(stored, null, 2));
 }
 
-// 최근 이 계정 다른 글에 넣은 상품 — 관련도가 같으면 안 쓴 상품을 먼저 고른다.
-const RECENT_DAYS = 14;
+// 최근 이 계정 다른 글에 넣은 상품 — 관련도가 같으면 안 쓴 상품을 먼저 고른다(사용자 결정 11-11: 3일이면 충분).
+const RECENT_DAYS = 3;
 
 export function recentProductIds(excludeDraftId: number, now = Date.now()): Set<number> {
   const dir = dataPath("affiliate-links");
@@ -478,13 +476,18 @@ export async function planAffiliateLinks(
     taken.names.add(normalizeName(found.product.productName));
     return found;
   };
-  // ① 글 검색어를 잘 맞는 순서대로 — 딱 맞는(2) 상품이 나오면 더 검색하지 않는다.
-  for (const candidate of fromModel) {
-    const entry = await searchAndJudge(candidate);
-    if (!entry) continue;
-    modelSearched.push(entry);
-    if (pickRelevant(entry.top, entry.grades, taken, 2)) break;
-  }
+  // ① 글 검색어를 잘 맞는 순서대로 검색 — 상위 결과에 적당한(관련도 1 이상) 상품이 있으면 그 결과 안에서 가장 나은
+  // 것(딱 맞음 → 관련 있음, 같으면 검색 순서)을 고르고 끝낸다. 상위 결과가 전부 무관할 때만 다음 검색어로(사용자 결정 11-11).
+  let next = 0;
+  const searchModelUntilUsable = async () => {
+    while (next < fromModel.length) {
+      const entry = await searchAndJudge(fromModel[next++]);
+      if (!entry) continue;
+      modelSearched.push(entry);
+      if (pickRelevant(entry.top, entry.grades, taken, 1)) return;
+    }
+  };
+  await searchModelUntilUsable();
   const best = () => firstFrom(modelSearched, 2) ?? firstFrom(modelSearched, 1);
   let primary = take(best());
   // ② 글 검색어에 맞는 상품이 없으면 카테고리 기본·공통 생활용품 검색어(관련 있는 것) — 상품은 늘 넣는다.
@@ -501,8 +504,14 @@ export async function planAffiliateLinks(
   if (!primary) {
     throw new Error(`${AFFILIATE_PROVIDER_LABEL} 검색이 모두 실패하거나 비어 상품을 못 가져왔습니다(검색어 ${[...fromModel, ...fallbacks].map((c) => c.keyword).join(", ")}).`);
   }
-  // 예비: 이미 검색한 결과에서 다음으로 잘 맞는 상품(같은 자리에 들어간다). 없으면 예비 없이 — 카드가 안 되면 글자 링크.
-  const spare = take(best() ?? firstFrom(fallbackSearched, 1));
+  // 예비: 같은 검색 결과에서 다음으로 잘 맞는 상품(같은 자리에 들어간다). 없으면 남은 글 검색어를 하나씩 더 본다.
+  // 그래도 없으면 예비 없이 — 카드가 안 되면 글자 링크.
+  let spare = best() ?? firstFrom(fallbackSearched, 1);
+  if (!spare && fallbackSearched.length === 0) {
+    await searchModelUntilUsable();
+    spare = best();
+  }
+  take(spare);
 
   const toPick = async (found: { candidate: AffiliateCandidate; product: BrandConnectProduct }, sectionIndex: number): Promise<AffiliatePick> => {
     const { candidate, product } = found;

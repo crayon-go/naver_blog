@@ -151,21 +151,42 @@ test("one product — the best match; the next best is kept as a backup with its
   assert.deepEqual([reuse[0].url, reuse[0].reused, reuse[0].backup?.url], ["https://naver.me/old5", true, "https://naver.me/old6"]);
 });
 
-test("a perfect match stops the search; grade order beats keyword order", async () => {
+test("the first keyword with a suitable result decides; the best of its top results is taken", async () => {
   const fake = fakeClient({
-    "창틀 테이프": [product(1, 5, { productName: "창틀 결로 테이프" })],
-    방풍비닐커튼: [product(2, 5, { productName: "방풍비닐 커튼형" }), product(3, 5, { productName: "방풍비닐 커튼 대형" })],
-    습도계: [product(4, 5)],
+    "창틀 테이프": [product(1, 5, { productName: "창틀 결로 테이프" }), product(2, 5, { productName: "창틀 결로 흡수 테이프 대형" })],
+    방풍비닐커튼: [product(3, 5, { productName: "방풍비닐 커튼형" })],
   });
   const picks = await planAffiliateLinks(
     { draftId: 31, title: "방풍비닐", category: "리빙::리빙 정보", bodyMd: md },
     fake.client,
-    ask([{ keyword: "창틀 테이프", sectionIndex: 0 }, { keyword: "방풍비닐커튼", sectionIndex: 1 }, { keyword: "습도계", sectionIndex: 0 }],
-      (keyword, names) => names.map(() => (keyword === "방풍비닐커튼" ? 2 : 1)))
+    ask([{ keyword: "창틀 테이프", sectionIndex: 0 }, { keyword: "방풍비닐커튼", sectionIndex: 1 }],
+      (_keyword, names) => names.map((name) => (/대형/.test(name) ? 2 : 1)))
   );
-  assert.deepEqual(fake.searches, ["창틀 테이프", "방풍비닐커튼"], "no more searches after a grade-2 match");
-  assert.deepEqual([picks[0].productId, picks[0].sectionIndex], [2, 1]);
-  assert.equal(picks[0].backup?.productId, 3, "backup: next grade-2 product");
+  assert.deepEqual(fake.searches, ["창틀 테이프"], "a suitable result on the first keyword — no hunting for a perfect one");
+  assert.equal(picks[0].productId, 2, "within those results, the best match");
+  assert.equal(picks[0].backup?.productId, 1, "backup: next one in the same results");
+});
+
+test("only when a keyword's results are all unrelated does the next keyword get searched", async () => {
+  const fake = fakeClient({ 소음측정기: [product(1, 5)], 귀마개: [product(2, 5), product(3, 5)] });
+  const picks = await planAffiliateLinks(
+    { draftId: 33, title: "층간소음", category: "리빙::리빙 정보", bodyMd: md },
+    fake.client,
+    ask([{ keyword: "소음측정기", sectionIndex: 0 }, { keyword: "귀마개", sectionIndex: 1 }], (keyword, names) => names.map(() => (keyword === "귀마개" ? 1 : 0)))
+  );
+  assert.deepEqual(fake.searches, ["소음측정기", "귀마개"]);
+  assert.deepEqual([picks[0].productId, picks[0].backup?.productId], [2, 3]);
+});
+
+test("a lone suitable result: the backup comes from the next keyword", async () => {
+  const fake = fakeClient({ 세척기: [product(1, 5)], 보온병: [product(2, 6)], 행주: [product(3, 6)] });
+  const picks = await planAffiliateLinks(
+    { draftId: 34, title: "t", category: "c", bodyMd: md },
+    fake.client,
+    ask([{ keyword: "세척기", sectionIndex: 0 }, { keyword: "보온병", sectionIndex: 1 }, { keyword: "행주", sectionIndex: 0 }])
+  );
+  assert.deepEqual(fake.searches, ["세척기", "보온병"], "one extra search only for the backup");
+  assert.deepEqual([picks[0].productId, picks[0].backup?.productId, picks[0].backup?.sectionIndex], [1, 2, picks[0].sectionIndex]);
 });
 
 test("off-target products are skipped even with high commission (오리탕 글에 강아지 간식)", async () => {
@@ -180,8 +201,7 @@ test("off-target products are skipped even with high commission (오리탕 글�
       (_keyword, names) => names.map((name) => /강아지|축사/.test(name) ? 0 : 2))
   );
   assert.deepEqual(picks.map((p) => p.productId), [2]);
-  assert.deepEqual(fake.searches, ["오리탕"], "grade 2 found — stop");
-  assert.equal(picks[0].backup, undefined, "a grade-0 dog treat is never a backup");
+  assert.equal(picks[0].backup?.productId, 4, "a grade-0 dog treat or barn panel is never a backup — the next keyword's bottle is");
 });
 
 test("unrelated results of the post's own keywords are not forced in — a household fallback is used", async () => {
@@ -442,7 +462,7 @@ test("a card the editor would not make is re-entered as a text link alone — th
 });
 
 // 2026-11-11 실측(11-05~10, 240개): 업소용 대량 묶음·의료기기·검사용품·건강기능식품이 카드로 붙었다.
-test("household filter: bulk, medical/test supplies and supplements never reach the judge", async () => {
+test("household filter: bulk and medical/test supplies never reach the judge; supplements are fine", async () => {
   for (const name of [
     "흡수패드 10x15 500매 소박스 미트페이퍼",
     "아렌 죽용기 B-900ml (대) 블랙 PP / 뚜껑포함, 1세트, 500개입",
@@ -453,9 +473,6 @@ test("household filter: bulk, medical/test supplies and supplements never reach 
     "일회용 소변컵 120ml 100개 유린컵 눈금소변컵 PVC",
     "청력검사용 헤드폰 6.3파이 3.5파이 SG-5000",
     "[스테로이드 없는] 코에픽 노즈베리어99.7 비강 의료기기 코 스프레이",
-    "퀴놀 울트라 코엔자임큐텐 100mg 소프트젤, 1개, 60정",
-    "고려은단 프로바이오틱스 스페셜핏 100억 유산균",
-    "뉴트리코어 철분 프리미엄, 60정, 1개",
     "아이사랑 비접촉 적외선방식 가정용 온도계 체온계",
     "수제간식 더독 오리탕 강아지",
   ]) assert.ok(isExcludedProduct(name), name);
@@ -467,6 +484,10 @@ test("household filter: bulk, medical/test supplies and supplements never reach 
     "리빙공감 다용도 원터치 캡슐세제 보관함 대형, 투명, 2개",
     "일신한일의료기 두툼한 전자파없는 전기장판, 슈퍼싱글",
     "정품 쿠쿠 고무패킹 3종세트",
+    // 건강기능식품·영양제는 넣어도 된다(사용자 결정 11-11)
+    "퀴놀 울트라 코엔자임큐텐 100mg 소프트젤, 1개, 60정",
+    "고려은단 프로바이오틱스 스페셜핏 100억 유산균",
+    "뉴트리코어 철분 프리미엄, 60정, 1개",
   ]) assert.ok(!isExcludedProduct(name), name);
 
   const judged: string[][] = [];
@@ -479,7 +500,7 @@ test("household filter: bulk, medical/test supplies and supplements never reach 
   assert.equal(picks[0].productId, 2);
 });
 
-test("same relevance → a product not used in the last 14 days first (one sleep mask on five posts)", async () => {
+test("same relevance → a product not used in the last 3 days first; older use doesn't count", async () => {
   const top = [product(1, 5), product(2, 5), product(3, 5)];
   const none = { ids: new Set<number>(), names: new Set<string>() };
   assert.equal(pickRelevant(top, [2, 2, 1], none, 1, new Set([1]))?.id, 2);
@@ -489,7 +510,7 @@ test("same relevance → a product not used in the last 14 days first (one sleep
   fs.mkdirSync(dir, { recursive: true });
   const plan = (productId: number, createdAt: string) => JSON.stringify({ version: 4, provider: "coupang", bodyHash: "x", title: "t", createdAt, picks: [{ productId }] });
   fs.writeFileSync(path.join(dir, "101.json"), plan(11, new Date().toISOString()));
-  fs.writeFileSync(path.join(dir, "102.json"), plan(12, new Date(Date.now() - 20 * 86_400_000).toISOString()));
+  fs.writeFileSync(path.join(dir, "102.json"), plan(12, new Date(Date.now() - 4 * 86_400_000).toISOString()));
   fs.writeFileSync(path.join(dir, "103.json"), plan(13, new Date().toISOString()));
   assert.deepEqual([...recentProductIds(103)].sort(), [11], "old plans and the post itself don't count");
 });
@@ -499,7 +520,7 @@ test("candidate prompt: one card, body-recommended item first, no product the na
   assert.match(prompt, /카드가 1개 붙습니다/);
   assert.match(prompt, /그 물건을 1번으로/);
   assert.match(prompt, /화자가 직접 사서 써 보고 효과·성능을 말한 물건/);
-  assert.match(prompt, /건강기능식품·영양제/);
+  assert.match(prompt, /건강기능식품·영양제\(유산균·비타민 등\)는 글과 맞으면 골라도 됩니다/);
   assert.match(prompt, /의료기기·검사용품/);
   assert.match(prompt, /업소용·대량 묶음/);
 });
