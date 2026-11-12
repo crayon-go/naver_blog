@@ -164,6 +164,21 @@ async function loginOnPage(page: Page, manualWaitMs = 0): Promise<void> {
   throw new CoupangLoginError("error", `쿠팡 로그인 뒤 파트너스로 돌아오지 않았습니다(${page.url().slice(0, 80)}${text ? ` · ${text}` : ""}).`);
 }
 
+// 자동 실행 창을 Dock으로 내린다(2026-11-12). 화면 밖 좌표(-2400,-2400)만으로는 부족했다 — 크롬은 창이 어느
+// 모니터에든 걸치도록 위치를 당기는데, 왼쪽에 외부 모니터가 있으면(x -2560~0) 창이 그 모니터에 그대로 떴다.
+// 최소화돼도 Playwright 기본 인자(--disable-backgrounding-occluded-windows 등)가 페이지를 계속 돌린다.
+// 실패해도 작업은 이어 간다(창이 보일 뿐).
+async function minimizeWindow(context: BrowserContext, page: Page): Promise<void> {
+  try {
+    const cdp = await context.newCDPSession(page);
+    const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+    await cdp.detach().catch(() => {});
+  } catch {
+    // 창 최소화 실패 — 화면 밖 좌표로만 둔다.
+  }
+}
+
 /**
  * 로그인된 파트너스 링크 생성 화면을 연다. 로그아웃 상태면 자동 로그인 1회(백오프 중이면 바로 실패).
  * manualWaitMs는 대시보드 '직접 로그인' 전용 — 창을 화면에 띄우고 사용자가 마무리할 때까지 기다린다.
@@ -181,6 +196,7 @@ export async function openCoupangPartners(opts: { manualWaitMs?: number } = {}):
   });
   try {
     const page = context.pages()[0] ?? (await context.newPage());
+    if (!manual) await minimizeWindow(context, page);
     let configStatus = watchConfig(page);
     // 링크 생성 화면으로 바로 간다 — 로그아웃 상태면 SPA가 로그인 화면으로 보낸다(첫 화면은 소개 페이지만 보여 준다).
     await page.goto(LINK_PAGE, { waitUntil: "load", timeout: 60_000 });
