@@ -1406,7 +1406,7 @@ export default function NeighborsPage() {
                   <div className="mt-1">
                     취소한 신청{" "}
                     <span className="font-semibold text-zinc-900 dark:text-zinc-100">{(status?.requestCleanup?.cancelled ?? 0).toLocaleString()}명</span>
-                    {" "}— 서로이웃 신청은 이 아이디들에게 다시 신청하지 않습니다.
+                    {" "}— 모든 계정의 서로이웃 신청이 이 아이디들에게 다시 신청하지 않습니다.
                   </div>
                 </div>
 
@@ -1495,7 +1495,7 @@ export default function NeighborsPage() {
                   <div className="mt-1">
                     정리한 서로이웃{" "}
                     <span className="font-semibold text-zinc-900 dark:text-zinc-100">{(status?.inactiveCleanup?.removed ?? 0).toLocaleString()}명</span>
-                    {" "}— 서로이웃 신청은 이 아이디들에게 다시 신청하지 않습니다. 글이 아예 없는 블로그도 대상입니다.
+                    {" "}— 모든 계정의 서로이웃 신청이 이 아이디들에게 다시 신청하지 않습니다. 글이 아예 없는 블로그도 대상입니다.
                   </div>
                 </div>
 

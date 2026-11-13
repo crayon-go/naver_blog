@@ -86,6 +86,7 @@ import {
   neighborJobKey,
   neighborJobLogLines,
   neighborSseResponse,
+  peerCleanedBlogIds,
   recordNeighborRequest,
   requestedBlogIds,
   startNeighborJob,
@@ -420,6 +421,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "automation-schedule: at most one kind rests per day, each kind still 1/7", fn: testPickRestKind },
   { name: "sent-request cleanup: picks old rows, records cancellations, follows request timing", fn: testSentRequestCleanup },
   { name: "inactive-neighbor cleanup: picks stale mutual neighbors, protects new ones, follows request timing", fn: testInactiveNeighborCleanup },
+  { name: "neighbor-request: skips blogs cleaned up (cancelled/pruned) by any other account", fn: testCleanedBlogIdsAcrossAccounts },
   { name: "neighbor-job: run log is readable while running and persisted on finish", fn: testNeighborRunLog },
   { name: "naver-lock: neighbor shared group allows overlap, excludes others", fn: testSharedNeighborLock },
   { name: "naver-lock: shared lease exposes its own owner", fn: testSharedLeaseOwner },
@@ -6263,6 +6265,48 @@ async function testSearchFeederFallbackKeywords() {
   );
   assert.deepEqual(visited, ["B", "C"]);
   assert.ok(steps.some((step) => step.includes("대체 검색어 'B'")));
+}
+
+async function testCleanedBlogIdsAcrossAccounts() {
+  // 2026-11-13 사용자 결정: 한 계정에서 정리한 사람(오래 수락 안 함·활동 없음)은 다른 계정도 신청하지 않는다(양방향).
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cleaned-across-"));
+  try {
+    await withEnv({
+      NAVER_BLOG_DATA_DIR: path.join(dir, "data"),
+      NAVER_SESSION_DIR: path.join(dir, "session"),
+      NAVER_BACKUP_DIR: path.join(dir, "backups"),
+      NAVER_BLOG_ID: "main_blog",
+      NAVER_ACCOUNT_KEY: undefined,
+    }, () => {
+      addAccount({ blogId: "second_blog" });
+      const insert = (id: string, status: string) =>
+        db().prepare("INSERT INTO neighbor_request_history (blog_id, status) VALUES (?, ?)").run(id, status);
+      runWithAccount("main_blog", () => {
+        insert("Pruned_On_Main", "pruned");
+        insert("cancelled_on_main", "cancelled");
+        insert("accepted_on_main", "accepted");
+        insert("pending_on_main", "requested");
+      });
+      runWithAccount("second_blog", () => {
+        insert("pruned_on_second", "pruned");
+        insert("own_accepted", "accepted");
+      });
+
+      const secondSkips = runWithAccount("second_blog", () => requestedBlogIds());
+      assert.ok(secondSkips.has("pruned_on_main"), "다른 계정에서 활동 없음으로 지운 사람은 건너뛴다(소문자 비교)");
+      assert.ok(secondSkips.has("cancelled_on_main"), "다른 계정에서 오래 수락 안 해 취소한 사람도 건너뛴다");
+      assert.ok(!secondSkips.has("accepted_on_main"), "다른 계정의 수락 이웃은 공유하지 않는다 — 계정마다 이웃이 될 수 있다");
+      assert.ok(!secondSkips.has("pending_on_main"), "다른 계정의 대기 중 신청도 공유하지 않는다");
+      assert.ok(secondSkips.has("own_accepted"), "자기 계정 이력은 상태와 관계없이 전부 건너뛴다");
+
+      const mainSkips = runWithAccount("main_blog", () => requestedBlogIds());
+      assert.ok(mainSkips.has("pruned_on_second"), "반대 방향도 막는다");
+      assert.deepEqual([...runWithAccount("main_blog", () => peerCleanedBlogIds())], ["pruned_on_second"], "자기 계정 것은 '다른 계정 정리'로 세지 않는다");
+      for (const key of ["main_blog", "second_blog"]) runWithAccount(key, () => closeDb());
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function testSearchKeywordUsageAcrossAccounts() {

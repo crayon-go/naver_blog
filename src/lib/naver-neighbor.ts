@@ -9,6 +9,7 @@ import { buildFallbackKeywords, createSearchFeeder, fetchLatestPostDate, gotoMob
 import {
   DAILY_REQUEST_LIMIT,
   recordNeighborRequest,
+  peerCleanedBlogIds,
   requestedBlogIds,
   todayRequestCount,
 } from "./neighbor-job";
@@ -127,9 +128,13 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
     }
 
     // 후보는 미리 한 번에 다 모으지 않고, 부족하면 검색 페이지를 더 스크롤해 보충한다.
-    // 과거 신청 이력이 있는 블로그(거절 포함)는 재신청하지 않도록 feeder 단계에서 제외.
-    const excludeBlogIds = new Set([requireBlogId()]);
-    for (const id of requestedBlogIds()) excludeBlogIds.add(id.toLowerCase());
+    // 과거 신청 이력이 있는 블로그(거절 포함)와 다른 계정에서 정리된 블로그는 feeder 단계에서 제외.
+    const excludeBlogIds = new Set([requireBlogId().toLowerCase()]);
+    for (const id of requestedBlogIds()) excludeBlogIds.add(id);
+    const peerCleaned = peerCleanedBlogIds().size;
+    if (peerCleaned > 0) {
+      input.onEvent?.({ type: "step", message: `다른 계정에서 정리된 블로그 ${peerCleaned.toLocaleString()}명도 신청에서 제외` });
+    }
     const feeder = createSearchFeeder(page, {
       dedupe: "blog",
       excludeBlogIds,

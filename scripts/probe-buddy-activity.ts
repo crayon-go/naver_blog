@@ -20,6 +20,25 @@ async function main() {
     await page.waitForTimeout(2000);
     console.log("final:", page.url());
     // 업데이트순으로 바꾸고(select 변경 = 목록 다시 읽기), 주소 형식과 쪽당 인원·마지막 쪽을 확인한다.
+    if (process.argv.includes("--hrefs")) {
+      // 블로그 아이디를 링크에서 못 읽는 줄이 있는지 — 관리 메인 iframe에서 쪽마다 링크 형식을 센다(읽기만).
+      await page.goto(`https://admin.blog.naver.com/AdminMain.naver?blogId=${blogId}`, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await page.waitForTimeout(1500);
+      const frame = page.frame({ name: "papermain" })!;
+      const pages = process.argv.filter((a) => /^\d+$/.test(a)).map(Number);
+      for (const n of pages) {
+        await frame.goto(`https://admin.blog.naver.com/BuddyListManage.naver?blogId=${blogId}&orderType=newpost&currentPage=${n}`, { waitUntil: "load", timeout: 30_000 });
+        await page.waitForTimeout(1000 + Math.random() * 1500);
+        const out = await frame.evaluate(() => [...document.querySelectorAll("tbody tr")].map((tr) => {
+          const box = tr.querySelector<HTMLInputElement>("input[name=buddyBlogNo]");
+          if (!box) return null;
+          return { rel: tr.querySelector("td.type")?.textContent?.trim() ?? "", href: tr.querySelector("td.buddy a[href]")?.getAttribute("href") ?? "", nick: tr.querySelector("td.buddy .nickname")?.textContent?.trim() ?? "" };
+        }).filter(Boolean) as { rel: string; href: string; nick: string }[]);
+        const bad = out.filter((r) => !/blog\.naver\.com\/([A-Za-z0-9_-]+)/.test(r.href));
+        console.log(`p${n} rows=${out.length} unparsed=${bad.length}`, JSON.stringify(bad.slice(0, 5)));
+      }
+      return;
+    }
     if (process.argv.includes("--frames")) {
       for (const u of [
         `https://admin.blog.naver.com/${blogId}/buddy/relation`,

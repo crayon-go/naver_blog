@@ -119,6 +119,12 @@ export function pickInactiveRows(
     .slice(0, opts.remaining);
 }
 
+/** 이웃 목록 링크에서 블로그 아이디. 11-13 실측 서로이웃 350명은 전부 https://blog.naver.com/<ID> 형식이었다(못 읽은 건 티스토리 RSS 1명뿐). */
+export function parseBuddyBlogId(href: string): string {
+  const id = /[?&]blogId=([A-Za-z0-9_-]+)/.exec(href)?.[1] ?? /blog\.naver\.com\/([A-Za-z0-9_-]+)/.exec(href)?.[1] ?? "";
+  return ["PostList", "PostView", "BlogHome"].some((page) => id.startsWith(page)) ? "" : id;
+}
+
 export function parseBuddyTotal(text: string): number | null {
   const m = /이웃\s*([\d,]+)\s*명/.exec(text);
   return m ? Number(m[1].replace(/,/g, "")) : null;
@@ -219,6 +225,10 @@ export async function runInactiveNeighborCleanup(input: InactiveNeighborCleanupI
       const targets = eligible.slice(0, remaining);
       // 보호 = 오래 쉬었지만 기준상 지우지 않는 줄('이웃'·RSS·최근 추가·우리 블로그). 인원 상한으로 남긴 줄은 세지 않는다.
       const skipped = stale.length - eligible.length;
+      const unreadable = stale.filter((row) => row.relation === "서로이웃" && row.blogId === "");
+      if (unreadable.length > 0) {
+        step(`${pageNo}쪽: 블로그 주소를 못 읽은 서로이웃 ${unreadable.length}명은 지우지 않습니다(재신청 방지 기록을 못 남김) — ${unreadable.map((row) => row.nickname).join(", ")}`);
+      }
       if (targets.length === 0) {
         step(`${pageNo}쪽: 오래 쉰 ${stale.length}명은 모두 보호 대상('이웃'·최근 추가·우리 블로그)이라 건너뜁니다.`);
         pageNo--;
@@ -342,7 +352,7 @@ async function gotoBuddyPage(page: Page, frame: Frame, pageNo: number): Promise<
     total,
     rows: raw.rows.map((row) => ({
       buddyBlogNo: row.buddyBlogNo,
-      blogId: /blog\.naver\.com\/([A-Za-z0-9_-]+)/.exec(row.href)?.[1] ?? "",
+      blogId: parseBuddyBlogId(row.href),
       nickname: row.nickname,
       relation: row.relation,
       lastPostText: row.lastPostText,

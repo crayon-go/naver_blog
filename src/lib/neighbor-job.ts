@@ -30,6 +30,7 @@ import { logOperation } from "./operation-log";
 import { currentRunTrigger } from "./run-trigger";
 import { ensureNaverSession } from "./ensure-naver-session";
 import { db } from "./db";
+import { currentAccountKey, listAccounts, runWithAccount } from "./account-context";
 import {
   naverConflictLabel,
   NEIGHBOR_SHARED_GROUP,
@@ -603,8 +604,35 @@ export function recordNeighborRequest(blogId: string, keyword: string) {
     .run(blogId, keyword);
 }
 
-// 과거에 신청한 적 있는 blogId 집합 — 재신청 방지용 (이미 신청했다 거절된 곳 포함).
+// 다른 계정에서도 신청하지 않을 '정리된' 상태 — 보낸신청 정리로 취소(오래 수락 안 함)·활동 없는 이웃 정리로 삭제.
+// 한 계정이 걸러 낸 사람은 다른 계정에서도 품앗이 상대가 되기 어렵다(2026-11-13 사용자 결정, 양방향).
+// 다른 계정에서 수락된 이웃(accepted)·대기 중 신청(requested)은 공유하지 않는다 — 계정마다 따로 이웃이 될 수 있다.
+export const SHARED_SKIP_STATUSES = ["cancelled", "pruned"] as const;
+
+// 과거에 신청한 적 있는 blogId 집합 — 재신청 방지용 (이미 신청했다 거절된 곳 포함)
+// + 다른 계정에서 정리된 아이디(peerCleanedBlogIds). 소문자로 돌려준다.
 export function requestedBlogIds(): Set<string> {
   const rows = db().prepare("SELECT blog_id FROM neighbor_request_history").all() as { blog_id: string }[];
-  return new Set(rows.map((r) => r.blog_id));
+  const ids = new Set(rows.map((r) => r.blog_id.toLowerCase()));
+  for (const id of peerCleanedBlogIds()) ids.add(id);
+  return ids;
+}
+
+/** 지금 계정이 아닌 다른 계정들에서 정리(취소·삭제)된 blogId — 소문자. 한 계정 DB를 못 열어도 나머지는 본다. */
+export function peerCleanedBlogIds(): Set<string> {
+  const me = currentAccountKey();
+  const placeholders = SHARED_SKIP_STATUSES.map(() => "?").join(",");
+  const ids = new Set<string>();
+  for (const account of listAccounts()) {
+    if (account.key === me) continue;
+    try {
+      const rows = runWithAccount(account, () =>
+        db().prepare(`SELECT blog_id FROM neighbor_request_history WHERE status IN (${placeholders})`).all(...SHARED_SKIP_STATUSES)
+      ) as { blog_id: string }[];
+      for (const row of rows) ids.add(row.blog_id.toLowerCase());
+    } catch (err) {
+      console.warn(`[neighbor-job] ${account.key} 정리 이력을 읽지 못했습니다`, err);
+    }
+  }
+  return ids;
 }
