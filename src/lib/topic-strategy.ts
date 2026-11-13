@@ -112,12 +112,23 @@ export function inferTopicIntent(title: string, keyword: string | null | undefin
 }
 
 export function inferTopicCluster(title: string, keyword: string | null | undefined): string {
-  let base = (keyword?.trim() || title.trim()).replace(/[,.!?~·]/g, " ").replace(/\s+/g, " ");
-  for (const word of CLUSTER_STOPWORDS) {
-    base = base.replaceAll(word, " ");
+  // 불용어는 낱말 전체이거나 낱말 끝에 붙었을 때만 뗀다. 예전엔 replaceAll로 낱말 한가운데서도 지워서
+  // '집정리업체비용'→'집 업체비용', '냉장고정리트레이'→'냉장고 트레이', '자기효능감'→'자기 감'이 됐다.
+  // 이 군집명이 blueprint 엔티티가 되면 키워드를 그대로 쓴 정상 제목이 전부 'entity is required'로 탈락해
+  // 손상된 주제 10개 중 8개가 fallback 템플릿 제목·도입부로 발행됐다(2026-11-13 점검).
+  const stopwords = [...CLUSTER_STOPWORDS].sort((a, b) => b.length - a.length);
+  let text = ` ${(keyword?.trim() || title.trim()).replace(/[,.!?~·]/g, " ").replace(/\s+/g, " ").trim()} `;
+  // 띄어 쓴 불용어("먹는 법")는 구절째 뗀다.
+  for (const phrase of stopwords.filter((word) => word.includes(" "))) {
+    text = text.replaceAll(` ${phrase} `, " ");
   }
-  base = base.replace(/\s+/g, " ").trim();
-  return base.split(" ").slice(0, 3).join(" ") || title.trim().split(/\s+/).slice(0, 2).join(" ");
+  const single = stopwords.filter((word) => !word.includes(" "));
+  const base = text.trim().split(/\s+/).map((token) => {
+    if (single.includes(token)) return "";
+    const suffix = single.find((word) => token.endsWith(word) && token.length - word.length >= 2);
+    return suffix ? token.slice(0, -suffix.length) : token;
+  }).filter(Boolean);
+  return base.slice(0, 3).join(" ") || title.trim().split(/\s+/).slice(0, 2).join(" ");
 }
 
 function includesSignal(haystack: string, needle: string): boolean {

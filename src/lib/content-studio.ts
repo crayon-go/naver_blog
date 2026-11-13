@@ -382,6 +382,10 @@ function entityVariants(name: string): string[] {
 function containsEntity(value: string, context: ContentStudioContext): boolean {
   const valueCompact = normalizedDuplicateKey(value);
   const valueTokens = tokens(value);
+  // 검색어 자체를 담은 제목은 소재를 담은 것이다 — 엔티티 추출이 어긋나도(11-11 '집정리업체비용'의 엔티티가
+  // '집 업체비용'으로 깨짐) 키워드를 그대로 쓴 후보까지 탈락시켜 fallback 템플릿으로 가지 않게 한다.
+  const queryCompact = normalizedDuplicateKey(context.primaryQuery ?? "");
+  if (queryCompact.length >= 2 && valueCompact.includes(queryCompact)) return true;
   return entityNames(context).flatMap(entityVariants).some((name) => {
     const entityCompact = normalizedDuplicateKey(name);
     if (!entityCompact) return false;

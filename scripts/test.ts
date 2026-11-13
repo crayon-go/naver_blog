@@ -30,7 +30,7 @@ import { createSettingsRequestGuard, mergeSettingsDraft, settingsEqual } from ".
 import { scheduleValues, validSchedule, type ScheduleInfo } from "../src/app/[account]/neighbors/schedule-settings";
 import { PUT as putNeighborSchedule } from "../src/app/api/neighbors/schedules/route";
 import { GET as getDraft, PATCH as patchDraft } from "../src/app/api/drafts/[id]/route";
-import { inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
+import { inferTopicCluster, inferTopicIntent, isInformationalIntent, scoreTopicSuggestion, selectTopicPortfolio } from "../src/lib/topic-strategy";
 import { extractBlogSearchTitles, scoreBlogCompetition } from "../src/lib/naver-blog-competition";
 import { analyzeDraftQuality, buildTitleCandidates } from "../src/lib/content-quality";
 import { buildBodyImagePrompt, buildRepresentativePrompt } from "../src/lib/thumbnails";
@@ -387,6 +387,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "content-studio: ranks a natural review above the generic formula", fn: testContentStudioGenericTitleRegression },
   { name: "content-studio: prefers titles that keep the topic angle", fn: testContentStudioTopicAngleTitle },
   { name: "content-studio: accepts a compound keyword written apart in the title", fn: testContentStudioCompoundEntitySplit },
+  { name: "topic-strategy: cluster keeps compound keywords intact (no mid-word stopword removal)", fn: testTopicClusterKeepsCompoundWords },
+  { name: "content-studio: title with the exact keyword passes even if the entity is malformed", fn: testContentStudioKeywordSatisfiesEntity },
   { name: "experience: scene archetypes need the scene in the topic", fn: testExperienceTopicContextGate },
   { name: "section structure: generic H2 headings are repaired with topic words", fn: testSectionHeadingRepair },
   { name: "content-studio: extracts and strips stored intros", fn: testContentStudioIntroExtraction },
@@ -5557,6 +5559,31 @@ function testContentStudioGenericTitleRegression() {
     { id: "natural", text: "루테인을 직접 먹어본 뒤 달라진 점과 아쉬웠던 점", archetype: "경험고백형" },
   ], context);
   assert.ok(scored.find((item) => item.id === "bad")!.score < scored.find((item) => item.id === "natural")!.score);
+}
+
+function testTopicClusterKeepsCompoundWords() {
+  // 2026-11-13 점검: replaceAll이 낱말 가운데 불용어까지 지워 손상된 군집명 10개 중 8개가 fallback으로 발행됐다.
+  assert.equal(inferTopicCluster("집 정리 업체 비용, 맡기기 전에 확인할 것들", "집정리업체비용"), "집정리업체비용");
+  assert.equal(inferTopicCluster("냉장고정리트레이 고르는 법", "냉장고정리트레이"), "냉장고정리트레이");
+  assert.equal(inferTopicCluster("자기효능감 높이는 법", "자기효능감"), "자기효능감");
+  assert.equal(inferTopicCluster("쌀 보관", "쌀보관용기"), "쌀보관용기");
+  assert.equal(inferTopicCluster("옷장 정리", "옷장 정리법"), "옷장 정리법");
+  // 낱말 전체이거나 끝에 붙은 불용어는 그대로 뗀다.
+  assert.equal(inferTopicCluster("모과차", "모과차 효능"), "모과차");
+  assert.equal(inferTopicCluster("옥수수", "옥수수효능"), "옥수수");
+  assert.equal(inferTopicCluster("새벽", "새벽에 깨는 이유 5시"), "새벽에 깨는 5시");
+  assert.equal(inferTopicCluster("고구마", "고구마 먹는 법"), "고구마");
+}
+
+function testContentStudioKeywordSatisfiesEntity() {
+  // 2026-11-11 호두방정 draft 1042: 엔티티가 '집 업체비용'으로 깨져 키워드를 그대로 쓴 후보 11개가 모두 탈락했다.
+  const context = contentStudioContext({ primaryQuery: "집정리업체비용", entity: "집 업체비용", intent: "general", topicTitle: "집 정리 업체 비용, 맡기기 전에 확인할 것들" });
+  const [spaced, compact] = scoreTitleCandidates([
+    { id: "spaced", text: "집 정리 업체 비용 비교 기준 4가지, 인원·시간·폐기물부터", archetype: "변화관찰형" },
+    { id: "compact", text: "집정리업체비용 견적서에서 갈리는 항목 세 가지", archetype: "변화관찰형" },
+  ], context);
+  assert.ok(!spaced.rejectionReasons.includes("entity is required"));
+  assert.ok(!compact.rejectionReasons.includes("entity is required"));
 }
 
 function testContentStudioCompoundEntitySplit() {
