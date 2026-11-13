@@ -53,6 +53,7 @@ const KIND_ORDER = [
   "neighbor-comment",
   "neighbor-search-comment",
   "neighbor-request-cleanup",
+  "neighbor-inactive-cleanup",
   "neighbor-request",
 ] as const;
 
@@ -63,6 +64,7 @@ const KIND_LABELS: Record<string, string> = {
   "neighbor-comment": "서로이웃 댓글",
   "neighbor-search-comment": "검색 글 댓글",
   "neighbor-request-cleanup": "보낸신청 정리",
+  "neighbor-inactive-cleanup": "활동 없는 이웃 정리",
   "neighbor-request": "서로이웃 신청",
 };
 

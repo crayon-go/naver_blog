@@ -8,6 +8,7 @@ import { logOperation } from "@/lib/operation-log";
 import { getNeighborActivitySummary } from "@/lib/neighbor-activity-summary";
 import { neighborRotationStatus } from "@/lib/neighbor-comment-rotation";
 import { cancelledRequestCount, getSentRequestSnapshot } from "@/lib/naver-sent-request-cleanup";
+import { getInactiveNeighborSnapshot, removedInactiveCount } from "@/lib/naver-inactive-neighbor-cleanup";
 import {
   naverConflictLabel,
   NEIGHBOR_SHARED_GROUP,
@@ -48,6 +49,8 @@ async function handleGET() {
     commentRotation: neighborRotationStatus(),
     // 이웃정리 탭 — 취소해 다시 신청하지 않을 아이디 수와 마지막으로 본 보낸신청 규모.
     requestCleanup: { cancelled: cancelledRequestCount(), snapshot: getSentRequestSnapshot() },
+    // 활동 없는 서로이웃 정리 — 삭제 누계와 마지막으로 본 이웃 수.
+    inactiveCleanup: { removed: removedInactiveCount(), snapshot: getInactiveNeighborSnapshot() },
   });
 }
 

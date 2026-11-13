@@ -46,6 +46,7 @@ const NEIGHBOR_KINDS: NeighborJobKind[] = [
   "neighbor-comment",
   "neighbor-search-comment",
   "neighbor-request-cleanup",
+  "neighbor-inactive-cleanup",
 ];
 
 export function isNeighborKind(kind: string): kind is NeighborJobKind {
@@ -65,6 +66,7 @@ export function kindLabel(kind: NeighborJobKind): string {
     "neighbor-comment": "서로이웃 댓글",
     "neighbor-search-comment": "검색 글 댓글",
     "neighbor-request-cleanup": "보낸신청 정리",
+    "neighbor-inactive-cleanup": "활동 없는 이웃 정리",
   }[kind];
 }
 
@@ -372,6 +374,7 @@ const RUN_SUCCESS_STATUS: Record<NeighborJobKind, string> = {
   "neighbor-comment": "commented",
   "neighbor-search-comment": "commented",
   "neighbor-request-cleanup": "withdrawn",
+  "neighbor-inactive-cleanup": "removed",
 };
 
 function detailNumber(detail: Record<string, unknown>, keys: string[]): number | null {

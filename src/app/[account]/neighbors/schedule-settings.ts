@@ -4,6 +4,12 @@ import {
   DEFAULT_CLEANUP_MAX_COUNT,
   DEFAULT_CLEANUP_MIN_AGE_DAYS,
 } from "@/lib/sent-request-cleanup-defaults";
+import {
+  DEFAULT_INACTIVE_DAYS,
+  DEFAULT_INACTIVE_INTERVAL_SECONDS,
+  DEFAULT_INACTIVE_MAX_COUNT,
+  DEFAULT_INACTIVE_PROTECT_DAYS,
+} from "@/lib/inactive-neighbor-cleanup-defaults";
 
 export type ScheduleKind =
   | "neighbor-feed-like"
@@ -11,11 +17,12 @@ export type ScheduleKind =
   | "neighbor-comment"
   | "neighbor-search-comment"
   | "neighbor-request-cleanup"
+  | "neighbor-inactive-cleanup"
   | "neighbor-request";
 
 export const SCHEDULE_KINDS: ScheduleKind[] = [
   "neighbor-feed-like", "neighbor-search-like", "neighbor-comment", "neighbor-search-comment",
-  "neighbor-request-cleanup", "neighbor-request",
+  "neighbor-request-cleanup", "neighbor-inactive-cleanup", "neighbor-request",
 ];
 
 // 서버가 계산해 내려주는 "실제로 이렇게 돕니다" — 오늘 시작 예정 시각과 실행 시 적용되는 간격·목표 범위.
@@ -65,6 +72,10 @@ const DEFAULT_PARAMS: Record<ScheduleKind, Record<string, unknown>> = {
   "neighbor-request-cleanup": {
     minAgeDays: DEFAULT_CLEANUP_MIN_AGE_DAYS, maxCount: DEFAULT_CLEANUP_MAX_COUNT,
     intervalSeconds: DEFAULT_CLEANUP_INTERVAL_SECONDS,
+  },
+  "neighbor-inactive-cleanup": {
+    inactiveDays: DEFAULT_INACTIVE_DAYS, protectDays: DEFAULT_INACTIVE_PROTECT_DAYS,
+    maxCount: DEFAULT_INACTIVE_MAX_COUNT, intervalSeconds: DEFAULT_INACTIVE_INTERVAL_SECONDS,
   },
 };
 

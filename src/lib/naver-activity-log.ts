@@ -76,6 +76,7 @@ const WRITE_PATHS: RegExp[] = [
   /\/rego\/(BothBuddyInviteComplete|BuddyAddComplete)Async\.naver/i, // 서로이웃·이웃 신청 완료
   /^blog\.naver\.com\/RabbitWrite\.naver/i, // 글 발행(예약 포함)
   /^admin\.blog\.naver\.com\/BuddyInvite(Multi)?Cancel\.naver/i, // 보낸 서로이웃 신청 취소
+  /^admin\.blog\.naver\.com\/BuddyDelete\.naver/i, // 이웃·서로이웃 삭제(활동 없는 이웃 정리)
 ];
 
 const LOGIN_PATH = /nidlogin|nid\.naver\.com/i;
