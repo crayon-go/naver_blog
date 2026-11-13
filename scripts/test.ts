@@ -6964,6 +6964,7 @@ async function testInactiveNeighborCleanup() {
     row("pending", "이웃", "2026-01-01", "2026-05-01"),
     row("rss", "이웃(RSS)", null, "2026-05-01"),
     row("Our_Blog", "서로이웃", "2026-01-01", "2026-05-01"),
+    row("", "서로이웃", null, "2026-05-01"),
   ];
   const cutoff = "2026-08-15";
   assert.ok(isStaleRow(rows[2], cutoff), "글 없음('-')은 오래 쉰 것");
@@ -6972,7 +6973,7 @@ async function testInactiveNeighborCleanup() {
   assert.deepEqual(
     picked.map((r) => r.blogId),
     ["no_post", "ancient", "old_post"],
-    "서로이웃만·최근 글 기준일 이전·보호 기간 지남·우리 블로그 제외, 글 없음부터 오래 쉰 순"
+    "서로이웃만·최근 글 기준일 이전·보호 기간 지남·우리 블로그·아이디 못 읽은 줄 제외, 글 없음부터 오래 쉰 순"
   );
   assert.deepEqual(
     pickInactiveRows(rows, { inactiveCutoff: cutoff, protectCutoff: "2026-10-14", remaining: 2 }).map((r) => r.blogId),

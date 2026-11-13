@@ -107,6 +107,8 @@ export function pickInactiveRows(
   if (opts.remaining <= 0) return [];
   return rows
     .filter((row) =>
+      // 아이디를 못 읽은 줄은 지우지 않는다 — 지우고 기록을 못 남기면 서로이웃 신청이 다시 신청한다.
+      row.blogId !== "" &&
       row.relation === "서로이웃" &&
       isStaleRow(row, opts.inactiveCutoff) &&
       row.addedDate !== null && row.addedDate <= opts.protectCutoff &&
