@@ -597,19 +597,19 @@ export default function NeighborsPage() {
     if (failed) await loadSchedules();
   }
 
-  // 서버 저장값을 패널 입력칸에 채운다. adopt가 주어지면 그 localStorage 키의 입력칸만 채운다.
-  function adoptServerParams(kind: ScheduleKind, adopt: (storageKey: string) => boolean = () => true) {
+  // 서버 저장값을 패널 입력칸에 채운다. adopt가 주어지면 true를 돌려준 칸(localStorage 키·서버 param 키)만 채운다.
+  function adoptServerParams(kind: ScheduleKind, adopt: (storageKey: string, key: string) => boolean = () => true) {
     const s = confirmedSchedulesRef.current[kind];
     if (!s) return;
     const p = scheduleValues(s).params;
     const number = (key: string, storageKey: string, set: (value: number) => void) => {
-      if (adopt(storageKey) && typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
+      if (adopt(storageKey, key) && typeof p[key] === "number" && Number.isFinite(p[key])) set(p[key]);
     };
     // storageKey가 null이면 서버 값만 원본인 칸 — 항상 가져온다.
     const texts = (key: string, storageKey: string | null, set: (value: string[]) => void) => {
-      if ((storageKey === null || adopt(storageKey)) && Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
+      if ((storageKey === null || adopt(storageKey, key)) && Array.isArray(p[key]) && p[key].every((item) => typeof item === "string")) set(p[key]);
     };
-    if (typeof p.keyword === "string" && adopt("neighbors.selectedKeyword")) {
+    if (typeof p.keyword === "string" && adopt("neighbors.selectedKeyword", "keyword")) {
       const keyword = p.keyword;
       setSelectedKeyword(keyword);
       if (keyword) setKeywords((prev) => prev.includes(keyword) ? prev : [...prev, keyword]);
@@ -618,7 +618,7 @@ export default function NeighborsPage() {
       number("limit", "neighbors.requestCount.v2", setRequestCount);
       number("intervalSeconds", "neighbors.requestInterval.v2", setRequestInterval);
       texts("messages", null, setRequestMessages);
-      if (typeof p.groupName === "string" && adopt("neighbors.selectedGroup")) {
+      if (typeof p.groupName === "string" && adopt("neighbors.selectedGroup", "groupName")) {
         const group = p.groupName;
         setSelectedGroup(group);
         setGroups((prev) => prev.includes(group) ? prev : [...prev, group]);
@@ -633,7 +633,7 @@ export default function NeighborsPage() {
       number("visitCount", "neighbors.commentVisitCount", setCommentVisitCount);
       number("intervalSeconds", "neighbors.commentInterval", setCommentInterval);
       number("freshSharePercent", "neighbors.commentFreshShare", setCommentFreshShare);
-      if (adopt("neighbors.commentStrategy.v2")) {
+      if (adopt("neighbors.commentStrategy.v2", "targetOrder")) {
         if (p.targetOrder === "rotation") setCommentStrategy("rotation");
         else if (p.targetOrder === "list") setCommentStrategy(p.sortType === "added" ? "added" : "updated");
       }
@@ -660,8 +660,10 @@ export default function NeighborsPage() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  // 첫 동기화: 이 브라우저에서 입력한 적 있는 칸은 화면 값이 이겨 서버로 저장되고,
-  // 한 번도 입력하지 않은 칸(새 브라우저·새 계정)은 서버 값을 가져온다 — 기본값이 서버를 덮지 않게.
+  // 첫 동기화: 서버 값을 가져온다 — 서버가 실제로 도는 설정이다. 예전엔 이 브라우저에서 입력한 적 있는 칸은
+  // 화면 값이 이겼는데, 그러면 화면 밖(API·다른 브라우저)에서 바꾼 설정이 화면을 여는 순간 예전 값으로 되돌아갔다
+  // (11-13 호두방정 보낸신청 정리 20일 → 11:02 화면을 열자 30일로 복귀). 입력값은 800ms 뒤 자동 저장되므로
+  // 서버가 이미 최신 입력을 갖고 있다. 선택 키워드만 예외 — 종류마다 서버 값이 달라 한 칸에 모을 수 없다.
   const [scheduleSynced, setScheduleSynced] = useState(false);
   const syncStartedRef = useRef(false);
   useEffect(() => {
@@ -669,13 +671,37 @@ export default function NeighborsPage() {
     syncStartedRef.current = true;
     const timer = window.setTimeout(() => {
       const unstored = (storageKey: string) => localStorage.getItem(accountStorageKey(account, storageKey)) === null;
-      for (const kind of SCHEDULE_KINDS) adoptServerParams(kind, unstored);
+      const adopt = (storageKey: string) => storageKey === "neighbors.selectedKeyword" ? unstored(storageKey) : true;
+      for (const kind of SCHEDULE_KINDS) adoptServerParams(kind, adopt);
+      followedConfirmedRef.current = confirmedSchedulesRef.current;
       setScheduleSynced(true);
     }, 0);
     return () => window.clearTimeout(timer);
     // 마운트 후 한 번만 실행한다(adoptServerParams는 매 렌더 새로 만들어진다).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageReady, confirmedSchedules]);
+
+  // 화면이 열려 있는 동안 서버 설정이 화면 밖에서 바뀌면(폴링으로 확인) 손대지 않은 칸은 새 값을 따른다.
+  // 손댄 칸(화면 값 ≠ 이전 서버 값)은 그대로 두고 자동 저장이 처리한다. 우리 저장 응답으로 바뀐 경우는
+  // 화면 값이 이미 새 값이라 아무것도 하지 않는다.
+  const followedConfirmedRef = useRef<Record<string, ScheduleInfo> | null>(null);
+  useEffect(() => {
+    if (!scheduleSynced || !confirmedSchedules) return;
+    const previous = followedConfirmedRef.current;
+    followedConfirmedRef.current = confirmedSchedules;
+    if (!previous) return;
+    for (const kind of SCHEDULE_KINDS) {
+      if (!previous[kind] || !confirmedSchedules[kind]) continue;
+      const before = scheduleValues(previous[kind]).params;
+      const after = scheduleValues(confirmedSchedules[kind]).params;
+      const panel = scheduleParams[kind];
+      adoptServerParams(kind, (_storageKey, key) =>
+        !settingsEqual(before[key], after[key]) && settingsEqual(panel[key], before[key])
+      );
+    }
+    // 서버 확정값이 바뀔 때만 본다(scheduleParams·adoptServerParams는 매 렌더 새로 만들어진다).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmedSchedules, scheduleSynced]);
 
   // 자동 저장: 화면 값이 서버 저장값과 다르면 잠시(입력 중 타이핑) 기다렸다 저장한다.
   // 저장 응답·폴링으로 서버 값이 바뀌거나 실패 표시가 풀리면 시그니처가 바뀌어 다시 확인한다.
