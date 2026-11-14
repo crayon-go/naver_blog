@@ -42,17 +42,17 @@ function topic() {
   return Number(db().prepare("INSERT INTO topics (title, category, status) VALUES ('offline topic', 'test', 'queued')").run().lastInsertRowid);
 }
 
-function draftStartedLogs(n: number) {
-  const insert = db().prepare("INSERT INTO operation_logs (kind, status, message) VALUES ('draft', 'started', 'offline')");
-  for (let i = 0; i < n; i++) insert.run();
+function draftLogs(n: number, status: "started" | "success" = "success") {
+  const insert = db().prepare("INSERT INTO operation_logs (kind, status, message) VALUES ('draft', ?, 'offline')");
+  for (let i = 0; i < n; i++) insert.run(status);
 }
 
 function logMessages(): string[] {
   return (db().prepare("SELECT message FROM operation_logs ORDER BY id").all() as { message: string }[]).map((row) => row.message);
 }
 
-// 초안은 성공, 이미지는 항상 실패하는 가짜 서비스(Azure 장애 재현).
-function fakeServices() {
+// 초안은 성공, 이미지는 항상 실패하는 가짜 서비스(Azure 장애 재현). draftError를 주면 초안이 그 오류로 실패한다.
+function fakeServices(draftError?: string) {
   const drafts: number[] = [];
   const images: number[] = [];
   const suggestions: unknown[] = [];
@@ -62,6 +62,10 @@ function fakeServices() {
     startDraftGeneration(id) {
       drafts.push(id);
       const job = getOrCreateJob(`draft:${id}`, "draft").job;
+      if (draftError) {
+        finish(job, draftError);
+        return { ok: true, job, created: true };
+      }
       db().prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, 'offline title', 'offline body', '[]')").run(id);
       db().prepare("UPDATE topics SET status = 'thumbnailing' WHERE id = ?").run(id);
       finish(job);
@@ -99,7 +103,7 @@ test("image outage stops new drafts and suggestions in the run and is not retrie
 });
 
 test("24h draft budget caps new drafts at twice the daily publish count", async () => {
-  draftStartedLogs(10);
+  draftLogs(10);
   assert.equal(autopilotDraftBudget(6), 2);
   for (let i = 0; i < 9; i++) topic();
   const fake = fakeServices();
@@ -109,9 +113,32 @@ test("24h draft budget caps new drafts at twice the daily publish count", async 
 });
 
 test("an exhausted budget does not even ask for new topics", async () => {
-  draftStartedLogs(12);
+  draftLogs(12);
   const fake = fakeServices();
   await runAutopilotOnce(fake.services, now);
   assert.deepEqual(fake.suggestions, []);
   assert.deepEqual(fake.drafts, []);
+});
+
+// 11-14 호두방정: Opus 503에 주제 16개를 갈아 쓰며 실패 시도만으로 상한을 채워 503 재시도까지 막혔다.
+test("failed draft attempts do not consume the 24h draft budget", async () => {
+  draftLogs(12, "started");
+  assert.equal(autopilotDraftBudget(6), 12, "글을 남기지 않은 시도는 상한에 세지 않는다");
+});
+
+test("writer API outage stops the run without new topics and stays retryable", async () => {
+  for (let i = 0; i < 9; i++) topic();
+  const fake = fakeServices("초안 생성 실패 (writer: HTTP_ERROR, HTTP 503).");
+  const result = await runAutopilotOnce(fake.services, now);
+  assert.ok(fake.drafts.length <= 3, `drafts during outage: ${fake.drafts.length}`);
+  assert.deepEqual(fake.suggestions, [], "장애 중엔 실패한 주제를 버리고 새 주제를 추천하지 않는다");
+  assert.equal(result?.retryable, true, "일시 장애는 30·60분 뒤 같은 주제로 다시 시도한다");
+  assert.ok(logMessages().some((message) => message.includes("생성 중단") && message.includes("본문 생성 API")));
+});
+
+test("a content error (not an outage) still replaces the topic as before", async () => {
+  for (let i = 0; i < 9; i++) topic();
+  const fake = fakeServices("초안 품질 검사 실패");
+  await runAutopilotOnce(fake.services, now);
+  assert.ok(!logMessages().some((message) => message.includes("본문 생성 API")), "서버 오류가 아니면 장애로 보지 않는다");
 });

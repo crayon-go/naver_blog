@@ -978,8 +978,9 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       counts.shortfall = Math.max(0, dayPlan.scope.dailyLimit - counts.confirmed);
     }
     if (counts.shortfall > 0) hasFailures = true;
+    const generationRetryable = !generation.halted || generation.outage === true;
     if (dayPlan) finishPublishingGoal(dayPlan.scope.targetDate, counts.confirmed,
-      !stopped && !publishErrored && !generation.halted && publishDayBudget(dayPlan.scope).remoteRemaining > 0,
+      !stopped && !publishErrored && generationRetryable && publishDayBudget(dayPlan.scope).remoteRemaining > 0,
       stopped ? "사용자가 중지했습니다." : publishErrored ? "예약 등록 이력 확인이 필요합니다." : generation.halted ?? "생성 부족 또는 예약 결과 미확인");
     const doneMessage = dayPlan
       ? counts.suggested + counts.drafted + counts.published === 0 && publishDayBudget(dayPlan.scope).remoteRemaining === 0
@@ -1004,7 +1005,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         summary: counts,
       },
     });
-    return { retryable: !!dayPlan && !stopped && !publishErrored && generationErrored && !generation.halted && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
+    return { retryable: !!dayPlan && !stopped && !publishErrored && generationErrored && generationRetryable && publishDayBudget(dayPlan.scope).remoteRemaining > 0 };
   } finally {
     await drainOwnedGeneration(generation);
     runState().executing = false;
@@ -1218,21 +1219,36 @@ interface GenerationRun {
   draftBudgetLogged?: boolean;
   imageFailures?: number;
   imageSuccesses?: number;
-  // 장애·상한으로 이번 실행의 생성을 멈춘 이유. 멈춘 실행은 재시도하지 않는다.
+  draftOutageFailures?: number;
+  draftSuccesses?: number;
+  // 장애·상한으로 이번 실행의 생성을 멈춘 이유. 멈춘 실행은 재시도하지 않는다 — 본문 API 장애(outage)만 예외.
   halted?: string;
+  // 본문 생성 API가 일시 장애(5xx·429·과부하)로 멈춘 경우 — 30·60분 뒤 같은 주제로 다시 시도한다.
+  outage?: boolean;
 }
 
 // 10-16~20 Azure 이미지 장애 때 자동 운전이 실행마다 이미지 실패 글을 빼고 새 주제로 다시 채워
 // 하루 98건까지 초안을 썼다. 두 겹으로 막는다:
 //   ① 이미지가 성공 없이 연달아 실패하면 장애로 보고 그 실행의 새 추천·초안을 멈춘다
 //   ② 자동 운전의 새 초안은 24시간에 하루 발행 수 × AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH 건까지
+//   ③ 본문 생성 API가 성공 없이 연달아 서버 오류를 내면 장애로 보고 그 실행을 멈춘다 — 새 주제로 갈아타지 않고
+//      30·60분 뒤 같은 주제로 다시 시도한다(11-14 호두방정: 07:04~07:16 Opus 503에 주제 16개를 갈아 쓰며
+//      실패 시도만으로 ②의 상한을 채워, 원래 있던 503 재시도까지 막혀 11-15 예약 0건).
 export const AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH = 2;
 const IMAGE_OUTAGE_FAILURES = 2;
+const DRAFT_OUTAGE_FAILURES = 2;
+const DRAFT_OUTAGE_ERROR = /HTTP\s*(5\d\d|429)|overloaded|ECONNRESET|ETIMEDOUT|socket hang up|fetch failed|network/i;
 
+export function isDraftOutageError(err: unknown): boolean {
+  return DRAFT_OUTAGE_ERROR.test(err instanceof Error ? err.message : String(err));
+}
+
+// 상한은 실제로 만들어진 초안만 센다(status='success'). 실패한 시도는 글을 남기지 않으므로 폭주가 아니다 —
+// 세면 API 장애 15분 만에 상한이 차서 장애 재시도가 막힌다(③ 참고).
 export function autopilotDraftBudget(dailyLimit: number): number {
   const row = db().prepare(
     `SELECT COUNT(*) AS n FROM operation_logs
-     WHERE kind = 'draft' AND status = 'started' AND created_at >= datetime('now', '-24 hours')`
+     WHERE kind = 'draft' AND status = 'success' AND created_at >= datetime('now', '-24 hours')`
   ).get() as { n: number };
   return Math.max(0, dailyLimit * AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH - row.n);
 }
@@ -1268,6 +1284,19 @@ function noteImageResult(run: GenerationRun, ok: boolean) {
   run.imageFailures = (run.imageFailures ?? 0) + 1;
   if (run.imageFailures >= IMAGE_OUTAGE_FAILURES && !run.imageSuccesses) {
     haltGeneration(run, `이미지 생성이 성공 없이 ${run.imageFailures}번 연달아 실패했습니다(API 장애 추정). 이번 실행의 새 추천·초안을 멈추고 재시도하지 않습니다 — 상단 '이미지 생성 포함'을 끄면 글만으로 발행됩니다.`);
+  }
+}
+
+function noteDraftResult(run: GenerationRun, ok: boolean, err?: unknown) {
+  if (ok) {
+    run.draftSuccesses = (run.draftSuccesses ?? 0) + 1;
+    return;
+  }
+  if (!isDraftOutageError(err)) return;
+  run.draftOutageFailures = (run.draftOutageFailures ?? 0) + 1;
+  if (run.draftOutageFailures >= DRAFT_OUTAGE_FAILURES && !run.draftSuccesses && !run.halted) {
+    run.outage = true;
+    haltGeneration(run, `본문 생성 API가 성공 없이 ${run.draftOutageFailures}번 연달아 서버 오류를 냈습니다(일시 장애 추정). 새 주제로 갈아타지 않고 같은 주제로 30·60분 뒤 다시 시도합니다.`);
   }
 }
 
@@ -1320,6 +1349,7 @@ async function generateSelectedTopics(
           job = result.job;
           run.jobs.add(job);
           await services.waitForGenerationJob(job, 6 * 60 * 1000, `초안(토픽 ${id})`);
+          noteDraftResult(run, true);
         }
         // 이미지 생성 미포함 모드: 초안만으로 준비 완료다(검토 관문이 이미지를 보지 않는다).
         if (!imageGenerationEnabled() && reviewCompletionIssues(id).length === 0) {
@@ -1344,6 +1374,7 @@ async function generateSelectedTopics(
     } catch (err) {
       failed++;
       if (stage === "images") noteImageResult(run, false);
+      else noteDraftResult(run, false, err);
       if (job?.status === "running" || err instanceof GenerationTimeoutError) run.paused = true;
       logFail(`초안·이미지(토픽 ${id})`, err);
     }
