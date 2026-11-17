@@ -313,14 +313,32 @@ export const ADVISOR_NEAR_CATEGORIES = [
 export const ADVISOR_BRIDGE_CATEGORIES = [
   "맛집", "국내여행", "세계여행", "패션·미용", "스포츠", "취미", "비즈니스·경제", "교육·학문", "자동차", "IT·컴퓨터",
 ];
-// 독자층(40~50대 중심)에 가까운 성별·연령 그룹 — 40세 이상.
-function isAudienceDemo(code: string): boolean {
+// 성별·연령 그룹 쓰임(11-17 사용자 결정): 30세 이상(코드 05~11)이 기본. 10·20대는 네이버 검색을 덜 해
+// 기본에서 빼고, 기본 그룹에 마땅한 검색어가 없을 때만 20대(04·03) → 10대(02) 순으로 쓴다. 0-12세(01)는 쓰지 않는다.
+function demoAge(code: string): number {
   const n = Number(code.split("_")[1]);
-  return Number.isFinite(n) && n >= 7;
+  return Number.isFinite(n) ? n : 0;
 }
 
+export function isPrimaryDemo(code: string): boolean {
+  return demoAge(code) >= 5;
+}
+
+/** 보조 그룹 순위 — 20대(25-29 → 19-24) 먼저, 그다음 10대(13-18). 보조가 아니면 null. */
+export function fallbackDemoRank(code: string): number | null {
+  const rank = ({ 4: 0, 3: 1, 2: 2 } as Record<number, number>)[demoAge(code)];
+  return rank ?? null;
+}
+
+// 엮을 거리·점수 가점용 '급상승' — 10계단 이상 오르거나 NEW.
 function rising(item: AdvisorTrendItem): boolean {
   return item.rankChange === null || item.rankChange >= 10;
+}
+
+/** 검색어 우선순위(11-17 사용자 결정): 0 = NEW·상승, 1 = 유지, 2 = 하락. 하락은 마땅한 게 없을 때만 쓴다. */
+export function trendTier(item: AdvisorTrendItem): 0 | 1 | 2 {
+  if (item.rankChange === null || item.rankChange > 0) return 0;
+  return item.rankChange === 0 ? 1 : 2;
 }
 
 function mark(item: AdvisorTrendItem): string {
@@ -337,33 +355,60 @@ function demoLabel(snapshot: AdvisorTrendSnapshot, code: string): string {
 
 const formatItems = (items: AdvisorTrendItem[]) => items.map((item) => `${item.query}${mark(item)}`).join(", ");
 
+// 한 줄을 "우선(NEW·상승) | 보조(유지·하락)"로 나눈다 — 순위 순서는 각 묶음 안에서 지킨다.
+function formatTiered(items: AdvisorTrendItem[]): string {
+  const first = items.filter((item) => trendTier(item) === 0);
+  const rest = [...items.filter((item) => trendTier(item) === 1), ...items.filter((item) => trendTier(item) === 2)];
+  const parts: string[] = [];
+  if (first.length) parts.push(`[우선] ${formatItems(first)}`);
+  if (rest.length) parts.push(`[보조] ${formatItems(rest)}`);
+  return parts.join(" | ");
+}
+
 /** 주제 추천 프롬프트에 넣을 트렌드 섹션. 스냅샷이 없으면 빈 배열. */
 export function advisorPromptLines(snapshot: AdvisorTrendSnapshot | null): string[] {
   if (!snapshot) return [];
   const lines: string[] = [
     "", "---",
     `## 네이버 블로그 검색 유입 트렌드 (크리에이터 어드바이저 · ${snapshot.dataDate} 하루 · 네이버 블로그 전체)`,
-    "블로그 글로 실제 유입이 많았던 검색어입니다. ▲n=순위 n계단 상승, ▼n=하락, NEW=새로 진입. 지금 사람들이 무엇을 찾는지 보여 주는 가장 직접적인 자료입니다.",
+    "블로그 글로 실제 유입이 많았던 검색어입니다. ▲n=순위 n계단 상승, ▼n=하락, NEW=새로 진입, 표시 없음=순위 유지.",
+    "**[우선]은 NEW·상승 검색어, [보조]는 유지·하락 검색어입니다. [우선]에서 먼저 고르고, 마땅한 게 없을 때만 [보조]를 쓰세요.**",
   ];
 
   // 연령대 그룹끼리 상위 검색어가 많이 겹친다(연예·이슈) — 앞 그룹에 나온 검색어는 다시 싣지 않는다.
-  const audience = snapshot.demoOrder.filter((code) => isAudienceDemo(code) && snapshot.demos[code]?.length);
   const shown = new Set<string>();
-  const audienceLines = audience.flatMap((code) => {
-    const fresh = snapshot.demos[code].filter((item) => !shown.has(item.query.replace(/\s+/g, ""))).slice(0, 12);
+  const unseen = (items: AdvisorTrendItem[]) => {
+    const fresh = items.filter((item) => !shown.has(item.query.replace(/\s+/g, "")));
     for (const item of fresh) shown.add(item.query.replace(/\s+/g, ""));
+    return fresh;
+  };
+  const primary = snapshot.demoOrder.filter((code) => isPrimaryDemo(code) && snapshot.demos[code]?.length);
+  const primaryLines = primary.flatMap((code) => {
+    const fresh = unseen(snapshot.demos[code].slice(0, 15));
+    return fresh.length ? [`- ${demoLabel(snapshot, code)}: ${formatTiered(fresh)}`] : [];
+  });
+  if (primaryLines.length) {
+    lines.push("", "### 성별·연령별 인기 유입 검색어 — 30세 이상 (유입 많은 그룹 순, 앞 그룹과 겹치는 검색어는 생략)");
+    lines.push("연예·방송·사건 검색어가 섞여 있습니다. 그런 건 건너뛰고 생활·건강·살림·제도 쪽 검색어(예: 김장, 담그는 법, 정년연장)를 고르세요.");
+    lines.push(...primaryLines);
+  }
+  // 10·20대는 보조 — NEW·상승만, 20대 먼저.
+  const fallback = snapshot.demoOrder
+    .filter((code) => fallbackDemoRank(code) !== null && snapshot.demos[code]?.length)
+    .sort((a, b) => (fallbackDemoRank(a) ?? 0) - (fallbackDemoRank(b) ?? 0));
+  const fallbackLines = fallback.flatMap((code) => {
+    const fresh = unseen(snapshot.demos[code].filter((item) => trendTier(item) === 0)).slice(0, 8);
     return fresh.length ? [`- ${demoLabel(snapshot, code)}: ${formatItems(fresh)}`] : [];
   });
-  if (audienceLines.length) {
-    lines.push("", "### 우리 독자층(40세 이상) 성별·연령별 인기 유입 검색어 (유입 많은 그룹 순, 앞 그룹과 겹치는 검색어는 생략)");
-    lines.push("연예·방송·사건 검색어가 섞여 있습니다. 그런 건 건너뛰고 생활·건강·살림·제도 쪽 검색어(예: 김장, 담그는 법, 정년연장)를 고르세요.");
-    lines.push(...audienceLines);
+  if (fallbackLines.length) {
+    lines.push("", "### 보조: 20대·10대 인기 유입 검색어 (NEW·상승만 — 위 그룹과 아래 주제에서 마땅한 게 없을 때만, 20대 먼저 그다음 10대)");
+    lines.push(...fallbackLines);
   }
 
   const near = ADVISOR_NEAR_CATEGORIES.filter((cat) => snapshot.categories[cat]?.length);
   if (near.length) {
     lines.push("", "### 생활·건강과 가까운 주제의 인기 유입 검색어");
-    for (const cat of near) lines.push(`- ${cat}: ${formatItems(snapshot.categories[cat].slice(0, 20))}`);
+    for (const cat of near) lines.push(`- ${cat}: ${formatTiered(snapshot.categories[cat].slice(0, 20))}`);
   }
 
   const bridge = ADVISOR_BRIDGE_CATEGORIES
@@ -383,7 +428,8 @@ export function advisorPromptLines(snapshot: AdvisorTrendSnapshot | null): strin
   lines.push(
     "",
     "### 이 트렌드를 쓰는 법 (반드시 반영)",
-    "- **전체 후보의 3분의 1 이상은 이 트렌드에서 출발하세요.** 상승폭이 크거나 NEW인 검색어를 먼저 봅니다.",
+    "- **전체 후보의 3분의 1 이상은 이 트렌드에서 출발하세요.** NEW·상승([우선]) 검색어를 먼저 보고, 유지·하락([보조])은 마땅한 게 없을 때만 씁니다.",
+    "- 성별·연령은 30세 이상 그룹을 기본으로 쓰고, 20대·10대 목록은 다른 데서 마땅한 게 없을 때만 씁니다(20대 먼저).",
     "- 우리 카테고리 안의 검색어(예: 독감 증상)는 그대로 키워드로 써도 됩니다.",
     "- 카테고리 밖 검색어는 **그 소재를 생활·건강 정보 각도로 엮으세요.** 예: 맛집 '○○ 초코찹쌀떡 ▲60' → '찹쌀떡 칼로리, 혈당 걱정될 때 먹는 법' / 맛집 '고사리육내탕 NEW' → '고사리 효능과 손질법', '국물 요리 나트륨 줄이는 법' / 여행 '후쿠오카 여행' → '여행 중 변비·소화 관리'.",
     "- 엮은 주제의 <keyword>는 트렌드 원어가 아니라 **사람들이 실제로 검색할 짧은 정보성 질의**(예: 찹쌀떡 칼로리, 고사리 효능)로 쓰세요. 특정 가게·브랜드 이름은 키워드에 넣지 않습니다.",
@@ -394,20 +440,22 @@ export function advisorPromptLines(snapshot: AdvisorTrendSnapshot | null): strin
 }
 
 /**
- * 추천 점수·시의성 판정에 쓸 신호 — 우리 주제와 가까운 카테고리와 독자층 그룹의 검색어만.
+ * 추천 점수·시의성 판정에 쓸 신호 — 우리 주제와 가까운 카테고리와 30세 이상 그룹의 검색어 중 하락이 아닌 것만.
  * 엮을 거리(맛집 등)는 넣지 않는다: '올기'처럼 짧은 가게 이름이 아무 제목에나 걸리면 시의성 예외로 검색량 하한을 건너뛴다.
  */
 export function advisorStrategySignals(snapshot: AdvisorTrendSnapshot | null): { source: "advisor"; text: string; meta: string }[] {
   if (!snapshot) return [];
   const out = new Map<string, { source: "advisor"; text: string; meta: string }>();
   const add = (scope: string, item: AdvisorTrendItem) => {
+    // 하락 검색어는 시의성 예외(검색량 하한 건너뛰기)를 주지 않는다 — 지금 뜨는 게 아니다.
+    if (trendTier(item) === 2) return;
     if ([...item.query.replace(/\s+/g, "")].length < 3) return;
     const key = item.query.replace(/\s+/g, "");
     if (out.has(key)) return;
     out.set(key, { source: "advisor", text: item.query, meta: `어드바이저 ${scope}${rising(item) ? " 급상승" : ""}${mark(item)}` });
   };
   for (const cat of ["건강·의학", "요리·레시피", "육아·결혼"]) for (const item of snapshot.categories[cat] ?? []) add(cat, item);
-  for (const code of snapshot.demoOrder.filter(isAudienceDemo)) {
+  for (const code of snapshot.demoOrder.filter(isPrimaryDemo)) {
     for (const item of snapshot.demos[code] ?? []) {
       // 독자층 그룹 상위에는 연예 이슈가 많다 — 건강·생활 쪽 카테고리에도 함께 뜬 검색어만 신호로 쓴다.
       const alsoNear = ["건강·의학", "요리·레시피", "육아·결혼", "일상·생각", "인테리어·DIY"]

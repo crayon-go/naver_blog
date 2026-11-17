@@ -7417,7 +7417,7 @@ function testNeighborRunOutcome() {
 function testAdvisorTrends() {
   const state = emptyHarvest();
   absorbAdvisorResponse(state, "/api/v6/trend/category-inflow-ranks", { data: ["맛집", "건강·의학"] });
-  absorbAdvisorResponse(state, "/api/v6/trend/demo-inflow-ranks", { data: ["f_05", "f_08"] });
+  absorbAdvisorResponse(state, "/api/v6/trend/demo-inflow-ranks", { data: ["f_05", "f_02", "f_08", "f_04", "f_01"] });
   absorbAdvisorResponse(state, "/api/v6/trend/category", {
     parameters: { date: "2026-11-16" },
     data: [
@@ -7431,18 +7431,23 @@ function testAdvisorTrends() {
         { query: "독감 증상", rank: 1, rankChange: 2 },
         { query: "간에 좋은 음식", rank: 2, rankChange: 33 },
         { query: "  ", rank: 3, rankChange: 0 },
+        { query: "왼쪽 아랫배 통증", rank: 4, rankChange: -2 },
+        { query: "마그네슘 효능", rank: 5, rankChange: 0 },
       ] },
     ],
   });
   absorbAdvisorResponse(state, "/api/v6/trend/demo", { parameters: { date: "2026-11-16" }, data: [
     { category: "f_08", queryList: [{ query: "독감 증상", rank: 1, rankChange: 0 }, { query: "최동석 상간 소송", rank: 2, rankChange: null }] },
     { category: "f_05", queryList: [{ query: "세무냥이", rank: 1, rankChange: 0 }] },
+    { category: "f_04", queryList: [{ query: "올리브영 세일", rank: 1, rankChange: 3 }, { query: "자라 세일", rank: 2, rankChange: -1 }] },
+    { category: "f_02", queryList: [{ query: "수능 도시락", rank: 1, rankChange: null }] },
+    { category: "f_01", queryList: [{ query: "포켓몬", rank: 1, rankChange: null }] },
   ] });
   absorbAdvisorResponse(state, "/api/v6/trend/main-inflow-content-ranks", { data: [{ title: "제목 하나" }, { url: "x" }] });
   absorbAdvisorResponse(state, "/api/v6/accounts/channels", { data: [1] }); // 트렌드 아님 — 무시
   assert.equal(state.dataDate, "2026-11-16");
   assert.deepEqual(state.categoryOrder, ["맛집", "건강·의학"]);
-  assert.equal(state.categories["건강·의학"].length, 2, "빈 검색어는 버린다");
+  assert.equal(state.categories["건강·의학"].length, 4, "빈 검색어는 버린다");
   assert.equal(state.categories["맛집"][1].rankChange, null, "rankChange null = NEW");
   assert.deepEqual(state.mainInflowTitles, ["제목 하나"]);
 
@@ -7456,21 +7461,30 @@ function testAdvisorTrends() {
   const snapshot: AdvisorTrendSnapshot = {
     fetchedAt: "2026-11-17T01:00:00.000Z", dataDate: "2026-11-16", fetchedBy: "hodubangjeong",
     categoryOrder: state.categoryOrder, categories: state.categories,
-    demoOrder: state.demoOrder, demoLabels: { f_05: "30-34세 여자", f_08: "45-49세 여자" }, demos: state.demos,
+    demoOrder: state.demoOrder, demoLabels: { f_05: "30-34세 여자", f_08: "45-49세 여자", f_04: "25-29세 여자", f_02: "13-18세 여자", f_01: "0-12세 여자" }, demos: state.demos,
     mainInflowTitles: state.mainInflowTitles,
   };
   const prompt = advisorPromptLines(snapshot).join("\n");
-  assert.match(prompt, /건강·의학: 독감 증상 ▲2, 간에 좋은 음식 ▲33/);
+  // NEW·상승이 [우선], 유지·하락은 [보조] — 하락은 유지 뒤(11-17 사용자 결정).
+  assert.match(prompt, /건강·의학: \[우선\] 독감 증상 ▲2, 간에 좋은 음식 ▲33 \| \[보조\] 마그네슘 효능, 왼쪽 아랫배 통증 ▼2/);
   assert.match(prompt, /맛집: 올기 ▲15, 고사리육내탕 NEW, 올기 초코찹쌀떡 ▲60/, "엮을 거리는 급상승(▲10+)·NEW만");
   assert.doesNotMatch(prompt, /성심당/, "하락·소폭 변동은 엮을 거리에서 뺀다");
-  assert.match(prompt, /45-49세 여자: 독감 증상, 최동석 상간 소송 NEW/, "40세 이상 그룹만");
-  assert.doesNotMatch(prompt, /세무냥이/, "30대 그룹은 싣지 않는다");
+  assert.match(prompt, /30-34세 여자: \[보조\] 세무냥이/, "30대는 기본 그룹");
+  assert.match(prompt, /45-49세 여자: \[우선\] 최동석 상간 소송 NEW \| \[보조\] 독감 증상/);
+  const fallbackAt = prompt.indexOf("### 보조: 20대·10대");
+  assert.ok(fallbackAt > prompt.indexOf("45-49세 여자"), "10·20대는 기본 그룹 뒤 보조 목록");
+  assert.ok(prompt.indexOf("25-29세 여자: 올리브영 세일 ▲3") > fallbackAt, "20대 먼저");
+  assert.ok(prompt.indexOf("13-18세 여자: 수능 도시락 NEW") > prompt.indexOf("25-29세 여자"), "그다음 10대");
+  assert.doesNotMatch(prompt, /자라 세일/, "보조 그룹은 NEW·상승만");
+  assert.doesNotMatch(prompt, /포켓몬/, "0-12세는 쓰지 않는다");
   assert.match(prompt, /\[트렌드: 원래 검색어\]/);
   assert.deepEqual(advisorPromptLines(null), []);
 
   const signals = advisorStrategySignals(snapshot);
   const texts = signals.map((signal) => signal.text);
-  assert.ok(texts.includes("독감 증상") && texts.includes("간에 좋은 음식"));
+  assert.ok(texts.includes("독감 증상") && texts.includes("간에 좋은 음식") && texts.includes("마그네슘 효능"));
+  assert.ok(!texts.includes("왼쪽 아랫배 통증"), "하락 검색어는 시의성 신호가 아니다");
+  assert.ok(!texts.includes("올리브영 세일") && !texts.includes("수능 도시락"), "10·20대 그룹은 신호에 넣지 않는다");
   assert.ok(!texts.includes("올기") && !texts.includes("고사리육내탕"), "엮을 거리는 시의성 신호가 아니다");
   assert.ok(!texts.includes("최동석 상간 소송"), "독자층 그룹 검색어는 생활·건강 주제에도 뜬 것만");
   assert.match(signals.find((signal) => signal.text === "간에 좋은 음식")?.meta ?? "", /급상승 ▲33/);
