@@ -34,7 +34,7 @@ export interface NeighborRequestInput {
 }
 
 export type NeighborEvent =
-  | { type: "step"; message: string }
+  | { type: "step"; message: string; halt?: true }
   | { type: "candidate"; index: number; title: string; url?: string }
   | { type: "result"; status: NeighborResultStatus; message: string; url?: string }
   | { type: "summary"; summary: NeighborSummary }
@@ -298,7 +298,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       input.onEvent?.({ type: "result", status: result, message, url: `https://m.blog.naver.com/BuddyAddForm.naver?blogId=${blogId}` });
 
       if (fatal) {
-        input.onEvent?.({ type: "step", message: `더 진행할 수 없어 중단합니다: ${fatal.message}` });
+        input.onEvent?.({ type: "step", message: `더 진행할 수 없어 중단합니다: ${fatal.message}`, halt: true });
         if (fatal instanceof NeighborAccountLimitError) {
           input.onEvent?.({ type: "summary", summary });
           throw fatal;
@@ -308,7 +308,7 @@ export async function runNeighborRequests(input: NeighborRequestInput): Promise<
       if (result === "failed") {
         consecutiveFailures++;
         if (consecutiveFailures >= 8) {
-          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 일시적 차단 가능성이 있어 중단합니다." });
+          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 일시적 차단 가능성이 있어 중단합니다.", halt: true });
           break;
         }
       } else {

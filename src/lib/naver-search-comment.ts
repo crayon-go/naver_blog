@@ -59,7 +59,7 @@ export interface SearchCommentInput {
 export type SearchCommentStatus = "commented" | "skipped" | "failed";
 
 export type SearchCommentEvent =
-  | { type: "step"; message: string }
+  | { type: "step"; message: string; halt?: true }
   | { type: "candidate"; index: number; blogId: string; url: string }
   | { type: "result"; status: SearchCommentStatus; message: string; blogId?: string; postUrl?: string }
   | { type: "summary"; summary: SearchCommentSummary }
@@ -194,6 +194,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         input.onEvent?.({
           type: "step",
           message: `AI 댓글 생성이 연속 ${consecutiveAiFailures}회 실패해 중단합니다 — Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`,
+          halt: true,
         });
         break;
       }
@@ -201,6 +202,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
         input.onEvent?.({
           type: "step",
           message: `네이버가 댓글 등록을 거부했습니다(계정 한도·차단 추정) — 더 시도하면 제재 위험이 커져 즉시 중단합니다. 사유: ${result.message}`,
+          halt: true,
         });
         break;
       }
@@ -212,7 +214,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
       if (result.status === "failed") {
         consecutiveFailures++;
         if (consecutiveFailures >= 8) {
-          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
+          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다.", halt: true });
           break;
         }
         // 실패율 회로 차단기(2026-09-03): 09-01 실행은 86방문 중 31건 거부에도 목표까지 밀었다.
@@ -220,6 +222,7 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
           input.onEvent?.({
             type: "step",
             message: `댓글 거부율이 높아 중단합니다(성공 ${summary.commented}, 실패 ${summary.failed}) — 계정이 스팸 필터에 걸린 신호일 수 있습니다.`,
+            halt: true,
           });
           break;
         }

@@ -41,7 +41,7 @@ export interface SearchLikeInput {
 }
 
 export type SearchLikeEvent =
-  | { type: "step"; message: string }
+  | { type: "step"; message: string; halt?: true }
   | { type: "result"; status: "liked" | "already-liked" | "skipped" | "failed"; message: string; index: number; url?: string }
   | { type: "summary"; summary: SearchLikeSummary }
   | WaitEvent;
@@ -144,7 +144,7 @@ export async function runSearchLikes(input: SearchLikeInput): Promise<SearchLike
       if (result.status === "failed") {
         consecutiveFailures++;
         if (consecutiveFailures >= 8) {
-          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 위젯 변경 가능성이 있어 중단합니다." });
+          input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 위젯 변경 가능성이 있어 중단합니다.", halt: true });
           break;
         }
       } else {

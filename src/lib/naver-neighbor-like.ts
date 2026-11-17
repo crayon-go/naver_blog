@@ -26,7 +26,7 @@ export interface NeighborLikeInput {
 }
 
 export type NeighborLikeEvent =
-  | { type: "step"; message: string }
+  | { type: "step"; message: string; halt?: true }
   | { type: "result"; status: "liked" | "already-liked" | "skipped" | "failed"; message: string; pageNo: number; index: number }
   | { type: "summary"; summary: NeighborLikeSummary }
   | WaitEvent;
@@ -157,6 +157,7 @@ export async function runNeighborFeedLikes(input: NeighborLikeInput): Promise<Ne
             input.onEvent?.({
               type: "step",
               message: "연속 실패 8회 — 세션 만료나 공감 위젯 변경 가능성이 있어 중단합니다.",
+              halt: true,
             });
             input.onEvent?.({ type: "summary", summary });
             return summary;

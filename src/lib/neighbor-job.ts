@@ -182,10 +182,13 @@ export function startNeighborJob(
     .then((summary) => {
       if (job.status !== "running") return;
       const endLabel = timedOut ? "시간 초과로 중단" : signal.aborted ? "취소됨" : "완료";
+      const outcome = signal.aborted
+        ? null
+        : neighborRunOutcome(kind, job.history ?? [], summary, detailNumber(job.meta, ["target"]));
       logOperation({
         kind: "neighbor",
-        status: signal.aborted ? "cancelled" : "success",
-        message: `${kindLabel(kind)} ${endLabel}`,
+        status: signal.aborted ? "cancelled" : outcome?.warning ? "warn" : "success",
+        message: outcome?.warning ? `${kindLabel(kind)} ${outcome.warning}` : `${kindLabel(kind)} ${endLabel}`,
         detail: { ...detail, ...runStamp(), summary },
       });
       emitFinal(
@@ -210,6 +213,33 @@ export function startNeighborJob(
     });
 
   return { job, created: true };
+}
+
+// 끝까지 돌았지만 정상이 아닌 실행을 '경고(warn)'로 남긴다(2026-11-17).
+// 11-16 소담이 댓글 두 작업은 모델 ID 오류로 AI 댓글이 연속 실패해 0개로 멈췄는데 종료 로그가 '완료(success)'라
+// 데일리 점검에서 로그를 일일이 열어 봐야 찾을 수 있었다. 두 경우를 잡는다:
+//   1) 러너가 목표 전에 스스로 멈춤 — 중단 단계 이벤트에 halt: true가 붙어 있다(AI 연속 실패·네이버 거부·연속 실패 등).
+//   2) 성공 0건 — 정리 작업(보낸신청·활동 없는 이웃)은 지울 게 없어 0이 되는 게 정상이라 뺀다.
+// 상태만 바뀐다 — 오늘 실행 여부는 schedule.lastRunDate가 정하므로 경고로 남겨도 다시 돌지 않는다.
+const ZERO_RESULT_IS_NORMAL: ReadonlySet<NeighborJobKind> = new Set(["neighbor-request-cleanup", "neighbor-inactive-cleanup"]);
+
+export function neighborRunOutcome(
+  kind: NeighborJobKind,
+  events: readonly JobEvent[],
+  summary: unknown,
+  target: number | null
+): { warning: string | null } {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const data = events[i]?.data as { halt?: unknown; message?: unknown } | undefined;
+    if (events[i]?.type === "step" && data?.halt === true) {
+      return { warning: `중단: ${typeof data.message === "string" && data.message ? data.message : "목표 전에 멈췄습니다."}` };
+    }
+  }
+  if (!ZERO_RESULT_IS_NORMAL.has(kind) && target != null && summary && typeof summary === "object") {
+    const done = Number((summary as Record<string, unknown>)[RUN_SUCCESS_STATUS[kind]]);
+    if (Number.isFinite(done) && done === 0) return { warning: `0건으로 끝남 (목표 ${target})` };
+  }
+  return { warning: null };
 }
 
 // 목표 수는 설정값 ±5에서 새로 뽑는다(수동·자동실행 공통, 2026-09-25) — 뽑힌 목표를 진행 로그 첫 줄과
@@ -320,6 +350,14 @@ export interface NeighborRunLog {
   lines: string[];
 }
 
+// 종료 로그의 상태 — warn(중단·0건, neighborRunOutcome)은 화면에서 실패로 보인다. 자동 운전의 목표 미달과 같은
+// 규칙(listAutopilotRuns): 성공처럼 초록으로 두면 안 되고, 사유는 message에 있어 실패 줄의 상세로 그대로 나온다.
+type StoredRunStatus = "success" | "warn" | "failed" | "cancelled";
+
+function runEntryStatus(status: StoredRunStatus): Exclude<NeighborRunEntry["status"], "running"> {
+  return status === "warn" ? "failed" : status;
+}
+
 // id -1 = 지금 돌고 있는 job. 그 외는 operation_logs의 종료 로그 id.
 export function getNeighborRunLog(kind: NeighborJobKind, id: number): NeighborRunLog | null {
   if (id === -1) {
@@ -330,17 +368,18 @@ export function getNeighborRunLog(kind: NeighborJobKind, id: number): NeighborRu
   const row = db()
     .prepare(
       `SELECT status, detail FROM operation_logs
-       WHERE id = ? AND kind = 'neighbor' AND status IN ('success', 'failed', 'cancelled')
+       WHERE id = ? AND kind = 'neighbor' AND status IN ('success', 'warn', 'failed', 'cancelled')
          AND json_extract(detail, '$.jobKind') = ?`
     )
-    .get(id, kind) as { status: NeighborRunEntry["status"]; detail: string | null } | undefined;
+    .get(id, kind) as { status: StoredRunStatus; detail: string | null } | undefined;
   if (!row) return null;
+  const status = runEntryStatus(row.status);
   try {
     const detail = row.detail ? (JSON.parse(row.detail) as { log?: unknown }) : {};
     const lines = Array.isArray(detail.log) ? detail.log.filter((line): line is string => typeof line === "string") : [];
-    return { status: row.status, lines };
+    return { status, lines };
   } catch {
-    return { status: row.status, lines: [] };
+    return { status, lines: [] };
   }
 }
 
@@ -441,12 +480,12 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
       `SELECT id, status, message, detail
        FROM operation_logs
        WHERE kind = 'neighbor'
-         AND status IN ('success', 'failed', 'cancelled')
+         AND status IN ('success', 'warn', 'failed', 'cancelled')
          AND json_extract(detail, '$.jobKind') = ?
        ORDER BY id DESC
        LIMIT ?`
     )
-    .all(kind, limit) as { id: number; status: "success" | "failed" | "cancelled"; message: string; detail: string | null }[];
+    .all(kind, limit) as { id: number; status: StoredRunStatus; message: string; detail: string | null }[];
 
   const entries: NeighborRunEntry[] = rows.map((row) => {
     let detail: Record<string, unknown> = {};
@@ -457,7 +496,7 @@ export function listNeighborRuns(kind: NeighborJobKind, limit = 5): NeighborRunE
     }
     return {
       id: row.id,
-      status: row.status,
+      status: runEntryStatus(row.status),
       message: row.message,
       startedAt: typeof detail.startedAt === "string" ? detail.startedAt : null,
       endedAt: typeof detail.endedAt === "string" ? detail.endedAt : null,

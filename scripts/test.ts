@@ -85,6 +85,7 @@ import {
   listNeighborRuns,
   neighborJobKey,
   neighborJobLogLines,
+  neighborRunOutcome,
   neighborSseResponse,
   peerCleanedBlogIds,
   recordNeighborRequest,
@@ -431,6 +432,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "naver-write-events: aligns KST history tables to the window", fn: testNaverWriteEvents },
   { name: "run-trigger: route is manual, account loop is schedule", fn: testRunTriggerEntryPoints },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
+  { name: "neighbor-job: halted or zero-result runs end as warn, shown as failed", fn: testNeighborRunOutcome },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
   { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
   { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
@@ -7339,6 +7341,64 @@ function testListNeighborRuns() {
     assert.equal(runs[1].note, "방문 50 · 하트 42 · 이미 하트 3 · 실패 0");
   } finally {
     conn.prepare(`DELETE FROM operation_logs WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
+  }
+}
+
+// 11-16 소담이 댓글 두 작업이 AI 연속 실패로 0개에서 멈췄는데 '완료'로 남았다 — 중단·0건은 warn으로 남기고
+// 최근 실행 목록에선 실패로 보인다. 정리 작업의 0건은 정상(지울 게 없음).
+function testNeighborRunOutcome() {
+  const ev = (type: string, data: unknown) => ({ type, data, ts: 0 }) as Parameters<typeof neighborRunOutcome>[1][number];
+  const halted = neighborRunOutcome(
+    "neighbor-search-comment",
+    [
+      ev("result", { type: "result", status: "skipped", message: "AI 댓글 생성 실패" }),
+      ev("step", { type: "step", message: "AI 댓글 생성이 연속 5회 실패해 중단합니다", halt: true }),
+      ev("step", { type: "step", message: "브라우저 닫는 중" }),
+    ],
+    { visited: 5, commented: 0, skipped: 5, failed: 0 },
+    56
+  );
+  assert.equal(halted.warning, "중단: AI 댓글 생성이 연속 5회 실패해 중단합니다", "중단 사유가 0건보다 먼저");
+
+  const partialHalt = neighborRunOutcome(
+    "neighbor-comment",
+    [ev("step", { type: "step", message: "댓글 거부율이 높아 중단합니다", halt: true })],
+    { commented: 20, failed: 9 },
+    50
+  );
+  assert.match(partialHalt.warning ?? "", /^중단: 댓글 거부율/, "일부 성공해도 중단이면 경고");
+
+  assert.equal(
+    neighborRunOutcome("neighbor-request", [], { requested: 0, skipped: 3 }, 70).warning,
+    "0건으로 끝남 (목표 70)"
+  );
+  assert.equal(neighborRunOutcome("neighbor-request", [], { requested: 70 }, 70).warning, null, "정상 완료");
+  assert.equal(
+    neighborRunOutcome("neighbor-search-comment", [ev("step", { type: "step", message: "검색 결과 수집" })], { commented: 30 }, 50).warning,
+    null,
+    "halt 없이 후보 소진으로 덜 한 건 경고 아님"
+  );
+  assert.equal(neighborRunOutcome("neighbor-request-cleanup", [], { withdrawn: 0 }, 100).warning, null, "정리 0건은 정상");
+  assert.equal(neighborRunOutcome("neighbor-inactive-cleanup", [], { removed: 0 }, 50).warning, null, "정리 0건은 정상");
+  assert.equal(neighborRunOutcome("neighbor-comment", [], { visited: 3 }, 50).warning, null, "성공 키가 없으면 판단 안 함");
+
+  const conn = db();
+  const id = Number(
+    conn
+      .prepare("INSERT INTO operation_logs (kind, status, message, detail) VALUES ('neighbor', 'warn', ?, ?)")
+      .run(
+        "검색 글 댓글 중단: AI 댓글 생성이 연속 5회 실패해 중단합니다",
+        JSON.stringify({ jobKind: "neighbor-search-comment", target: 56, summary: { visited: 5, commented: 0, skipped: 5, failed: 0 }, log: ["14:11:45 중단"] })
+      ).lastInsertRowid
+  );
+  try {
+    const run = listNeighborRuns("neighbor-search-comment", 50).find((entry) => entry.id === id);
+    assert.ok(run, "warn 종료 로그도 최근 실행에 나온다");
+    assert.equal(run.status, "failed", "warn은 화면에서 실패");
+    assert.equal(run.done, 0);
+    assert.equal(getNeighborRunLog("neighbor-search-comment", id)?.status, "failed", "실행 로그 보기도 열린다");
+  } finally {
+    conn.prepare("DELETE FROM operation_logs WHERE id = ?").run(id);
   }
 }
 

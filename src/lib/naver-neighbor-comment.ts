@@ -58,7 +58,7 @@ export interface NeighborCommentInput {
 export type NeighborCommentStatus = "commented" | "no-new-post" | "skipped" | "failed";
 
 export type NeighborCommentEvent =
-  | { type: "step"; message: string }
+  | { type: "step"; message: string; halt?: true }
   | { type: "candidate"; index: number; blogId: string; url: string }
   | { type: "result"; status: NeighborCommentStatus; message: string; blogId?: string; postUrl?: string }
   | { type: "summary"; summary: NeighborCommentSummary }
@@ -159,6 +159,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
           input.onEvent?.({
             type: "step",
             message: `AI 댓글 생성이 연속 ${consecutiveAiFailures}회 실패해 중단합니다 — Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`,
+            halt: true,
           });
           stoppedEarly = true;
           break;
@@ -182,6 +183,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
           input.onEvent?.({
             type: "step",
             message: `네이버가 댓글 등록을 거부했습니다(계정 한도·차단 추정) — 더 시도하면 제재 위험이 커져 즉시 중단합니다. 사유: ${err.message}`,
+            halt: true,
           });
           stoppedEarly = true;
           break;
@@ -194,7 +196,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         throw new Error(`브라우저가 예기치 않게 종료됐습니다(댓글 ${summary.commented}건까지 반영). 계정 문제가 아니며 다시 실행하면 이어집니다.`);
       }
       if (consecutiveFailures >= 8) {
-        input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다." });
+        input.onEvent?.({ type: "step", message: "연속 실패 8회 — 세션 만료나 댓글 차단 가능성이 있어 중단합니다.", halt: true });
         stoppedEarly = true;
         break;
       }
@@ -204,6 +206,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         input.onEvent?.({
           type: "step",
           message: `댓글 거부율이 높아 중단합니다(성공 ${summary.commented}, 실패 ${summary.failed}) — 계정이 스팸 필터에 걸린 신호일 수 있습니다.`,
+          halt: true,
         });
         stoppedEarly = true;
         break;
