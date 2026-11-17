@@ -4622,7 +4622,7 @@ async function testThumbnailCopy() {
   assert.deepEqual(splitAccent("부작용과 모과차 고르기", "모과차 효능"), [
     { text: "부작용과 ", accent: false }, { text: "모과차", accent: true }, { text: " 고르기", accent: false },
   ]);
-  assert.equal(thumbnailTheme("ai_daily").layout, "top-band");
+  assert.equal(thumbnailTheme("ai_daily").layout, "bottom-box", "소담이 자막은 아래(위쪽 띠는 얼굴을 가림, 11-17)");
   assert.equal(thumbnailTheme("hodubangjeong"), THUMBNAIL_THEMES.main);
   const base = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#888" } }).jpeg().toBuffer();
   const out = await applyThumbnailCopyOverlay(base, viaModel, THUMBNAIL_THEMES.moscato21);

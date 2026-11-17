@@ -298,7 +298,7 @@ export async function applyTitleOverlay(input: Buffer, title: string): Promise<B
 // 계정마다 알아볼 개성도 없어서, 계정 key별로 배치·색을 다르게 둔다(모르는 계정은 기본).
 
 export interface ThumbnailTheme {
-  layout: "bottom-box" | "top-band" | "bottom-card";
+  layout: "bottom-box" | "bottom-card";
   text: string;
   accent: string;
   stroke: string | null;
@@ -309,8 +309,9 @@ export interface ThumbnailTheme {
 export const THUMBNAIL_THEMES: Record<string, ThumbnailTheme> = {
   // 호두방정(기본 계정, key는 blogId라 이 표에 없으면 여기로) — 하단 검정 박스 + 형광 녹색 유지.
   main: { layout: "bottom-box", text: WHITE, accent: ACCENT, stroke: STROKE, panel: "#000000", panelOpacity: 0.5 },
-  // 소담이 — 위쪽 크림색 띠 + 진한 갈색 글씨, 주황 강조.
-  ai_daily: { layout: "top-band", text: "#3B2416", accent: "#E8590C", stroke: null, panel: "#FFF4E0", panelOpacity: 0.93 },
+  // 소담이 — 아래쪽 크림색 띠 + 진한 갈색 글씨, 주황 강조. 11-17 위쪽 띠에서 내림: 사진 속 얼굴·주요 정보가
+  // 위쪽에 몰려 있어 자막에 가렸다(사용자 지적). 다른 블로그처럼 글씨는 아래, 개성은 색으로만 낸다.
+  ai_daily: { layout: "bottom-box", text: "#3B2416", accent: "#E8590C", stroke: null, panel: "#FFF4E0", panelOpacity: 0.93 },
   // 차곡이 — 아래쪽 흰 카드 + 남색 글씨, 파랑 강조.
   moscato21: { layout: "bottom-card", text: "#1B2A4A", accent: "#1971C2", stroke: null, panel: "#FFFFFF", panelOpacity: 0.94 },
 };
@@ -348,7 +349,7 @@ export async function applyThumbnailCopyOverlay(
   const card = theme.layout === "bottom-card";
   const inset = card ? Math.round(W * 0.05) : 0;
   const panelH = Math.round(H * (lines.length > 1 ? 0.37 : 0.26));
-  const panelTop = theme.layout === "top-band" ? 0 : H - panelH - inset;
+  const panelTop = H - panelH - inset;
   const padX = Math.round(W * 0.06) + inset;
   const usableW = W - padX * 2;
   // 키워드 줄(첫 줄)을 더 크게 — 작은 썸네일에서 무엇에 관한 글인지가 먼저 읽힌다.
