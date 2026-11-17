@@ -15,7 +15,8 @@ import { fetchLiveTrends } from "./live-trends";
 const FETCH_TIMEOUT = 10_000;
 
 export interface TrendItem {
-  source: "datalab-food" | "datalab-living" | "datalab-trend" | "google";
+  // advisor = 크리에이터 어드바이저 검색 유입 트렌드(advisor-trends.ts) — 추천 점수·시의성 신호로만 섞는다.
+  source: "datalab-food" | "datalab-living" | "datalab-trend" | "google" | "advisor";
   text: string; // 검색어/키워드
   meta?: string; // 부가 정보 (순위·추세 등)
 }

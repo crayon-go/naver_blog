@@ -39,6 +39,7 @@ import { missedWhileServerDown } from "./ticker-boot";
 import { currentAccountKey, forEachAccount } from "./account-context";
 import { RUN_TRIGGER_HEADER, currentRunTrigger } from "./run-trigger";
 import { beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPublishingGoals } from "./publishing-goals";
+import { refreshAdvisorTrendsIfStale } from "./advisor-trends";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -701,6 +702,8 @@ interface AutopilotServices {
   runPublishViaJob: typeof runPublishViaJob;
   /** 추천 오류 뒤 다시 시도하기 전 대기 — 테스트가 0으로 바꾼다. */
   pauseBeforeSuggestRetry?: () => Promise<void>;
+  /** 추천 직전 어드바이저 트렌드 갱신 — 기본은 refreshAdvisorTrendsIfStale, 테스트는 생략(네이버 접속 없음). */
+  refreshAdvisorTrends?: () => Promise<{ status: string; message: string }>;
 }
 
 // 추천이 오류로 끝나면(Bedrock 503 등 일시 장애) 이만큼 쉬고 남은 재시도 횟수 안에서 다시 부른다.
@@ -794,6 +797,20 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       const exhausted = new Set<string>();
       // 앞 회차 탈락 키워드는 매 회차 넘긴다 — 모델이 같은 후보를 다시 내 같은 게이트에 걸리던 것(10-09 차곡이).
       let exclusionsReset = false;
+      // 추천할 몫이 있으면 먼저 오늘의 검색 유입 트렌드를 받아 둔다(하루 한 번, 계정 공용 — advisor-trends.ts).
+      // 실패·건너뜀은 추천을 막지 않는다 — 어제 스냅샷(3일 이내)이나 트렌드 없이 추천한다.
+      // 테스트(가짜 services)는 네이버에 접속하지 않는다 — 주입하지 않았으면 건너뛴다.
+      const refreshAdvisor = services.refreshAdvisorTrends ?? (process.env.NODE_ENV === "test" ? null : refreshAdvisorTrendsIfStale);
+      if (refreshAdvisor && shortCount(shortfall()) > 0 && !stopRequested()) {
+        try {
+          const advisor = await refreshAdvisor();
+          if (advisor.status !== "fresh") {
+            logOperation({ kind: "publish", status: advisor.status === "failed" ? "warn" : "progress", message: advisor.message });
+          }
+        } catch (err) {
+          logOperation({ kind: "publish", status: "warn", message: `트렌드 수집 오류(추천은 계속): ${err instanceof Error ? err.message : String(err)}` });
+        }
+      }
       for (let attempt = 1; attempt <= 4; attempt++) {
         const need = shortfall();
         if (shortCount(need) === 0 || stopRequested() || !canLaunchGeneration(generation)) break;

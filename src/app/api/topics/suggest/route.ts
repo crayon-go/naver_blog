@@ -12,6 +12,7 @@ import {
 } from "@/lib/anthropic";
 import { blogName } from "@/lib/blog-identity";
 import { getTrends, filterTrends, type TrendItem } from "@/lib/trends";
+import { advisorPromptLines, advisorStrategySignals, isAdvisorBridged, loadAdvisorTrends } from "@/lib/advisor-trends";
 import { activeSeasonEvents, matchesActiveSeason, seasonPromptLines, type ActiveSeason } from "@/lib/season-calendar";
 import { expandSeeds, sampleRandom } from "@/lib/naver-autocomplete";
 import { backfillPostUrls } from "@/lib/post-url-backfill";
@@ -207,6 +208,15 @@ async function handlePOST(req: Request) {
   // 이 서버가 운영하는 다른 블로그 계정이 다룬 주제 — 아래 중복 검사(peer-topics.ts)와 프롬프트 키워드 목록에 같이 쓴다.
   const peerTopics = collectPeerTopics();
   const trends = await getTrends(false).catch(() => null);
+  // 크리에이터 어드바이저 검색 유입 트렌드(2026-11-17) — 자동 운전이 하루 한 번 받아 둔 공용 스냅샷만 읽는다.
+  // 여기서는 네이버에 접속하지 않는다(수동 '추천' 버튼도 같은 스냅샷).
+  const advisor = (() => {
+    try {
+      return loadAdvisorTrends(recommendationDate);
+    } catch {
+      return null;
+    }
+  })();
   // 시즌 캘린더 — 다가오는 명절·시즌을 프롬프트에 알리고, 걸린 후보는 게이트를 우회시킨다(season-calendar.ts).
   const activeSeasons = activeSeasonEvents(recommendationDate);
 
@@ -244,7 +254,8 @@ async function handlePOST(req: Request) {
 
   // 성과 신호(공감·댓글 상위 키워드, Creator Advisor 급상승/유입검색어)는 2026-09-06 제거 —
   // 공감·댓글은 이웃 품앗이 지표라 검색 유입과 무관했고, 어드바이저 수집은 보호조치 위험이 컸다.
-  const strategySignals: TrendItem[] = trends?.items ?? [];
+  // 어드바이저 신호는 생활·건강과 가까운 검색어만 섞는다(advisorStrategySignals 주석 — 엮을 거리는 프롬프트로만).
+  const strategySignals: TrendItem[] = [...(trends?.items ?? []), ...advisorStrategySignals(advisor)];
 
   // 2. LLM 호출
   try {
@@ -261,6 +272,7 @@ async function handlePOST(req: Request) {
       intentBalance,
       priorityGroupsByCategory,
       activeSeasons,
+      advisorLines: advisorPromptLines(advisor),
       now: recommendationDate,
     });
 
@@ -569,6 +581,12 @@ async function handlePOST(req: Request) {
       sources: {
         trends_count: trends?.items.length ?? 0,
         trend_errors: trends?.errors ?? [],
+        advisor: advisor ? {
+          dataDate: advisor.dataDate,
+          fetchedBy: advisor.fetchedBy,
+          // 저장한 주제 중 트렌드에서 출발한 것(직접 일치 advisor + 엮은 주제 advisor-bridge).
+          selected: enriched.filter((item) => /(^|,)advisor/.test(item.strategyResult.source)).length,
+        } : null,
       },
       shadow: {
         schemaVersion: 1,
@@ -627,7 +645,9 @@ function hasMatchedTrendSignal(
   ).strategyResult;
   return result.source
     .split(",")
-    .some((source) => !["autocomplete", "llm"].includes(source));
+    // 엮은 주제(advisor-bridge)는 시의성 예외가 아니다 — 키워드가 트렌드 원어가 아닌 일반 정보성 질의라
+    // 검색량 하한을 그대로 적용한다.
+    .some((source) => !["autocomplete", "llm", "advisor-bridge"].includes(source));
 }
 
 interface EnrichedSuggestion {
@@ -674,6 +694,13 @@ function enrichSuggestion(
     competition,
     volume,
   });
+  // 트렌드에서 엮은 주제 — 모델이 근거에 [트렌드: …]를 붙인다. 원어와 직접 일치하면 이미 advisor 신호로 잡힌다.
+  if (isAdvisorBridged(suggestion.rationale) && !strategyResult.source.split(",").includes("advisor")) {
+    const bridgedFrom = (suggestion.rationale ?? "").match(/\[트렌드\s*:\s*([^\]]+)\]/)?.[1]?.trim() ?? "";
+    strategyResult.source = strategyResult.source === "llm" ? "advisor-bridge" : `${strategyResult.source},advisor-bridge`;
+    strategyResult.score = Math.min(100, strategyResult.score + 6);
+    strategyResult.reason = `${strategyResult.reason} · 트렌드 엮음${bridgedFrom ? `(${bridgedFrom})` : ""} +6`;
+  }
   // 의도 편중 교정 — 부족한 검색 의도에 가점, 과잉 의도에 감점(±10).
   // 프롬프트 지시만으로는 LLM이 익숙한 how_to로 되돌아가므로 선별 점수에도 반영한다.
   const intentAdjustment = intentBalance.length
@@ -733,7 +760,7 @@ function suggestionSystem(): string {
 독자는 **40~50대 남녀**로, 건강·생활 정보를 검색해서 들어옵니다. 쉬운 말로 빠르게 답을 얻고 싶어 합니다.
 
 ## 임무
-제공되는 1) 카테고리별 소재 분류, 2) 실시간 인기검색어·검색 추이, 3) 실제 검색 자동완성 키워드, 4) 최근 다룬 소재를 종합해
+제공되는 1) 카테고리별 소재 분류, 2) 실시간 인기검색어·검색 추이, 3) 네이버 블로그 검색 유입 트렌드(크리에이터 어드바이저), 4) 실제 검색 자동완성 키워드, 5) 최근 다룬 소재를 종합해
 **다음에 발행할 신규 주제 후보**를 추천합니다.
 
 ## 주제 발굴 원칙 (가장 중요)
@@ -796,6 +823,8 @@ interface PromptInput {
   priorityGroupsByCategory: Record<string, string[]>;
   // 리드 기간에 들어온 시즌 이벤트(없으면 빈 배열 — 날짜 한 줄만 들어간다).
   activeSeasons: ActiveSeason[];
+  // 크리에이터 어드바이저 검색 유입 트렌드 섹션(advisorPromptLines) — 스냅샷이 없으면 빈 배열.
+  advisorLines: string[];
   now: Date;
 }
 
@@ -872,6 +901,9 @@ function buildPrompt(input: PromptInput): string {
       `- 제목 끝을 "○○법/방법"으로 맞추는 습관을 버리세요. 같은 소재라도 "왜 그런지", "어떤 차이가 있는지", "언제 주의해야 하는지"로 각도를 바꿉니다.`
     );
   }
+
+  // 네이버 블로그 전체의 검색 유입 트렌드 — 카테고리 공통 자료라 카테고리별 섹션 앞에 한 번만 싣는다.
+  lines.push(...input.advisorLines);
 
   // 카테고리마다: 소재 분류 + 강조 축 + 실데이터 인기검색어 + 자동완성 롱테일 + 가이드
   for (const cat of input.targetCategories) {

@@ -30,6 +30,9 @@ const STRATEGY_LABELS: Record<string, string> = {
 
 function sourceLabel(source: string | null): string {
   if (!source) return "추천";
+  // 크리에이터 어드바이저 검색 유입 트렌드(11-17) — 원어 일치는 advisor, 트렌드에서 엮은 주제는 advisor-bridge.
+  if (source.includes("advisor-bridge")) return "유입트렌드 엮음";
+  if (source.includes("advisor")) return "유입트렌드";
   if (source.includes("creator")) return "크리에이터";
   if (source.includes("performance")) return "성과 확장";
   if (source.includes("autocomplete")) return "자동완성";

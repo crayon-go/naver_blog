@@ -78,6 +78,16 @@ import {
   tryAcquireDraftImageLock,
 } from "../src/lib/draft-image-lock";
 import { classifyImageJobResult } from "../src/lib/image-job-result";
+import {
+  absorbAdvisorResponse,
+  advisorPromptLines,
+  advisorStrategySignals,
+  demoLabelFallback,
+  emptyHarvest,
+  isAdvisorBridged,
+  normalizeDemoLabel,
+  type AdvisorTrendSnapshot,
+} from "../src/lib/advisor-trends";
 import { startPublishJob } from "../src/lib/publish-job";
 import {
   emitTargetPlan,
@@ -433,6 +443,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "run-trigger: route is manual, account loop is schedule", fn: testRunTriggerEntryPoints },
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbor-job: halted or zero-result runs end as warn, shown as failed", fn: testNeighborRunOutcome },
+  { name: "advisor-trends: absorbs screen responses and builds prompt/signals", fn: testAdvisorTrends },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
   { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
   { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
@@ -7400,6 +7411,74 @@ function testNeighborRunOutcome() {
   } finally {
     conn.prepare("DELETE FROM operation_logs WHERE id = ?").run(id);
   }
+}
+
+// 크리에이터 어드바이저 검색 유입 트렌드(11-17) — 화면 응답 해석, 프롬프트 섹션, 점수 신호 필터.
+function testAdvisorTrends() {
+  const state = emptyHarvest();
+  absorbAdvisorResponse(state, "/api/v6/trend/category-inflow-ranks", { data: ["맛집", "건강·의학"] });
+  absorbAdvisorResponse(state, "/api/v6/trend/demo-inflow-ranks", { data: ["f_05", "f_08"] });
+  absorbAdvisorResponse(state, "/api/v6/trend/category", {
+    parameters: { date: "2026-11-16" },
+    data: [
+      { category: "맛집", queryList: [
+        { query: "올기", rank: 4, rankChange: 15, ratio: 0.0003 },
+        { query: "고사리육내탕", rank: 5, rankChange: null, ratio: 0.0003 },
+        { query: "올기 초코찹쌀떡", rank: 6, rankChange: 60, ratio: 0.0003 },
+        { query: "성심당", rank: 7, rankChange: -2, ratio: 0.0002 },
+      ] },
+      { category: "건강·의학", queryList: [
+        { query: "독감 증상", rank: 1, rankChange: 2 },
+        { query: "간에 좋은 음식", rank: 2, rankChange: 33 },
+        { query: "  ", rank: 3, rankChange: 0 },
+      ] },
+    ],
+  });
+  absorbAdvisorResponse(state, "/api/v6/trend/demo", { parameters: { date: "2026-11-16" }, data: [
+    { category: "f_08", queryList: [{ query: "독감 증상", rank: 1, rankChange: 0 }, { query: "최동석 상간 소송", rank: 2, rankChange: null }] },
+    { category: "f_05", queryList: [{ query: "세무냥이", rank: 1, rankChange: 0 }] },
+  ] });
+  absorbAdvisorResponse(state, "/api/v6/trend/main-inflow-content-ranks", { data: [{ title: "제목 하나" }, { url: "x" }] });
+  absorbAdvisorResponse(state, "/api/v6/accounts/channels", { data: [1] }); // 트렌드 아님 — 무시
+  assert.equal(state.dataDate, "2026-11-16");
+  assert.deepEqual(state.categoryOrder, ["맛집", "건강·의학"]);
+  assert.equal(state.categories["건강·의학"].length, 2, "빈 검색어는 버린다");
+  assert.equal(state.categories["맛집"][1].rankChange, null, "rankChange null = NEW");
+  assert.deepEqual(state.mainInflowTitles, ["제목 하나"]);
+
+  assert.equal(normalizeDemoLabel("60세- 여자"), "60세 이상 여자");
+  assert.equal(normalizeDemoLabel("45-49세 여자"), "45-49세 여자");
+  assert.equal(normalizeDemoLabel("맛집"), "");
+  assert.equal(demoLabelFallback("f_08"), "45-49세 여자");
+  assert.equal(demoLabelFallback("m_05"), "30-34세 남자");
+  assert.equal(demoLabelFallback("f_11"), "60세 이상 여자");
+
+  const snapshot: AdvisorTrendSnapshot = {
+    fetchedAt: "2026-11-17T01:00:00.000Z", dataDate: "2026-11-16", fetchedBy: "hodubangjeong",
+    categoryOrder: state.categoryOrder, categories: state.categories,
+    demoOrder: state.demoOrder, demoLabels: { f_05: "30-34세 여자", f_08: "45-49세 여자" }, demos: state.demos,
+    mainInflowTitles: state.mainInflowTitles,
+  };
+  const prompt = advisorPromptLines(snapshot).join("\n");
+  assert.match(prompt, /건강·의학: 독감 증상 ▲2, 간에 좋은 음식 ▲33/);
+  assert.match(prompt, /맛집: 올기 ▲15, 고사리육내탕 NEW, 올기 초코찹쌀떡 ▲60/, "엮을 거리는 급상승(▲10+)·NEW만");
+  assert.doesNotMatch(prompt, /성심당/, "하락·소폭 변동은 엮을 거리에서 뺀다");
+  assert.match(prompt, /45-49세 여자: 독감 증상, 최동석 상간 소송 NEW/, "40세 이상 그룹만");
+  assert.doesNotMatch(prompt, /세무냥이/, "30대 그룹은 싣지 않는다");
+  assert.match(prompt, /\[트렌드: 원래 검색어\]/);
+  assert.deepEqual(advisorPromptLines(null), []);
+
+  const signals = advisorStrategySignals(snapshot);
+  const texts = signals.map((signal) => signal.text);
+  assert.ok(texts.includes("독감 증상") && texts.includes("간에 좋은 음식"));
+  assert.ok(!texts.includes("올기") && !texts.includes("고사리육내탕"), "엮을 거리는 시의성 신호가 아니다");
+  assert.ok(!texts.includes("최동석 상간 소송"), "독자층 그룹 검색어는 생활·건강 주제에도 뜬 것만");
+  assert.match(signals.find((signal) => signal.text === "간에 좋은 음식")?.meta ?? "", /급상승 ▲33/);
+
+  assert.equal(isAdvisorBridged("[트렌드: 고사리육내탕] 고사리 손질"), true);
+  assert.equal(isAdvisorBridged("  [트렌드 : 올기] 찹쌀떡"), true);
+  assert.equal(isAdvisorBridged("자동완성에서 [트렌드: x]"), false);
+  assert.equal(isAdvisorBridged(undefined), false);
 }
 
 // 진행 중 실시간 카운터 — result 이벤트가 meta.resultCounts에 누계되고,
