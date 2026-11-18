@@ -127,6 +127,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     });
     let consecutiveFailures = 0;
     let consecutiveAiFailures = 0;
+    let notAccepted = 0;
     let stoppedEarly = false;
     for (let i = 0; i < buddies.length; i++) {
       if (summary.commented >= commentTarget || summary.visited >= maxVisits) break;
@@ -185,6 +186,11 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
             message: `네이버가 댓글 등록을 거부했습니다(계정 한도·차단 추정) — 더 시도하면 제재 위험이 커져 즉시 중단합니다. 사유: ${err.message}`,
             halt: true,
           });
+          stoppedEarly = true;
+          break;
+        }
+        if (isCommentNotAccepted(err instanceof Error ? err.message : String(err)) && ++notAccepted >= COMMENT_NOT_ACCEPTED_MAX) {
+          input.onEvent?.({ type: "step", message: commentNotAcceptedHaltMessage(notAccepted, summary.commented), halt: true });
           stoppedEarly = true;
           break;
         }
@@ -632,6 +638,21 @@ export async function isCommentDisabledPost(page: Page): Promise<boolean> {
   return value === "false";
 }
 
+// 댓글 미등록 차단기(2026-11-18) — 등록을 눌렀는데 입력창에 댓글이 그대로 남은 경우(위젯이 댓글을 받지 않음).
+// 11-08~17엔 0건이었는데 11-18에 호두방정 8·소담이 3건이 처음 나왔다. 그 전에 몰린 날은 09-04(8건)뿐인데
+// 09-03~04 보호조치 잠금 때다. 거부율 차단기(40%)엔 한참 못 미쳐 그대로 돌았으므로, 한 실행에서 3번이면
+// 네이버가 이 계정 댓글을 거르기 시작한 신호로 보고 멈춘다. 검색 댓글·이웃 댓글이 공유한다.
+export const COMMENT_NOT_ACCEPTED_MESSAGE = "등록 후에도 입력창에 댓글이 남아 있음(등록 실패 추정)";
+export const COMMENT_NOT_ACCEPTED_MAX = 3;
+
+export function isCommentNotAccepted(message: string | undefined | null): boolean {
+  return Boolean(message?.includes("등록 후에도 입력창에 댓글이 남아"));
+}
+
+export function commentNotAcceptedHaltMessage(count: number, commented: number): string {
+  return `댓글이 등록되지 않은 채 입력창에 남는 일이 ${count}번 나와 중단합니다(성공 ${commented}) — 네이버가 이 계정의 댓글을 거르기 시작한 신호일 수 있습니다.`;
+}
+
 // 실패율 회로 차단기 — 5건 이상 실패했고 (성공+실패) 중 40% 이상이 실패면 중단.
 // 검색 댓글·이웃 댓글이 공유한다.
 export function commentFailureRateExceeded(commented: number, failed: number): boolean {
@@ -761,7 +782,7 @@ async function writeCommentUi(page: Page, comment: string) {
     }).catch(() => "");
     // 등록 성공 시 u_cbox 위젯이 입력창을 비운다. 입력 내용이 그대로 남아 있으면 미등록.
     if (remaining.replace(/\s+/g, " ").trim() === comment.replace(/\s+/g, " ").trim()) {
-      throw new Error("등록 후에도 입력창에 댓글이 남아 있음(등록 실패 추정)");
+      throw new Error(COMMENT_NOT_ACCEPTED_MESSAGE);
     }
   } finally {
     page.off("dialog", onDialog);

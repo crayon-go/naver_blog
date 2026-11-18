@@ -88,6 +88,7 @@ import {
   normalizeDemoLabel,
   type AdvisorTrendSnapshot,
 } from "../src/lib/advisor-trends";
+import { COMMENT_NOT_ACCEPTED_MAX, COMMENT_NOT_ACCEPTED_MESSAGE, commentNotAcceptedHaltMessage, isCommentNotAccepted } from "../src/lib/naver-neighbor-comment";
 import { startPublishJob } from "../src/lib/publish-job";
 import {
   emitTargetPlan,
@@ -444,6 +445,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-job: lists recent runs with start/end/duration", fn: testListNeighborRuns },
   { name: "neighbor-job: halted or zero-result runs end as warn, shown as failed", fn: testNeighborRunOutcome },
   { name: "advisor-trends: absorbs screen responses and builds prompt/signals", fn: testAdvisorTrends },
+  { name: "comments: not-accepted writes trip a 3-strike breaker", fn: testCommentNotAcceptedBreaker },
   { name: "neighbor-job: running entry exposes live success counter", fn: testRunningJobCounter },
   { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
   { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
@@ -5864,6 +5866,13 @@ async function testContentStudioGenerationAbort() {
 }
 
 function testKeywordFilters() {
+  // 11-18 검색 댓글 키워드 '가정용 전동침대' → 결과가 판매 글이라 148건 건너뜀. 장비 구매 검색어는 거른다.
+  for (const product of ["가정용 전동침대", "가정용전동침대", "업소용 냉장고", "모션침대", "리클라이너"]) {
+    assert.ok(looksLikeProduct(product), `${product}는 상품으로 걸러야 함`);
+  }
+  for (const informational of ["침대 진드기 없애는 법", "전동침대 대여", "소파 냄새 제거"]) {
+    assert.ok(!looksLikeProduct(informational), `${informational}는 정보성 질의로 살려야 함`);
+  }
   // 정보성 질의는 통과해야 한다.
   for (const good of ["갱년기 불면증", "장기요양등급 신청", "이빨 빠지는 꿈", "치매 초기증상"]) {
     assert.ok(isUsableKeyword(good), `${good}는 사용 가능해야 함`);
@@ -7493,6 +7502,16 @@ function testAdvisorTrends() {
   assert.equal(isAdvisorBridged("  [트렌드 : 올기] 찹쌀떡"), true);
   assert.equal(isAdvisorBridged("자동완성에서 [트렌드: x]"), false);
   assert.equal(isAdvisorBridged(undefined), false);
+}
+
+// 11-18 처음 나온 '등록 후에도 입력창에 댓글이 남아 있음' — 한 실행 3번이면 멈춘다(09-04 보호조치 무렵에 몰렸던 실패).
+function testCommentNotAcceptedBreaker() {
+  assert.equal(COMMENT_NOT_ACCEPTED_MAX, 3);
+  assert.ok(isCommentNotAccepted(COMMENT_NOT_ACCEPTED_MESSAGE));
+  assert.ok(isCommentNotAccepted(`댓글 처리 실패: ${COMMENT_NOT_ACCEPTED_MESSAGE}`));
+  assert.ok(!isCommentNotAccepted("댓글 입력창이 열리지 않았습니다."));
+  assert.ok(!isCommentNotAccepted(undefined));
+  assert.match(commentNotAcceptedHaltMessage(3, 12), /3번 나와 중단합니다\(성공 12\)/);
 }
 
 // 진행 중 실시간 카운터 — result 이벤트가 meta.resultCounts에 누계되고,

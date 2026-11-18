@@ -6,8 +6,11 @@ import {
   CommentBlockedError,
   COMMENT_DISABLED_MESSAGE,
   CommentUnavailableError,
+  COMMENT_NOT_ACCEPTED_MAX,
   commentFailureRateExceeded,
+  commentNotAcceptedHaltMessage,
   isCommentDisabledPost,
+  isCommentNotAccepted,
   isBrowserGoneError,
   writeComment,
 } from "./naver-neighbor-comment";
@@ -119,14 +122,17 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
     });
 
     // 댓글(commented) 수가 목표에 도달할 때까지 반복. 비정상 상황 대비 방문 수 안전 상한.
-    const maxVisits = Math.max(input.visitCount * 5, input.visitCount + 30);
+    // 11-18 소담이 '가정용 전동침대'는 결과가 광고·판매 글이라 148건을 건너뛰며 208개를 방문했다(107분).
+    // 활동량이 평소의 3배가 되지 않게 목표의 3배(작은 목표는 +30)에서 멈춘다(종전 5배).
+    const maxVisits = Math.max(input.visitCount * 3, input.visitCount + 30);
     let index = 0;
     let consecutiveFailures = 0;
     let consecutiveAiFailures = 0;
+    let notAccepted = 0;
     while (summary.commented < input.visitCount) {
       throwIfAborted(input.signal);
       if (summary.visited >= maxVisits) {
-        input.onEvent?.({ type: "step", message: `방문 안전 상한(${maxVisits}개) 도달 — 작업을 종료합니다.` });
+        input.onEvent?.({ type: "step", message: `방문 안전 상한(${maxVisits}개) 도달 — 작업을 종료합니다(검색 결과에 댓글 달 글이 적음).`, halt: true });
         break;
       }
       const post = await feeder.next();
@@ -196,6 +202,10 @@ export async function runSearchComments(input: SearchCommentInput): Promise<Sear
           message: `AI 댓글 생성이 연속 ${consecutiveAiFailures}회 실패해 중단합니다 — Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`,
           halt: true,
         });
+        break;
+      }
+      if (result.status === "failed" && isCommentNotAccepted(result.message) && ++notAccepted >= COMMENT_NOT_ACCEPTED_MAX) {
+        input.onEvent?.({ type: "step", message: commentNotAcceptedHaltMessage(notAccepted, summary.commented), halt: true });
         break;
       }
       if (accountBlocked) {

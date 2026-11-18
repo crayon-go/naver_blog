@@ -69,6 +69,8 @@ export const PRODUCT_WORDS = new Set([
   // (2026-08-08 실측: 파스 → 일본파스·로키소닌파스, 수세미 → 천연수세미·수세미거치대).
   // "파스 붙이는 법"처럼 사용법 질의는 접미사가 아니라서 살아남는다.
   "파스", "수세미", "고무장갑",
+  // 가구·간병 용품(2026-11-18 실측: 검색 댓글 키워드 '가정용 전동침대' → 결과가 판매 글이라 148건 건너뜀)
+  "침대", "전동침대", "소파", "리클라이너",
 ]);
 
 // 원물·영양소 명칭 — **단일 토큰일 때만** 상품 검색어로 본다.
@@ -154,6 +156,8 @@ function isFacilityLocatorQuery(tokens: readonly string[], compact: string): boo
 
 export function looksLikeProduct(keyword: string): boolean {
   if (PRODUCT_UNIT.test(keyword)) return true;
+  // "가정용 ○○"·"업소용 ○○"은 장비를 사려는 검색어다(가정용 전동침대·가정용 산소발생기) — 검색 결과가 판매 글로 찬다.
+  if (/^(가정용|업소용)/.test(keyword.trim())) return true;
   const tokens = keyword.split(/\s+/);
   const compact = compactKeyword(keyword);
   if (tokens.length === 1) {
