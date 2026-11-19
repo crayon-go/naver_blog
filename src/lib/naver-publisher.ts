@@ -98,6 +98,8 @@ export interface NaverPublishInput {
   // 본문 끝에 붙일 관련글 URL 목록. 각 URL을 타이핑+Enter → 네이버가 썸네일 카드로 변환(가운데 정렬).
   // 비어있으면 아무것도 안 붙인다. (마크다운 블록 ❌ — 링크 주소만)
   relatedUrls?: string[];
+  // 관련글 카드 위에 넣을 안내 한 줄("함께 보면 좋은 글"). 주소·카드만 덩그러니 나오지 않게(2026-11-19). 없으면 생략.
+  relatedIntro?: string;
   // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 대가성 문구는 11-05부터 글 맨 위 블록이라(naver-worker) 지금은 쓰지 않는다.
   closingNote?: string;
   // 쇼핑 상품 카드(쿠팡파트너스 단축 URL) — 본문을 다 붙여 넣은 뒤 소개 문장(lead) 바로 아래에 주소를 쳐서 카드로 바꾼다.
@@ -232,7 +234,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
         .catch(() => 0);
       await focusBodyEnd(page, paraCount);
       step("type-related-urls");
-      await typeRelatedUrls(page, relatedUrls);
+      await typeRelatedUrls(page, relatedUrls, input.relatedIntro?.trim());
     }
 
     if (input.closingNote?.trim()) {
@@ -550,12 +552,20 @@ async function focusBodyEnd(page: Page, paraCount: number) {
 // 동작(probe 2026-06-20): URL 타이핑 후 Enter → 그 문단이 썸네일 카드(oglink)로 변환되고
 // URL 생주소 텍스트 줄은 그대로 남는다(생주소 노출 OK). 변환 후 빈 줄 1개 자동 생성 → 주소 사이 간격 1줄.
 // 가운데 정렬: URL 타이핑 직후(변환 전) Cmd/Ctrl+Shift+E.
-async function typeRelatedUrls(page: Page, urls: string[]) {
+async function typeRelatedUrls(page: Page, urls: string[], intro?: string) {
   const isMac = process.platform === "darwin";
   // 본문 끝과 첫 링크가 붙어 보이지 않게 빈 줄 2개 먼저.
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
+  // 안내 한 줄(가운데 정렬) → 다음 줄부터 주소. 한글 입력은 끝 문구(typeClosingNote)와 같은 방식이다.
+  if (intro) {
+    await page.keyboard.type(intro, { delay: 12 });
+    await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+  }
   for (let i = 0; i < urls.length; i++) {
     await page.keyboard.type(urls[i], { delay: 15 });
     await page.keyboard.press(isMac ? "Meta+Shift+E" : "Control+Shift+E").catch(() => {});

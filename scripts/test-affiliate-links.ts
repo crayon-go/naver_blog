@@ -462,18 +462,15 @@ test("a card the editor would not make is re-entered as a text link alone — th
 });
 
 // 2026-11-11 실측(11-05~10, 240개): 업소용 대량 묶음·의료기기·검사용품·건강기능식품이 카드로 붙었다.
-test("household filter: bulk and medical/test supplies never reach the judge; supplements are fine", async () => {
+// 2026-11-19 사용자 결정: 가정용 의료기기(혈압계·체온계·혈당 소모품·자가검사)는 넣는다 — 병원 처치용 소모품만 계속 뺀다.
+test("household filter: bulk and clinical supplies never reach the judge; home medical devices and supplements are fine", async () => {
   for (const name of [
     "흡수패드 10x15 500매 소박스 미트페이퍼",
     "아렌 죽용기 B-900ml (대) 블랙 PP / 뚜껑포함, 1세트, 500개입",
     "[팜팜]26년 지금 수확 특품 햇 생강 흙생강, 1박스, 10kg",
     "간편2분 대장검사이지디텍트 분변잠혈검사시약",
-    "케어센스 채혈침 100매 + 혈당 시험지 100매, 1세트",
     "협성 유린백 2000ml 샘플포트있음",
     "일회용 소변컵 120ml 100개 유린컵 눈금소변컵 PVC",
-    "청력검사용 헤드폰 6.3파이 3.5파이 SG-5000",
-    "[스테로이드 없는] 코에픽 노즈베리어99.7 비강 의료기기 코 스프레이",
-    "아이사랑 비접촉 적외선방식 가정용 온도계 체온계",
     "수제간식 더독 오리탕 강아지",
   ]) assert.ok(isExcludedProduct(name), name);
   for (const name of [
@@ -488,12 +485,17 @@ test("household filter: bulk and medical/test supplies never reach the judge; su
     "퀴놀 울트라 코엔자임큐텐 100mg 소프트젤, 1개, 60정",
     "고려은단 프로바이오틱스 스페셜핏 100억 유산균",
     "뉴트리코어 철분 프리미엄, 60정, 1개",
+    // 가정용 의료기기는 넣어도 된다(사용자 결정 11-19)
+    "케어센스 채혈침 100매 + 혈당 시험지 100매, 1세트",
+    "[스테로이드 없는] 코에픽 노즈베리어99.7 비강 의료기기 코 스프레이",
+    "아이사랑 비접촉 적외선방식 가정용 온도계 체온계",
+    "오므론 자동 전자 혈압계 HEM-7121, 1개",
   ]) assert.ok(!isExcludedProduct(name), name);
 
   const judged: string[][] = [];
   const picks = await planAffiliateLinks(
     { draftId: 32, title: "국가암검진", category: "부모님 건강::검진", bodyMd: md },
-    fakeClient({ 검사키트: [product(1, 5, { productName: "분변잠혈 검사키트" }), product(2, 5, { productName: "검진 서류 지퍼 파우치" })] }).client,
+    fakeClient({ 검사키트: [product(1, 5, { productName: "분변잠혈 검사시약 병원용" }), product(2, 5, { productName: "검진 서류 지퍼 파우치" })] }).client,
     ask([{ keyword: "검사키트", sectionIndex: 0 }], (_k, names) => { judged.push(names); return names.map(() => 2); })
   );
   assert.deepEqual(judged[0], ["검진 서류 지퍼 파우치"], "excluded products are dropped before judging");
@@ -521,7 +523,8 @@ test("candidate prompt: one card, body-recommended item first, no product the na
   assert.match(prompt, /그 물건을 1번으로/);
   assert.match(prompt, /화자가 직접 사서 써 보고 효과·성능을 말한 물건/);
   assert.match(prompt, /건강기능식품·영양제\(유산균·비타민 등\)는 글과 맞으면 골라도 됩니다/);
-  assert.match(prompt, /의료기기·검사용품/);
+  assert.match(prompt, /가정용 의료기기\(혈압계·혈당측정기·체온계·보호대 등\)와 건강기능식품/);
+  assert.match(prompt, /글 제목의 핵심 키워드가 그대로 살 수 있는 물건/);
   assert.match(prompt, /업소용·대량 묶음/);
 });
 

@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { __testOrderDraftsForCategoryDiversity, __testPickSlotsForDay, planAndPersistSchedules, previewSchedules } from "../src/lib/scheduler";
 import { bodyImageHeadings, checklistSection, extractBodyHeadings, limitExampleMarkers, mdToHtml, normalizeGeneratedMarkdown, splitBodyByHeadings } from "../src/lib/markdown";
-import { buildBodyBlocks } from "../src/lib/naver-worker";
+import { buildBodyBlocks, isCautionLine, relatedIntroFor } from "../src/lib/naver-worker";
 import type { BodyImage, BodyImagesPayload } from "../src/lib/db";
 import { closeDb, db, setSetting } from "../src/lib/db";
 import { applyThumbnailCopyOverlay, applyTitleOverlay, buildThumbnailTitleLines, splitAccent, thumbnailTheme, THUMBNAIL_THEMES } from "../src/lib/thumbnail-overlay";
@@ -55,7 +55,7 @@ import {
 } from "../src/lib/automation-interval";
 import { getAutopilotPreview, listAutopilotRuns, runAutopilotOnce } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
-import { scoreRelatedPost } from "../src/lib/related-posts";
+import { relatedTokens, scoreRelatedPost } from "../src/lib/related-posts";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
 import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
 import { dataPath, sessionPath as accountSessionPath } from "../src/lib/data-path";
@@ -193,6 +193,7 @@ import {
   type ContentStudioContext,
   stripIntroPreviewLines,
   relatedQueryTails,
+  titleRunOn,
 } from "../src/lib/content-studio";
 import { relatedQuerySeeds, selectRelatedQueries } from "../src/lib/related-queries";
 import {
@@ -370,6 +371,8 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "autopilot: always promotes review without a skip toggle", fn: testAutopilotAlwaysPromotes },
   { name: "ticker-boot: flags modules changed after boot", fn: testStaleTickerModules },
   { name: "related-posts: scores internal link candidates", fn: testRelatedPostScoring },
+  { name: "content-studio: run-on titles are penalized", fn: testTitleRunOn },
+  { name: "publish: no closing sticker before a caution line; related intro rotates", fn: testClosingStickerAndRelatedIntro },
   { name: "topic-dedupe: blocks near duplicates, allows adjacent topics", fn: testTopicDedupe },
   { name: "image-quality: scores image slots", fn: testImageQuality },
   { name: "topic-universe: discovers and merges open-ended entities", fn: testTopicUniverseDiscovery },
@@ -4062,10 +4065,33 @@ function testTopicDedupe() {
   assert.equal(ok2, null, "different angle topic must pass");
 }
 
+// 키워드 뒤에 긴 문장을 이어 붙인 제목은 감점(11-19) — 쉼표로 끊은 제목·짧은 제목·질문 부호가 있는 제목은 통과.
+function testTitleRunOn() {
+  assert.equal(titleRunOn("유산소운동 종류 잘못 골라 추운 날 집 홈트에서 무릎이 먼저 지쳤다면", "유산소운동 종류"), "unfinished");
+  assert.equal(titleRunOn("소고기 무국 칼로리 낮다고 방심했다가 나트륨에서 놀란 한 그릇 기준", "소고기 무국 칼로리"), "no-break");
+  assert.equal(titleRunOn("노인 폐렴 증상, 독감 나았다 싶어 기침만 넘기면 놓치는 것들", "노인 폐렴 증상"), null);
+  assert.equal(titleRunOn("전기요금 계산기로 전기장판 한 달 얼마 나올까", "전기요금 계산기"), null);
+  assert.equal(titleRunOn("미소된장 vs 한국 된장, 국 끓일 땐 이렇게 나눠 쓰면 편해요", "미소된장"), null);
+}
+
 function testRelatedPostScoring() {
   const strong = scoreRelatedPost({ sameCluster: true, usedCount: 0 });
   const weak = scoreRelatedPost({ sameCluster: false, usedCount: 5 });
   assert.ok(strong > weak);
+  // 내용이 가까운 글이 먼저(11-19): 키워드가 겹치면 여러 번 쓰인 글도 안 쓰인 무관한 글을 이긴다.
+  assert.ok(scoreRelatedPost({ sameCluster: false, usedCount: 4, keywordOverlap: 2 }) > scoreRelatedPost({ sameCluster: false, usedCount: 0 }));
+  assert.ok(scoreRelatedPost({ sameCluster: false, usedCount: 0, titleOverlap: 1 }) > scoreRelatedPost({ sameCluster: false, usedCount: 0 }));
+  assert.deepEqual([...relatedTokens("A형 독감 증상")].sort(), ["a형", "독감"], "흔한 말(증상)은 뺀다");
+  assert.deepEqual([...relatedTokens("미끄럼방지테이프 계단 앞코에는 어느 쪽이 맞을까요")].sort(), ["계단", "미끄럼방지테이프", "앞코"], "조사·서술어는 뺀다");
+}
+
+function testClosingStickerAndRelatedIntro() {
+  assert.ok(isCautionLine("통증이 반복되거나 저림이 함께 온다면 복대보다 진료가 먼저예요."));
+  assert.ok(isCautionLine("혈압 문제로 식단 관리를 하고 있다면 담당 의사와 먼저 상의해 보세요."));
+  assert.ok(!isCautionLine("댁에서는 무국에 어떤 부위를 쓰세요?"));
+  const intros = new Set([1, 2, 3, 4, 5, 6].map((id) => relatedIntroFor(id)));
+  assert.equal(intros.size, 3, "안내 문구는 글마다 돌려 쓴다");
+  assert.equal(relatedIntroFor(1078), relatedIntroFor(1078));
 }
 
 function testImageQuality() {

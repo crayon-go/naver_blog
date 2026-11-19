@@ -477,6 +477,23 @@ export function relatedQueryTails(context: Pick<ContentStudioContext, "primaryQu
   return [...new Set(tails)];
 }
 
+/** 키워드 뒤가 한 호흡으로 안 읽히는 제목: 맺지 않은 절로 끝나거나, 쉼표 없이 키워드 뒤에 7어절 이상이 이어진다. */
+export function titleRunOn(title: string, primaryQuery: string): "unfinished" | "no-break" | null {
+  const text = title.trim();
+  if (/(다면|라면|는데|해서|하다가|했다가|하고)$/.test(text)) return "unfinished";
+  // 짧은 제목은 쉼표가 없어도 한 호흡에 읽힌다("전기요금 계산기로 전기장판 한 달 얼마 나올까").
+  if ([...text].length < 30 || /[,?!:]|\svs\s/i.test(text)) return null;
+  const compactQuery = primaryQuery.replace(/\s+/g, "");
+  let rest = text;
+  // 제목이 키워드로 시작하면 그 뒤만 센다(키워드의 띄어쓰기는 제목과 다를 수 있다).
+  let consumed = "";
+  const words = text.split(/\s+/);
+  let i = 0;
+  while (i < words.length && compactQuery.startsWith(consumed + words[i])) consumed += words[i++];
+  if (consumed === compactQuery) rest = words.slice(i).join(" ");
+  return rest.split(/\s+/).filter(Boolean).length >= 7 ? "no-break" : null;
+}
+
 export function scoreTitleCandidates(
   candidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
   context: ContentStudioContext
@@ -547,6 +564,10 @@ export function scoreTitleCandidates(
       score -= 15;
       reasons.push("signal wording -15");
     }
+    // 키워드 뒤에 긴 문장을 그대로 이어 붙인 제목(2026-11-19 검토: "유산소운동 종류 잘못 골라 추운 날 집 홈트에서
+    // 무릎이 먼저 지쳤다면") — 쉼표로 끊은 제목이나 짧은 제목이 있으면 그쪽이 이기게 감점만 한다.
+    const runOn = titleRunOn(candidate.text, context.primaryQuery);
+    if (runOn) { score -= 10; reasons.push(`run-on title (${runOn}) -10`); }
     if (length < 14 || length > 38) rejectionReasons.push("title length must be 14~38 characters");
     if (!entityPresent) rejectionReasons.push("entity is required");
     if (OVERCLAIM.test(candidate.text)) rejectionReasons.push("overclaim");

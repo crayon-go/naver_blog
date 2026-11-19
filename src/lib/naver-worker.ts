@@ -305,6 +305,7 @@ export async function runScheduledRegistrations(
           categoryNo,
           thumbnailFilePath: thumbPath,
           relatedUrls,
+          relatedIntro: relatedUrls.length ? relatedIntroFor(it.draft_id) : undefined,
           affiliateCards: cardPicks.length ? cardPicks.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
           // 발행 패널을 열기 전에 에디터 본문을 원고와 대조한다 — 빠진 소제목·상품 링크·카드가 있으면 다시 입력한다.
           verifyBody: {
@@ -585,7 +586,10 @@ export function buildBodyBlocks(
       // 본문 섹션: 섹션 이미지 + (중간/마지막이면) 스티커
       if (closingSections.has(b.sectionIndex)) {
         const closing = splitBeforeLastNonEmptyLine(b.md);
-        out.push({ html: mdToHtml(closing.before), after: stickers ? [{ type: "sticker" }] : undefined });
+        // 마지막 줄이 진료·상담 권유면 그 앞에 캐릭터 스티커를 넣지 않는다 — "통증이 반복되면 진료가 먼저예요" 위에
+        // 'OMG' 스티커가 붙어 글 분위기와 어긋났다(2026-11-19 검토).
+        const closingSticker = stickers && !isCautionLine(closing.after);
+        out.push({ html: mdToHtml(closing.before), after: closingSticker ? [{ type: "sticker" }] : undefined });
         if (closing.after.trim()) out.push({ html: mdToHtml(closing.after) });
         continue;
       }
@@ -650,6 +654,18 @@ function affiliateHtml(picks: readonly AffiliatePick[], modeOf: AffiliateMode | 
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// 관련글 카드 위 안내 한 줄 — 모든 글이 같은 문구로 끝나지 않게 글마다 돌려 쓴다.
+const RELATED_INTROS = ["함께 보면 좋은 글", "이어서 읽기 좋은 글", "같이 읽어 보세요"];
+
+export function relatedIntroFor(draftId: number): string {
+  return RELATED_INTROS[Math.abs(draftId) % RELATED_INTROS.length];
+}
+
+/** 진료·상담·주의를 권하는 문장 — 장난스러운 스티커와 붙이지 않는다. */
+export function isCautionLine(line: string): boolean {
+  return /진료|병원|의사|전문의|약사|상담|응급|119|주의하세요|조심하세요/.test(line);
 }
 
 function splitBeforeLastNonEmptyLine(md: string): { before: string; after: string } {
