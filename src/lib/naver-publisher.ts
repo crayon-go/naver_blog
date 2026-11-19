@@ -72,7 +72,9 @@ export function pickPackStickerIndex(pack: string, count: number, used: Readonly
 // 블록 분할 발행(bodyBlocks)으로 소제목·인사말 사이사이에 사진·스티커를 배치한다.
 export type BlockInsert =
   | { type: "sticker" }
-  | { type: "image"; filePath: string };
+  // role "disclosure": 글 맨 위 대가성 문구 배너(disclosure-banner.ts) — AI 활용 표시·크기 조정을 하지 않고,
+  // 이 배너가 있으면 발행기가 바로 다음 이미지(표지)를 대표 이미지로 다시 지정한다.
+  | { type: "image"; filePath: string; role?: "disclosure" };
 
 export interface BodyBlockInput {
   html: string;
@@ -109,7 +111,8 @@ export interface NaverPublishInput {
   // links: 글자 링크로 넣은 상품 주소만 — 에디터의 카드(oglink)는 주소를 DOM에 남기지 않아, 카드 위 주소 줄을 지우면
   // 주소로는 확인할 수 없다(11-11 실측). 카드 상품은 minCards(카드 수)와 leads(소개 문장)로 확인한다.
   // leads: 상품 소개 문장 — 카드 위 주소 줄을 지울 때 소개 문장까지 지워지지 않았는지 본다.
-  verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string; leads?: string[] };
+  // disclosureBanner: 문구를 배너 이미지로 넣은 글 — 본문 맨 앞이 그 이미지이고 대표 이미지가 표지(둘째 이미지)인지 본다.
+  verifyBody?: { headings: string[]; links: string[]; minCards?: number; disclosure?: string; disclosureBanner?: boolean; leads?: string[] };
   // 디버그: headed=true면 화면 띄움
   headed?: boolean;
   // 1단계 안전장치: 최종 '발행' 버튼은 누르지 않고 패널 열린 상태에서 멈춤.
@@ -222,8 +225,16 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     }
 
     // 모든 이미지 삽입 후, 각 이미지에 "AI 활용 설정"을 ON.
+    // 대가성 문구 배너(맨 앞 이미지)는 AI 사진이 아니고 크기도 그대로 둔다.
+    const bannerUsed = Boolean(input.bodyBlocks?.some((block) => block.after?.some((ins) => ins.type === "image" && ins.role === "disclosure")));
     step("enable-ai-mark");
-    await enableAiMarkOnAllImages(page);
+    await enableAiMarkOnAllImages(page, bannerUsed ? 1 : 0);
+    // 네이버는 첫 이미지를 대표(목록·피드 썸네일)로 잡는다 — 배너가 맨 앞이면 표지(둘째 이미지)를 대표로 다시 지정한다.
+    // 못 하면 여기서 멈춘다: worker가 글자 문구 방식으로 다시 입력한다(배너가 썸네일인 글이 올라가면 안 된다).
+    if (bannerUsed) {
+      step("set-representative");
+      if (!(await setRepresentativeImage(page, 1))) throw new Error("대표 이미지를 표지로 지정하지 못했습니다(대가성 배너 사용 글).");
+    }
 
     // 본문 끝에 관련글 링크 주소만 추가(있으면). 마크다운 블록 ❌ — URL 3개 가운데 정렬.
     const relatedUrls = (input.relatedUrls ?? []).filter((u) => u && u.trim());
@@ -697,6 +708,20 @@ async function verifyEditorBody(page: Page, expect: NonNullable<NaverPublishInpu
     text: (document.querySelector(".se-section-text")?.closest("[class*='se-content'], .se-components-wrap, body") ?? document.body).textContent ?? "",
     html: document.body.innerHTML,
     firstParagraph: document.querySelector(".se-section-text .se-text-paragraph")?.textContent ?? "",
+    // 대가성 배너 확인용: 첫 이미지가 글자 있는 문단보다 앞인지, 가로로 긴 배너 모양인지, 대표 이미지가 몇 번째인지.
+    banner: (() => {
+      const images = [...document.querySelectorAll(".se-component.se-image")];
+      const firstText = [...document.querySelectorAll(".se-section-text .se-text-paragraph")]
+        .find((el) => (el.textContent ?? "").replace(/[\s\u200b\u200c\u200d\ufeff]+/g, "") !== "");
+      const first = images[0];
+      const img = first?.querySelector("img");
+      return {
+        images: images.length,
+        leads: Boolean(first && (!firstText || (first.compareDocumentPosition(firstText) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)),
+        ratio: img && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 0,
+        representative: images.findIndex((el) => el.querySelector("button.se-set-rep-image-button.se-is-selected")),
+      };
+    })(),
   }));
   const squash = (value: string) => value.replace(/\s+/g, "");
   const text = squash(found.text);
@@ -707,13 +732,19 @@ async function verifyEditorBody(page: Page, expect: NonNullable<NaverPublishInpu
   // 대가성 문구는 글 맨 위(본문 첫 문단)에 있어야 한다(2026-11-05 사용자 결정 — 쿠팡파트너스 규칙).
   const missingNote = (closingNote && !text.includes(squash(closingNote))) ||
     (expect.disclosure && squash(found.firstParagraph) !== squash(expect.disclosure));
+  // 배너 방식: 맨 앞이 가로로 긴 배너 이미지이고, 대표 이미지는 그다음(표지)이어야 한다.
+  const bannerProblem = !expect.disclosureBanner ? ""
+    : found.banner.images < 2 || !found.banner.leads || found.banner.ratio < 3 ? "글 맨 위 대가성 배너 없음"
+    : found.banner.representative !== 1 ? `대표 이미지가 표지가 아님(${found.banner.representative + 1}번째)`
+    : "";
   const missingCards = expect.minCards != null && cards < expect.minCards ? expect.minCards - cards : 0;
   const missingLeads = (expect.leads ?? []).filter((lead) => !text.includes(squash(lead)));
-  if (missingHeadings.length || missingLinks.length || missingNote || missingCards || missingLeads.length) {
+  if (missingHeadings.length || missingLinks.length || missingNote || bannerProblem || missingCards || missingLeads.length) {
     throw new Error(`본문 확인 실패: ${[
       missingHeadings.length ? `빠진 소제목 ${missingHeadings.length}개(${missingHeadings.map((h) => h.slice(0, 20)).join(" | ")})` : "",
       missingLinks.length ? `빠진 상품 링크 ${missingLinks.length}개` : "",
       missingNote ? (expect.disclosure ? "글 맨 위 대가성 문구 없음" : "대가성 문구 없음") : "",
+      bannerProblem,
       missingCards ? `카드 ${missingCards}개 부족(${cards}/${expect.minCards})` : "",
       missingLeads.length ? `상품 소개 문장 ${missingLeads.length}개 어긋남` : "",
     ].filter(Boolean).join(", ")}`);
@@ -927,12 +958,12 @@ export function pickStickerIndex(count: number, used: ReadonlySet<number> = new 
 
 // 본문의 모든 이미지에 "AI 활용 설정"을 ON 한다.
 // 각 이미지를 클릭(선택)해야 토글 버튼이 보이고, se-is-selected가 없으면(=OFF) 클릭해 켠다.
-async function enableAiMarkOnAllImages(page: Page) {
+async function enableAiMarkOnAllImages(page: Page, skipFirst = 0) {
   const images = page.locator(".se-main-container .se-image, .se-component.se-image");
   const count = await images.count();
   let turnedOn = 0;
   let already = 0;
-  for (let i = 0; i < count; i++) {
+  for (let i = skipFirst; i < count; i++) {
     const img = images.nth(i);
     try {
       await img.scrollIntoViewIfNeeded();
@@ -957,6 +988,28 @@ async function enableAiMarkOnAllImages(page: Page) {
     }
   }
   console.log(`[publisher] AI 활용 설정: 이미지 ${count}개 중 새로 ON ${turnedOn}개, 기존 ON ${already}개`);
+}
+
+// index번째 이미지를 대표 이미지로 지정한다(2026-11-19 probe: 이미지마다 button.se-set-rep-image-button "대표",
+// 누르면 그 버튼에 se-is-selected가 붙고 다른 이미지에서는 빠진다). 지정이 확인되면 true.
+async function setRepresentativeImage(page: Page, index: number): Promise<boolean> {
+  const image = page.locator(".se-component.se-image").nth(index);
+  const button = image.locator("button.se-set-rep-image-button").first();
+  const selected = () => button.evaluate((el) => el.classList.contains("se-is-selected")).catch(() => false);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await image.scrollIntoViewIfNeeded();
+      if (await selected()) return true;
+      await image.click(); // 이미지 선택 → 버튼이 눌리는 상태가 된다
+      await page.waitForTimeout(500);
+      await button.click({ timeout: 4_000 });
+      await page.waitForTimeout(500);
+      if (await selected()) return true;
+    } catch (e) {
+      console.warn(`[publisher] 대표 이미지 지정 시도 ${attempt + 1} 실패:`, e instanceof Error ? e.message : e);
+    }
+  }
+  return false;
 }
 
 async function setActiveImageSizeSmall(page: Page, imageIndex: number) {

@@ -695,6 +695,17 @@ test("publish: product sections carry the card only; stock posts with images eve
   const fresh = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, slotPicks)!;
   assert.deepEqual(typesBySection(fresh), typesBySection(stock), "new posts never needed images for product slots");
 
+  // 2026-11-19: 표지가 있는 글은 문구를 배너 이미지로 — 맨 앞 블록은 배너만, 글자 문구는 없다. 표지가 없으면(미포함 모드) 글자 문구.
+  const banner = buildBodyBlocks(fiveSections, JSON.stringify({ images }), true, slotPicks, "card", null, "/tmp/disclosure.png")!;
+  assert.deepEqual(banner[0], { html: "", after: [{ type: "image", filePath: "/tmp/disclosure.png", role: "disclosure" }] });
+  assert.deepEqual(typesBySection(banner).slice(1), typesBySection(stock), "rest of the post is unchanged");
+  assert.ok(!banner.some((block) => block.html.includes(AFFILIATE_DISCLOSURE)), "no text disclosure when the banner is used");
+  assert.ok(banner[1].html.startsWith('<p style="margin:0;line-height:1.6;">&nbsp;</p>'), "one blank line between banner and hook");
+  const noCover = buildBodyBlocks(fiveSections, null, false, slotPicks, "card", null, "/tmp/disclosure.png")!;
+  assert.ok(noCover[0].html.includes(AFFILIATE_DISCLOSURE), "without a cover image the banner would become the thumbnail — text disclosure instead");
+  const noProducts = buildBodyBlocks(fiveSections, JSON.stringify({ images }), true, [], "card", null, "/tmp/disclosure.png")!;
+  assert.ok(noProducts[0].html !== "" && !noProducts.some((block) => block.after?.some((insert) => insert.type === "image" && insert.role === "disclosure")), "no products → no banner");
+
   const outage = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, [])!;
   assert.deepEqual(typesBySection(outage).slice(2, 4), ["sticker", "sticker"], "shop down: no disclosure block, the empty product slots get stickers");
 });

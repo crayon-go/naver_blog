@@ -18,6 +18,7 @@ import { resolveNaverCategoryNo } from "./naver-categories";
 import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-publisher";
 import type { BodyImagesPayload } from "./db";
 import { selectRelatedPosts, recordRelatedLinkUsage } from "./related-posts";
+import { ensureDisclosureBanner } from "./disclosure-banner";
 import { backfillPostUrls } from "./post-url-backfill";
 import { logOperation } from "./operation-log";
 import { ensureNaverSession } from "./ensure-naver-session";
@@ -290,10 +291,17 @@ export async function runScheduledRegistrations(
       const checklistCard = await prepareChecklistCard(it.draft_id, bodyMd, {
         title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
       });
+      // 대가성 문구는 배너 이미지로(disclosure-banner.ts). 배너 때문에 실패하면 그 글은 글자 문구로 다시 넣는다 —
+      // 문구 없이 올라가는 일은 없다(배너든 글자든 본문 검사가 확인한다).
+      let bannerPath = picks?.length ? await ensureDisclosureBanner(AFFILIATE_DISCLOSURE) : null;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        if (attempt > 0 && attempt === maxAttempts - 1) picks?.forEach((pick) => textUrls.add(pick.url));
+        if (attempt > 0 && attempt === maxAttempts - 1) {
+          picks?.forEach((pick) => textUrls.add(pick.url));
+          bannerPath = null; // 마지막 시도는 가장 단순한 방식(글자 링크·글자 문구)
+        }
         const cardPicks = picks?.filter((pick) => modeOf(pick) === "card") ?? [];
-        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard);
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath);
+        const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
         // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
         const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
         result = await services.publishToNaver({
@@ -313,7 +321,8 @@ export async function runScheduledRegistrations(
             // 카드 상품은 카드 수·소개 문장으로 확인한다(카드는 주소를 에디터 DOM에 남기지 않는다).
             links: picks?.filter((pick) => modeOf(pick) === "text").map((pick) => pick.url) ?? [],
             minCards: cardPicks.length ? cardPicks.length + relatedUrls.length : undefined,
-            disclosure: picks?.length ? AFFILIATE_DISCLOSURE : undefined,
+            disclosure: picks?.length && !bannerUsed ? AFFILIATE_DISCLOSURE : undefined,
+            disclosureBanner: bannerUsed || undefined,
             leads: picks?.map((pick) => pick.lead),
           },
           visibility: "전체공개",
@@ -326,6 +335,20 @@ export async function runScheduledRegistrations(
             step,
           }),
         });
+        // 배너 올리기·표지 대표 지정·배너 확인에서 걸렸으면 글자 문구로 바꿔 다시 넣는다(상품 카드는 그대로).
+        if (!result.ok && bannerUsed && attempt < maxAttempts - 1 && isDisclosureBannerFailure(result)) {
+          bannerPath = null;
+          logOperation({
+            kind: "publish",
+            status: "warn",
+            message: `대가성 문구 배너를 넣지 못해 글자 문구로 다시 입력합니다(${attempt + 2}/${maxAttempts}): ${it.draft_title}`,
+            topicId: it.topic_id,
+            draftId: it.draft_id,
+            scheduleId: it.schedule_id,
+            detail: { error: result.error, lastStep: result.lastStep },
+          });
+          continue;
+        }
         if (result.ok || result.lastStep !== "verify-body" || attempt === maxAttempts - 1) break;
         const misses = result.affiliateCardMisses ?? [];
         const missedUrls = new Set(misses.map((miss) => miss.url));
@@ -521,7 +544,10 @@ export function buildBodyBlocks(
   affiliate: readonly AffiliatePick[] = [],
   // 상품마다 다르게 줄 수 있다 — 카드가 안 된 상품만 글자 링크로 다시 넣을 때.
   affiliateMode: AffiliateMode | ((pick: AffiliatePick) => AffiliateMode) = "card",
-  checklistCard: { sectionIndex: number; filePath: string } | null = null
+  checklistCard: { sectionIndex: number; filePath: string } | null = null,
+  // 대가성 문구 배너 이미지 경로. 주면 문구를 글자 대신 이 이미지로 글 맨 위에 넣는다(표지가 있을 때만 —
+  // 표지가 없으면 배너가 대표 이미지가 되므로 글자 문구로 넣는다).
+  disclosureBannerPath: string | null = null
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -614,10 +640,18 @@ export function buildBodyBlocks(
   // 상품 링크가 있는 글은 대가성 문구를 글 맨 위에(2026-11-05 사용자 결정 — 쿠팡파트너스 규칙: 가장 상단).
   // 따로 블록으로 두면 다음 블록 첫 문단이 붙여 넣기에서 문구 문단에 합쳐진다(11-05 실측) — 첫 블록 앞머리에 넣는다.
   // 글머리와는 빈 줄 두 개를 둔다(사용자 결정 — 문구와 글머리가 붙어 보이지 않게).
+  // 2026-11-19: 글자 문구가 네이버 글 요약의 첫 문장이 돼 모든 글 요약이 같은 광고 문구로 시작했다 → 표지가 있는 글은
+  // 같은 자리에 배너 이미지로 넣는다(사용자 확인: 쿠팡파트너스가 이미지 표기 인정). 표지를 대표 이미지로 다시 지정하는 일과
+  // 확인은 발행기가 한다(verifyBody.disclosureBanner). 배너를 못 쓰면 예전처럼 글자 문구.
   if (affiliate.length > 0) {
-    const disclosure = `${DISCLOSURE_P}${escapeHtml(AFFILIATE_DISCLOSURE)}</p>${BLANK_LINE_HTML}${BLANK_LINE_HTML}`;
-    if (out.length) out[0] = { ...out[0], html: disclosure + out[0].html };
-    else out.push({ html: disclosure });
+    if (disclosureBannerPath && repPath && out.length) {
+      out[0] = { ...out[0], html: BLANK_LINE_HTML + out[0].html };
+      out.unshift({ html: "", after: [{ type: "image", filePath: disclosureBannerPath, role: "disclosure" }] });
+    } else {
+      const disclosure = `${DISCLOSURE_P}${escapeHtml(AFFILIATE_DISCLOSURE)}</p>${BLANK_LINE_HTML}${BLANK_LINE_HTML}`;
+      if (out.length) out[0] = { ...out[0], html: disclosure + out[0].html };
+      else out.push({ html: disclosure });
+    }
   }
   return out;
 }
@@ -654,6 +688,15 @@ function affiliateHtml(picks: readonly AffiliatePick[], modeOf: AffiliateMode | 
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 배너 이미지 올리기(첫 블록), 표지 대표 지정, 본문 검사의 배너 항목에서 난 실패. */
+export function isDisclosureBannerFailure(result: { lastStep?: string; error?: string }): boolean {
+  return Boolean(
+    result.lastStep?.startsWith("fill-body:image:1/") ||
+    result.lastStep === "set-representative" ||
+    /대가성 배너|대표 이미지/.test(result.error ?? "")
+  );
 }
 
 // 관련글 카드 위 안내 한 줄 — 모든 글이 같은 문구로 끝나지 않게 글마다 돌려 쓴다.

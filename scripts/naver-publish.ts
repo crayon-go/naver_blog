@@ -31,7 +31,8 @@ import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
 import { selectRelatedPosts } from "../src/lib/related-posts";
 import { publishToNaver, type NaverPublishInput } from "../src/lib/naver-publisher";
 import { ensureNaverSession } from "../src/lib/ensure-naver-session";
-import { buildBodyBlocks, resolveRepresentativePath } from "../src/lib/naver-worker";
+import { buildBodyBlocks, relatedIntroFor, resolveRepresentativePath } from "../src/lib/naver-worker";
+import { ensureDisclosureBanner } from "../src/lib/disclosure-banner";
 import { AFFILIATE_DISCLOSURE, prepareAffiliateLinks, type AffiliatePick } from "../src/lib/affiliate-links";
 import { extractBodyHeadings } from "../src/lib/markdown";
 import { sessionPath } from "../src/lib/data-path";
@@ -230,7 +231,10 @@ async function main() {
       detail: picks.length ? picks.map((pick) => `${pick.keyword} → ${pick.productName.slice(0, 30)} ${pick.url}${pick.backup ? ` (예비: ${pick.backup.productName.slice(0, 20)})` : ""}`).join(" | ") : `상품 없이 진행: ${prepared instanceof Error ? prepared.message : "결과 없음"}`,
     });
   }
-  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, picks, "card", checklistCard);
+  // 예약 발행(naver-worker)과 같이 대가성 문구는 배너 이미지로(표지가 있을 때). PUBLISH_TEXT_DISCLOSURE=1이면 예전 글자 문구.
+  const bannerPath = picks.length && !process.env.PUBLISH_TEXT_DISCLOSURE ? await ensureDisclosureBanner(AFFILIATE_DISCLOSURE) : null;
+  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, picks, "card", checklistCard, bannerPath);
+  const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
   // 통짜 폴백일 때만 대표이미지를 맨 앞에 삽입.
   const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(bodyImagesPayload);
   const imageCheck = inspectImages(draft.body_md ?? "", bodyImagesPayload);
@@ -290,13 +294,15 @@ async function main() {
     categoryNo,
     thumbnailFilePath: thumbPath,
     relatedUrls,
+    relatedIntro: relatedUrls.length ? relatedIntroFor(draft.id) : undefined,
     affiliateCards: picks.length ? picks.map((pick) => ({ lead: pick.lead, url: pick.url })) : undefined,
     verifyBody: picks.length
       ? {
         headings: extractBodyHeadings(bodyMd).map((heading) => heading.heading),
         links: [],
         minCards: picks.length + relatedUrls.length,
-        disclosure: AFFILIATE_DISCLOSURE,
+        disclosure: bannerUsed ? undefined : AFFILIATE_DISCLOSURE,
+        disclosureBanner: bannerUsed || undefined,
         leads: picks.map((pick) => pick.lead),
       }
       : undefined,
@@ -319,6 +325,24 @@ async function main() {
           const i = paras.findIndex((el) => /^https?:\/\/link\.coupang\.com\//.test((el.textContent ?? "").trim()));
           return i < 0 ? [] : paras.slice(Math.max(0, i - 2), i + 2).map((el) => JSON.stringify(el.textContent ?? "") + " comp=" + (el.closest(".se-component")?.id ?? "?"));
         });
+        // 대가성 배너·대표 이미지·관련글 안내 줄 상태(2026-11-19).
+        const top = await page.evaluate(() => {
+          const images = [...document.querySelectorAll(".se-component.se-image")];
+          const paras = [...document.querySelectorAll(".se-text-paragraph")].map((el) => (el.textContent ?? "").replace(/[\u200b\ufeff]/g, "").trim()).filter(Boolean);
+          return {
+            images: images.length,
+            representative: images.findIndex((el) => el.querySelector("button.se-set-rep-image-button.se-is-selected")),
+            aiMarks: images.map((el) => Boolean(el.querySelector("button.se-set-ai-mark-button-toggle.se-is-selected"))),
+            firstParagraph: paras[0]?.slice(0, 40) ?? "",
+            tail: paras.slice(-9).map((text) => text.slice(0, 44)),
+          };
+        });
+        console.log(`[inspect] 배너 사용=${bannerUsed} · 이미지 ${top.images}장 · 대표=${top.representative + 1}번째 · AI 표시=${top.aiMarks.map((on) => (on ? "O" : "x")).join("")}`);
+        console.log(`[inspect] 첫 글자 문단: ${top.firstParagraph}`);
+        console.log(`[inspect] 끝 문단들:\n   ${top.tail.join("\n   ")}`);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.locator(".se-component.se-image").first().scrollIntoViewIfNeeded().catch(() => {});
+        await page.screenshot({ path: "/tmp/reader-view/editor-top.png" }).catch(() => {});
         if (process.env.PUBLISH_DEBUG) {
           console.log(around.join("\n"));
           // 첫 상품 카드(소개 문장 다음 카드) 주변 스크린샷
