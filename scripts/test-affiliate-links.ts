@@ -523,7 +523,9 @@ test("candidate prompt: one card, body-recommended item first, no product the na
   assert.match(prompt, /그 물건을 1번으로/);
   assert.match(prompt, /화자가 직접 사서 써 보고 효과·성능을 말한 물건/);
   assert.match(prompt, /건강기능식품·영양제\(유산균·비타민 등\)는 글과 맞으면 골라도 됩니다/);
-  assert.match(prompt, /가정용 의료기기\(혈압계·혈당측정기·체온계·보호대 등\)와 건강기능식품/);
+  // 쿠팡은 의료기기를 검색 결과에서 숨긴다(2026-11-20 실측: 혈압계·혈당측정기 0/60) — 검색어로 쓰지 않게 한다.
+  assert.match(prompt, /쿠팡은 의료기기를 검색 결과에서 숨깁니다/);
+  assert.match(prompt, /보호대·비접촉 온도계와 건강기능식품/);
   assert.match(prompt, /글 제목의 핵심 키워드가 그대로 살 수 있는 물건/);
   assert.match(prompt, /업소용·대량 묶음/);
 });
