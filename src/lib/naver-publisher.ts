@@ -225,7 +225,8 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     }
 
     // 모든 이미지 삽입 후, 각 이미지에 "AI 활용 설정"을 ON.
-    // 대가성 문구 배너(맨 앞 이미지)는 AI 사진이 아니고 크기도 그대로 둔다.
+    // 대가성 문구 배너(맨 앞 이미지)는 AI 사진이 아니고 크기도 그대로 둔다 — 원본을 사진 폭보다 좁게 만들어 두면 에디터가
+    // '보통' 크기로 잡는다(disclosure-banner.ts, 2026-11-23 실측: 640px 배너 normal(640px), 900px 배너는 문서 너비).
     const bannerUsed = Boolean(input.bodyBlocks?.some((block) => block.after?.some((ins) => ins.type === "image" && ins.role === "disclosure")));
     step("enable-ai-mark");
     await enableAiMarkOnAllImages(page, bannerUsed ? 1 : 0);

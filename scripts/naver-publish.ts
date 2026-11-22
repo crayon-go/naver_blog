@@ -333,11 +333,19 @@ async function main() {
             images: images.length,
             representative: images.findIndex((el) => el.querySelector("button.se-set-rep-image-button.se-is-selected")),
             aiMarks: images.map((el) => Boolean(el.querySelector("button.se-set-ai-mark-button-toggle.se-is-selected"))),
+            // 화면에 보이는 폭(px) — 배너가 본문 사진보다 크게 뜨지 않는지(2026-11-23).
+            widths: images.slice(0, 4).map((el) => Math.round(el.querySelector("img")?.getBoundingClientRect().width ?? 0)),
+            // 크기 방식: content-fit(문서 너비)·content-normal(보통) + 저장될 최대 폭
+            layouts: images.slice(0, 4).map((el) => {
+              const content = el.querySelector(".se-component-content")?.className.match(/se-component-content-(\w+)/)?.[1] ?? "?";
+              const max = (el.querySelector(".se-section-image") as HTMLElement | null)?.style.maxWidth || "-";
+              return `${content}(${max})`;
+            }),
             firstParagraph: paras[0]?.slice(0, 40) ?? "",
             tail: paras.slice(-9).map((text) => text.slice(0, 44)),
           };
         });
-        console.log(`[inspect] 배너 사용=${bannerUsed} · 이미지 ${top.images}장 · 대표=${top.representative + 1}번째 · AI 표시=${top.aiMarks.map((on) => (on ? "O" : "x")).join("")}`);
+        console.log(`[inspect] 배너 사용=${bannerUsed} · 이미지 ${top.images}장 · 대표=${top.representative + 1}번째 · AI 표시=${top.aiMarks.map((on) => (on ? "O" : "x")).join("")} · 폭(앞 4장)=${top.widths.join("/")}px · 방식=${top.layouts.join(" ")}`);
         console.log(`[inspect] 첫 글자 문단: ${top.firstParagraph}`);
         console.log(`[inspect] 끝 문단들:\n   ${top.tail.join("\n   ")}`);
         await page.evaluate(() => window.scrollTo(0, 0));

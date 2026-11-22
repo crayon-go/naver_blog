@@ -13,23 +13,17 @@ import path from "node:path";
 import sharp from "sharp";
 import { sharedDataPath } from "./account-context";
 
-const WIDTH = 900;
-const HEIGHT = 200;
-const FONT_SIZE = 33;
+// 2026-11-23 사용자: "본문 이미지들보다 너무 커, 보고 바로 돌아나갈 것 같다" — 900×200·Black 33px 배너가 문서 전체
+// 너비로 떠서 글머리 사진보다 크고 무거웠다. 공개 글 실측: 본문 사진은 'se-component-content-normal'(최대 664px)인데
+// 배너(원본 900px)만 'content-fit'(문서 너비)으로 올라갔다. 원본을 사진 폭보다 좁은 얇은 띠(640×92)로 만들고 보통
+// 굵기 회색 글씨로 바꾼다. 쿠팡 문구는 그대로 두 줄 다 읽히게 둔다.
+const WIDTH = 640;
+const HEIGHT = 92;
+const FONT_SIZE = 20;
+const FONT_FAMILY = "'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif";
 
 function escapeXml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-let fontCache: string | null = null;
-function fontDataUri(): string {
-  if (fontCache !== null) return fontCache;
-  try {
-    fontCache = `data:font/otf;base64,${fs.readFileSync(path.join(process.cwd(), "assets", "fonts", "Pretendard-Black.otf")).toString("base64")}`;
-  } catch {
-    fontCache = "";
-  }
-  return fontCache;
 }
 
 /** 문구를 쉼표 뒤에서 두 줄로 나눈다(쉼표가 없으면 가운데 어절에서). */
@@ -45,18 +39,15 @@ export function splitDisclosure(text: string): string[] {
 
 export async function renderDisclosureBanner(text: string): Promise<Buffer> {
   const lines = splitDisclosure(text);
-  const lineHeight = Math.round(FONT_SIZE * 1.55);
+  const lineHeight = Math.round(FONT_SIZE * 1.5);
   const blockTop = Math.round((HEIGHT - lineHeight * lines.length) / 2);
-  const uri = fontDataUri();
-  const fontFace = uri ? `@font-face { font-family: 'Pretendard'; src: url('${uri}') format('opentype'); font-weight: 900; }` : "";
   const texts = lines.map((line, index) =>
-    `<text x="${WIDTH / 2}" y="${blockTop + lineHeight * index + Math.round(FONT_SIZE * 1.1)}" text-anchor="middle" font-family="Pretendard, 'Apple SD Gothic Neo', sans-serif" font-weight="900" font-size="${FONT_SIZE}" fill="#374151">${escapeXml(line)}</text>`);
-  // 본문과 구분되는 옅은 회색 바탕 + 테두리. 모바일(폭 390)로 줄어도 14px쯤으로 읽힌다.
+    `<text x="${WIDTH / 2}" y="${blockTop + lineHeight * index + Math.round(FONT_SIZE * 1.05)}" text-anchor="middle" font-family="${FONT_FAMILY}" font-weight="500" font-size="${FONT_SIZE}" fill="#6B7280">${escapeXml(line)}</text>`);
+  // 본문과 구분되는 아주 옅은 회색 바탕 + 가는 테두리 — 눈에 띄는 광고판이 아니라 안내 한 줄처럼.
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
-  <defs><style>${fontFace}</style></defs>
   <rect x="0" y="0" width="${WIDTH}" height="${HEIGHT}" fill="#FFFFFF"/>
-  <rect x="6" y="6" width="${WIDTH - 12}" height="${HEIGHT - 12}" rx="18" fill="#F3F4F6" stroke="#D1D5DB" stroke-width="2"/>
+  <rect x="2" y="2" width="${WIDTH - 4}" height="${HEIGHT - 4}" rx="10" fill="#F7F7F8" stroke="#E5E7EB" stroke-width="2"/>
   ${texts.join("\n  ")}
 </svg>`;
   return sharp(Buffer.from(svg)).png().toBuffer();
@@ -65,7 +56,7 @@ export async function renderDisclosureBanner(text: string): Promise<Buffer> {
 /** 배너 파일 경로 — 없으면 만든다. 문구가 바뀌면 파일 이름(해시)이 달라져 새로 만든다. 실패하면 null(글자 문구로). */
 export async function ensureDisclosureBanner(text: string): Promise<string | null> {
   try {
-    const hash = crypto.createHash("sha1").update(`v1:${WIDTH}x${HEIGHT}:${text}`).digest("hex").slice(0, 10);
+    const hash = crypto.createHash("sha1").update(`v2:${WIDTH}x${HEIGHT}:${text}`).digest("hex").slice(0, 10);
     const file = sharedDataPath(path.join("disclosure-banners", `disclosure-${hash}.png`));
     if (fs.existsSync(file) && fs.statSync(file).size > 1000) return file;
     fs.mkdirSync(path.dirname(file), { recursive: true });
