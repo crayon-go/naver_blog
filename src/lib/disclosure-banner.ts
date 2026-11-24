@@ -14,12 +14,12 @@ import sharp from "sharp";
 import { sharedDataPath } from "./account-context";
 
 // 2026-11-23 사용자: "본문 이미지들보다 너무 커, 보고 바로 돌아나갈 것 같다" — 900×200·Black 33px 배너가 문서 전체
-// 너비로 떠서 글머리 사진보다 크고 무거웠다. 공개 글 실측: 본문 사진은 'se-component-content-normal'(최대 664px)인데
-// 배너(원본 900px)만 'content-fit'(문서 너비)으로 올라갔다. 원본을 사진 폭보다 좁은 얇은 띠(640×92)로 만들고 보통
-// 굵기 회색 글씨로 바꾼다. 쿠팡 문구는 그대로 두 줄 다 읽히게 둔다.
-const WIDTH = 640;
-const HEIGHT = 92;
-const FONT_SIZE = 20;
+// 너비(content-fit)로 떴다. SE3는 원본 폭을 그대로 표시 폭으로 쓴다(공개 글 실측: 640px 배너 → max-width 640px,
+// 1024px 사진 → 664px). 11-23에 640×92로 줄였지만 사진(664)과 폭이 거의 같아 여전히 크다(11-24 사용자) →
+// 사진 폭의 2/3쯤인 420×60, 글씨 14px(본문 15px보다 작게). 모바일은 원래 화면 폭(약 360)에 맞춰 줄어 크기가 같다.
+const WIDTH = 420;
+const HEIGHT = 60;
+const FONT_SIZE = 14;
 const FONT_FAMILY = "'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif";
 
 function escapeXml(text: string): string {
@@ -47,7 +47,7 @@ export async function renderDisclosureBanner(text: string): Promise<Buffer> {
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect x="0" y="0" width="${WIDTH}" height="${HEIGHT}" fill="#FFFFFF"/>
-  <rect x="2" y="2" width="${WIDTH - 4}" height="${HEIGHT - 4}" rx="10" fill="#F7F7F8" stroke="#E5E7EB" stroke-width="2"/>
+  <rect x="2" y="2" width="${WIDTH - 4}" height="${HEIGHT - 4}" rx="8" fill="#F7F7F8" stroke="#E5E7EB" stroke-width="1.5"/>
   ${texts.join("\n  ")}
 </svg>`;
   return sharp(Buffer.from(svg)).png().toBuffer();
@@ -56,7 +56,7 @@ export async function renderDisclosureBanner(text: string): Promise<Buffer> {
 /** 배너 파일 경로 — 없으면 만든다. 문구가 바뀌면 파일 이름(해시)이 달라져 새로 만든다. 실패하면 null(글자 문구로). */
 export async function ensureDisclosureBanner(text: string): Promise<string | null> {
   try {
-    const hash = crypto.createHash("sha1").update(`v2:${WIDTH}x${HEIGHT}:${text}`).digest("hex").slice(0, 10);
+    const hash = crypto.createHash("sha1").update(`v3:${WIDTH}x${HEIGHT}:${text}`).digest("hex").slice(0, 10);
     const file = sharedDataPath(path.join("disclosure-banners", `disclosure-${hash}.png`));
     if (fs.existsSync(file) && fs.statSync(file).size > 1000) return file;
     fs.mkdirSync(path.dirname(file), { recursive: true });
