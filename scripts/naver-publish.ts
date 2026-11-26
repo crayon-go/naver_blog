@@ -24,6 +24,7 @@ import { withNaverCliLock } from "./_naver-cli-lock";
 import { db } from "../src/lib/db";
 import { blogName, requireBlogId } from "../src/lib/blog-identity";
 import { prepareChecklistCard } from "../src/lib/checklist-card";
+import { draftUsesProductSlots } from "../src/lib/content-track-store";
 import { currentAccountKeyOrNull } from "../src/lib/account-context";
 import type { BodyImagesPayload } from "../src/lib/db";
 import { mdToHtml, bodyImageHeadings } from "../src/lib/markdown";
@@ -216,13 +217,15 @@ async function main() {
     .filter(Boolean);
 
   // 대표·본문 필수 이미지 파일을 검증하고 발행 블록을 구성한다. 누락 시 중단한다.
+  // 홈판 갈래 글은 상품 자리가 없다(content-track.ts) — 체크리스트 카드·상품 준비가 예약 발행과 같은 답을 쓴다.
+  const productSlots = draftUsesProductSlots(draft.id);
   const checklistCard = await prepareChecklistCard(draft.id, bodyMd, {
-    title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
+    title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(), productSlots,
   });
   const title = args.title?.trim() || draft.title;
   // --affiliate: 예약 발행(naver-worker)과 같은 상품 준비 — 검색·링크 생성까지 실제로 한다(점검만이면 건너뜀).
   let picks: AffiliatePick[] = [];
-  if (args.affiliate && !args.checkOnly) {
+  if (args.affiliate && !args.checkOnly && productSlots) {
     const prepared = (await prepareAffiliateLinks([{ draftId: draft.id, title, category: draft.topic_category, bodyMd }])).get(draft.id);
     if (Array.isArray(prepared)) picks = prepared;
     checks.push({
@@ -237,7 +240,7 @@ async function main() {
   const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
   // 통짜 폴백일 때만 대표이미지를 맨 앞에 삽입.
   const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(bodyImagesPayload);
-  const imageCheck = inspectImages(draft.body_md ?? "", bodyImagesPayload);
+  const imageCheck = inspectImages(draft.body_md ?? "", bodyImagesPayload, productSlots);
   checks.push({
     label: "이미지",
     status: imageCheck.representativeReady
@@ -397,8 +400,8 @@ function printChecks(checks: CheckItem[]) {
   }
 }
 
-function inspectImages(bodyMd: string, payload: string | null) {
-  const headings = bodyImageHeadings(bodyMd);
+function inspectImages(bodyMd: string, payload: string | null, productSlots = true) {
+  const headings = bodyImageHeadings(bodyMd, { productSlots });
   const expectedBody = headings.length;
   let images: BodyImagesPayload["images"] = [];
   if (payload) {

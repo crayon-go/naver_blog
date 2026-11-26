@@ -9,6 +9,7 @@ import {
   type ContentStudioContext,
   type ContentStudioSelection,
 } from "./content-studio";
+import { homefeedCategoryAngle, trackOfSource, type ContentTrack } from "./content-track";
 import { dataPath } from "./data-path";
 import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
@@ -48,6 +49,8 @@ interface TopicRow {
   topic_intent: string | null;
   topic_cluster: string | null;
   suggestion_reason: string | null;
+  // 글 갈래 표지(content-track.ts) — 'homefeed'가 들어 있으면 홈판 갈래.
+  topic_source?: string | null;
 }
 
 interface DraftJSON {
@@ -195,6 +198,7 @@ export function resolveDraftBlueprint(
       cluster: topic.topic_cluster,
       rationale: topic.suggestion_reason,
       recentArchetypes,
+      track: trackOfSource(topic.topic_source),
     });
     if (previousSeason?.editorialFocus) {
       blueprint.seasonalContext.editorialFocus = previousSeason.editorialFocus;
@@ -237,6 +241,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
   if (experiencePlan.archetype !== blueprint.experienceArchetype) {
     blueprint = { ...blueprint, experienceArchetype: experiencePlan.archetype };
   }
+  const track = trackOfSource(topic.topic_source);
   if (
     blueprint.structureArchetype.sectionPlan?.experienceArchetype !== experiencePlan.archetype ||
     blueprint.structureArchetype.sectionPlan.sourceKey !== sectionSourceKey
@@ -292,7 +297,9 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       experienceOutcome: experiencePlan.outcomeTone,
       experienceOutcomeTone: experienceProfile?.outcomeTone,
       experienceDetailAxes: experienceProfile?.detailAxes,
-      relatedQueries,
+      // 연관 검색어는 검색 갈래의 재료다 — 홈판 갈래 제목·소제목에는 끼워 넣지 않는다.
+      relatedQueries: track === "homefeed" ? [] : relatedQueries,
+      track,
       recentSnapshots: loadRecentDraftTitleIntroSnapshots(conn, 30, topic.id),
     };
     let studioSelection: ContentStudioSelection | null = null;
@@ -313,7 +320,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     timings.studioMs = performance.now() - stageStartedAt;
     stage = null;
 
-    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries);
+    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries, track);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
     // XML 본문은 이보다 짧다. 잘림 방지용 여유 상한이지 예상 사용량이 아니다.
     const maxTokens = 40000;
@@ -401,7 +408,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       : normalizedBodyMd;
     const sectionPlan = blueprint.structureArchetype.sectionPlan;
     const headingRepair = sectionPlan
-      ? repairSectionHeadings(introBodyMd, sectionPlan, sectionTopicWords(topic))
+      ? repairSectionHeadings(introBodyMd, sectionPlan, sectionTopicWords(topic), { requireTopical: track !== "homefeed" })
       : { bodyMd: introBodyMd, repaired: [] };
     const bodyMd = headingRepair.bodyMd;
     const quality = analyzeDraftQuality({
@@ -523,7 +530,9 @@ export function buildDraftUserPrompt(
   studioSelection?: ContentStudioSelection | null,
   editorialBrief = editorialDraftBrief(blueprint.seasonalContext),
   relatedQueries: readonly string[] = [],
+  track: ContentTrack = trackOfSource(topic.topic_source),
 ): string {
+  const homefeed = track === "homefeed";
   const guide = categoryGuide(topic.category);
   const situation = Object.entries(blueprint.situation)
     .filter((entry): entry is [string, string] => Boolean(entry[1]))
@@ -550,14 +559,14 @@ export function buildDraftUserPrompt(
     `구조 계획: H2 ${structure.h2Count}개, :::quote ${structure.quoteCount}개는 참고 수량(내용에 따라 생략 가능), 마지막 H2 직전 체크리스트, 마지막 H2 마무리. 발행 단계에서 비마무리 H2마다 이미지 ${structure.h2Count - 1}개가 자동 배치되므로 본문에는 이미지 문법이나 설명을 쓰지 않는다.`,
     "Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선합니다.",
     // 정보성 검색 의도는 두괄식이 검색 노출·체류의 전제다 — 답을 뒤로 미루는 체험 서사 구조를 막는다.
-    ...(isInformationalIntent(blueprint.intent) ? [
+    ...(!homefeed && isInformationalIntent(blueprint.intent) ? [
       "",
       "[정보성 검색 의도 계약]",
       "이 글은 정보성 검색 질문에 답하는 글입니다. 첫 번째 H2는 핵심 키워드를 그대로 담고 검색 질문 자체에 답합니다(효능이면 효능, 원인이면 원인, 방법이면 방법). 그 첫 문단에서 답(결론·기준)을 바로 제시하세요.",
       "각도·상황은 둘째 H2부터 살립니다. 각도가 핵심 질문을 대신하면 검색자가 찾는 답이 빠집니다(예: '모과차 효능' 글에 효능 섹션이 없으면 안 됩니다).",
       "며칠 기록·일주일 실험 같은 체험 서사로 답을 미루지 마세요. 경험은 답을 뒷받침하는 한 토막씩만 씁니다.",
     ] : []),
-    ...(relatedQueries.length ? [
+    ...(!homefeed && relatedQueries.length ? [
       "",
       "[연관 검색어 — 네이버 자동완성 실측]",
       relatedQueries.join(", "),
@@ -583,7 +592,9 @@ export function buildDraftUserPrompt(
       "<body>는 위 정확한 조립 도입으로 시작하고, 도입을 다시 쓰거나 덧붙이지 마세요. 첫 H2부터 이어지는 본문만 작성하세요."
     );
   }
-  if (guide) lines.push("", guide);
+  // 홈판 갈래는 검색 의도 중심의 카테고리 가이드 대신 홈판 글 계약을 준다.
+  if (homefeed) lines.push("", HOMEFEED_DRAFT_BRIEF, ...(homefeedCategoryAngle(topic.category) ? [`카테고리 각도: ${homefeedCategoryAngle(topic.category)}`] : []));
+  else if (guide) lines.push("", guide);
   if (editorialBrief) lines.push("", editorialBrief);
   lines.push(
     "",
@@ -592,6 +603,23 @@ export function buildDraftUserPrompt(
   );
   return lines.join("\n");
 }
+
+// 홈판 갈래 초안 지시(2026-11-27, docs/homefeed-research-2026-11-27.md). 수치는 홈판·건강판에 뜬 글 295건 실측:
+// 글자 수 중앙값 1,430자(홈판 베스트 1,230자) · 사진 한 장당 글 110~200자 · 소제목(인용구) 4~5개 · 대가성 문구 4%.
+export const HOMEFEED_DRAFT_BRIEF = [
+  "[홈판 글 계약 — 아래 내용이 시스템 지침의 일반 규칙과 다르면 이 계약을 따른다]",
+  "이 글은 검색해서 들어온 사람이 아니라 네이버 메인 홈판(추천 피드)에서 제목과 사진을 보고 누른 사람이 읽습니다. 급한 답을 찾는 독자가 아니라 궁금해서 누른 독자이고, 끝까지 읽게 만드는 것이 목표입니다.",
+  "- 분량: 본문 1,100~1,500자. 홈판에 뜬 글은 사진이 많고 글은 짧습니다. 늘어지면 떠납니다.",
+  "- 섹션: H2 하나에 요점 하나. 섹션마다 3~6줄로 짧게 씁니다. 사진이 섹션마다 붙으니 글로 길게 묘사하지 않습니다.",
+  "- 소제목: 목록형 글(○가지·순서)이면 '1. 의자에 앉아 다리 펴기'처럼 번호와 요점으로 씁니다. 그 밖에는 짧은 평서문이나 질문(질문형은 2개까지). 검색어를 늘어놓은 소제목은 쓰지 않습니다. 구조 계약의 '주제 핵심어 넣기'는 자연스러울 때만 따릅니다.",
+  "- 첫 H2에서 제목이 던진 궁금증의 실마리를 줍니다. 답을 맨 끝까지 미루지 않되, 뒤 섹션마다 새로 알게 되는 것이 하나씩 있어야 합니다.",
+  "- 내용의 뼈대: 의외의 사실이나 흔한 착각 → 왜 그런지 쉬운 비유로 → 오늘 바로 해볼 수 있는 한 가지. 횟수·시간·기간은 구체적인 숫자로 씁니다.",
+  "- 화자가 보이게 씁니다. 겪은 장면, 주변에서 들은 말, 해 보고 달라진 점을 섹션마다 한 줄씩 넣습니다(치료 효과 체험과 상품 후기는 쓰지 않는 규칙 그대로).",
+  "- 물건을 권하는 단락을 넣지 않습니다. 이 글에는 쇼핑 상품 카드가 붙지 않으니 '있으면 편한 물건·고를 기준' 섹션을 만들지 말고, 집에 있는 것(의자·수건·페트병)으로 할 수 있게 씁니다.",
+  "- 제목이 약속한 숫자·결과는 본문이 그대로 지킵니다(3가지면 3가지, 한 달이면 한 달 뒤 이야기).",
+  "- 태그는 중심 소재와 독자 상황(예: 50대운동, 집에서하는운동) 위주로 5~8개.",
+  "- 인사말, 마무리 직전 체크리스트, 맨 끝 질문 한 줄 규칙은 그대로 지킵니다.",
+].join("\n");
 
 function extractDraftJSON(text: string): DraftJSON {
   const pick = (tag: string) => text.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1].trim() ?? "";

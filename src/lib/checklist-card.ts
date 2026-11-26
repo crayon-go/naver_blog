@@ -100,9 +100,9 @@ export async function renderChecklistCard(items: readonly string[], options: { t
 export async function prepareChecklistCard(
   draftId: number,
   bodyMd: string,
-  options: { title: string; footer: string; accountKey?: string | null },
+  options: { title: string; footer: string; accountKey?: string | null; productSlots?: boolean },
 ): Promise<{ sectionIndex: number; filePath: string } | null> {
-  const checklist = checklistSection(bodyMd);
+  const checklist = checklistSection(bodyMd, { productSlots: options.productSlots });
   if (!checklist) return null;
   try {
     const theme = checklistCardTheme(options.accountKey);

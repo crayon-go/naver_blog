@@ -18,6 +18,7 @@ import {
   type Job,
 } from "./job-registry";
 import { bodyImageHeadings, splitBodyByHeadings } from "./markdown";
+import { draftUsesProductSlots } from "./content-track-store";
 import { logOperation } from "./operation-log";
 import { reviewCompletionIssues } from "./topic-state";
 import { generateImagesStreaming, type ImageContext } from "./thumbnails";
@@ -93,7 +94,7 @@ export function startImageGeneration(draftId: number, options: ImageGenerationOp
       status: "started",
       message: `이미지 생성 시작: ${draft.title}`,
       draftId,
-      detail: { sections: targetSections(draft.body_md).length },
+      detail: { sections: targetSections(draft.body_md, draftUsesProductSlots(draftId)).length },
     });
     await runImageJob(job, draftId, draft, existingPayload, options);
   })().catch((error) => {
@@ -167,13 +168,14 @@ function summarizeMarkdownForImage(md: string, maxLength = 360): string {
     .slice(0, maxLength);
 }
 
-function targetSections(bodyMd: string): { sectionIndex: number; heading: string; sectionSummary?: string }[] {
+// productSlots=false(홈판 갈래)면 상품 자리가 없어 모든 본문 소제목에 사진을 만든다.
+function targetSections(bodyMd: string, productSlots = true): { sectionIndex: number; heading: string; sectionSummary?: string }[] {
   const blocks = splitBodyByHeadings(bodyMd ?? "");
   const summaryByIndex = new Map<number, string>();
   for (const block of blocks) {
     if (block.sectionIndex >= 0) summaryByIndex.set(block.sectionIndex, summarizeMarkdownForImage(block.md, 320));
   }
-  const headings = bodyImageHeadings(bodyMd ?? "");
+  const headings = bodyImageHeadings(bodyMd ?? "", { productSlots });
   return [
     { sectionIndex: -1, heading: "" },
     ...headings.map((heading) => ({
@@ -199,7 +201,7 @@ async function runImageJob(
     category: draft.topic_category,
     bodySummary: summarizeMarkdownForImage(draft.body_md ?? "", 600),
   };
-  const sections = targetSections(draft.body_md);
+  const sections = targetSections(draft.body_md, draftUsesProductSlots(draftId));
   const images: BodyImage[] = [];
   let fatalMessage: string | undefined;
   job.meta.images = images;

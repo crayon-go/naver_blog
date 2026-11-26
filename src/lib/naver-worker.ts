@@ -19,6 +19,7 @@ import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-p
 import type { BodyImagesPayload } from "./db";
 import { selectRelatedPosts, recordRelatedLinkUsage } from "./related-posts";
 import { ensureDisclosureBanner } from "./disclosure-banner";
+import { trackOfSource, usesProductSlots } from "./content-track";
 import { backfillPostUrls } from "./post-url-backfill";
 import { logOperation } from "./operation-log";
 import { ensureNaverSession } from "./ensure-naver-session";
@@ -44,6 +45,8 @@ interface PendingItem {
   draft_tags: string;
   topic_id: number;
   topic_category: string;
+  // 글 갈래 표지(content-track.ts) — 홈판 갈래 글은 쇼핑 상품을 붙이지 않는다.
+  topic_source?: string | null;
   body_images_payload: string | null;
 }
 
@@ -108,7 +111,7 @@ export async function runScheduledRegistrations(
     .prepare(
       `SELECT ps.id as schedule_id, ps.draft_id, ps.scheduled_at,
               d.title as draft_title, d.body_md as draft_body_md, d.tags as draft_tags,
-              t.id as topic_id, t.category as topic_category,
+              t.id as topic_id, t.category as topic_category, t.topic_source as topic_source,
               dbi.payload as body_images_payload
        FROM publish_schedules ps
        JOIN drafts d ON d.id = ps.draft_id
@@ -204,8 +207,10 @@ export async function runScheduledRegistrations(
 
   // 쇼핑 상품 링크 1개(+예비) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
   // 쇼핑몰 쪽 문제로 못 가져온 글은 아래에서 상품 없이 올린다(그 글만 빠지고 배치는 계속).
-  const affiliate = services.prepareAffiliateLinks && registrable.length > 0 && !options.signal?.aborted
-    ? await services.prepareAffiliateLinks(registrable.map((it) => ({
+  // 홈판 갈래 글은 상품 카드·대가성 배너 없이 올린다(content-track.ts HOMEFEED_AFFILIATE) — 준비 대상에서 뺀다.
+  const productDrafts = registrable.filter((it) => usesProductSlots(trackOfSource(it.topic_source)));
+  const affiliate = services.prepareAffiliateLinks && productDrafts.length > 0 && !options.signal?.aborted
+    ? await services.prepareAffiliateLinks(productDrafts.map((it) => ({
       draftId: it.draft_id,
       title: it.draft_title,
       category: it.topic_category,
@@ -263,10 +268,11 @@ export async function runScheduledRegistrations(
       const bodyMd = it.draft_body_md ?? "";
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
-      const prepared = affiliate?.get(it.draft_id);
+      const productSlots = usesProductSlots(trackOfSource(it.topic_source));
+      const prepared = productSlots ? affiliate?.get(it.draft_id) : undefined;
       // 검색만 되면 상품은 늘 넣는다(affiliate-links.ts). 여기 오는 건 쇼핑몰(쿠팡파트너스) 쪽 문제(접속
       // 불가·차단·검색 실패)로 상품을 못 가져온 경우 — 그때는 상품 없이 글을 예정대로 올린다(2026-10-25 사용자 결정).
-      if (affiliate && !Array.isArray(prepared)) {
+      if (affiliate && productSlots && !Array.isArray(prepared)) {
         logOperation({
           kind: "publish",
           status: "warn",
@@ -289,7 +295,7 @@ export async function runScheduledRegistrations(
       const modeOf = (pick: AffiliatePick): AffiliateMode => (textUrls.has(pick.url) ? "text" : "card");
       let result!: Awaited<ReturnType<typeof services.publishToNaver>>;
       const checklistCard = await prepareChecklistCard(it.draft_id, bodyMd, {
-        title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(),
+        title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(), productSlots,
       });
       // 대가성 문구는 배너 이미지로(disclosure-banner.ts). 배너 때문에 실패하면 그 글은 글자 문구로 다시 넣는다 —
       // 문구 없이 올라가는 일은 없다(배너든 글자든 본문 검사가 확인한다).

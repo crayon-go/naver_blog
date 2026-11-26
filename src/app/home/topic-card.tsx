@@ -2,6 +2,7 @@ import { accountHref, useAccount } from "@/lib/account-client";
 import Link from "next/link";
 import { ExternalLink, Pencil, Sparkles, Square, X } from "lucide-react";
 import { cn, DIFFICULTY_LABELS } from "@/lib/utils";
+import { trackOfSource } from "@/lib/content-track";
 import { categoryStyle } from "./category-style";
 import { publishStepLabel } from "./publish-progress";
 import { formatScheduledAt } from "./topic-utils";
@@ -30,6 +31,8 @@ const STRATEGY_LABELS: Record<string, string> = {
 
 function sourceLabel(source: string | null): string {
   if (!source) return "추천";
+  // 홈판 갈래(content-track.ts) — 검색량 대신 네이버 메인 추천 피드에 오르는 유형으로 고른 주제.
+  if (trackOfSource(source) === "homefeed") return "홈판 유형";
   // 크리에이터 어드바이저 검색 유입 트렌드(11-17) — 원어 일치는 advisor, 트렌드에서 엮은 주제는 advisor-bridge.
   if (source.includes("advisor-bridge")) return "유입트렌드 엮음";
   if (source.includes("advisor")) return "유입트렌드";
@@ -139,6 +142,11 @@ export function TopicCard({
       )}
       {(topic.suggestion_score || topic.topic_intent || topic.topic_source || topic.topic_strategy) && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-zinc-500" title={topic.suggestion_reason ?? topic.competition_summary ?? undefined}>
+          {trackOfSource(topic.topic_source) === "homefeed" && (
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="홈판(네이버 메인 추천 피드) 유입을 노린 글 — 상품 카드 없이 사진을 더 많이 넣습니다">
+              홈판
+            </span>
+          )}
           {topic.suggestion_score != null && (
             <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
               추천 {topic.suggestion_score}

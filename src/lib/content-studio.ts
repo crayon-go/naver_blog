@@ -3,6 +3,7 @@ import { greeting } from "./blog-identity";
 import { josa } from "./korean-josa";
 import { isInformationalIntent } from "./topic-strategy";
 import { INTRO_ARCHETYPES, TITLE_ARCHETYPES } from "./topic-universe";
+import { SEARCH_FORM_TITLE_RE, VAGUE_TITLE_RE, homefeedTitleDevices, type ContentTrack } from "./content-track";
 
 // 클라이언트(편집 페이지)도 쓰는 순수 함수라 서버 전용 의존성이 없는 모듈에 둔다.
 export { extractBodyIntro } from "./body-intro";
@@ -83,6 +84,8 @@ export interface ContentStudioContext {
   experienceDetailAxes?: readonly string[];
   // 네이버 자동완성 연관 검색어(related-queries.ts). 제목이 키워드 하나 대신 검색어 묶음에 걸리게 한다.
   relatedQueries?: readonly string[];
+  // 글 갈래(content-track.ts). 홈판 갈래는 검색어 선두·연관 검색어 대신 피드에서 눌리는 제목 장치를 본다. 없으면 검색 갈래.
+  track?: ContentTrack;
   recentSnapshots: readonly RecentTitleIntroSnapshot[];
 }
 
@@ -510,9 +513,11 @@ export function scoreTitleCandidates(
     const coverage = keywordCoverage(candidate.text, context.primaryQuery);
     const similarity = maxSimilarity(candidate.text, context.recentSnapshots.map((item) => item.title));
     let score = 28;
-    score += addReason(reasons, entityPresent, 20, "entity");
+    // 홈판 제목은 소재 이름이 꼭 들어가지 않아도 된다 — 검색 갈래만큼 크게 주면 키워드를 박은 제목이 늘 이긴다.
+    const feedTrack = context.track === "homefeed";
+    score += addReason(reasons, entityPresent, feedTrack ? 8 : 20, "entity");
     if (coverage > 0) {
-      const keywordScore = Math.round(coverage * 14);
+      const keywordScore = Math.round(coverage * (feedTrack ? 6 : 14));
       score += keywordScore;
       reasons.push(`keyword token ${keywordScore >= 0 ? "+" : ""}${keywordScore}`);
     }
@@ -537,6 +542,19 @@ export function scoreTitleCandidates(
       reasons.push("scene not in topic -15");
       offTopic = true;
     }
+    const homefeed = context.track === "homefeed";
+    if (homefeed) {
+      // 홈판 제목(실측 중앙값 34자): 검색어로 시작할 필요가 없고, 숫자·대상·반전·결과 장치 한두 개가 눌리는 제목을 만든다.
+      score += addReason(reasons, length >= 22 && length <= 36, 6, "preferred length");
+      const devices = homefeedTitleDevices(candidate.text);
+      if (devices.length) {
+        const deviceScore = devices.length === 2 ? 12 : 8;
+        score += deviceScore;
+        reasons.push(`feed devices ${devices.join("+")} +${deviceScore}`);
+      }
+      if (SEARCH_FORM_TITLE_RE.test(candidate.text)) { score -= 20; reasons.push("search-form title -20"); }
+      if (VAGUE_TITLE_RE.test(candidate.text)) { score -= 10; reasons.push("vague pointer -10"); }
+    } else {
     score += addReason(reasons, length >= 18 && length <= 30, 6, "preferred length");
     // 네이버 검색은 제목 앞쪽 일치를 강하게 본다 — 키워드로 시작하는 제목을 우대한다.
     score += addReason(reasons, titleKey.startsWith(normalizedDuplicateKey(context.primaryQuery)), 6, "keyword first");
@@ -546,6 +564,7 @@ export function scoreTitleCandidates(
       const relatedScore = Math.min(8, relatedHit * 4);
       score += relatedScore;
       reasons.push(`related query +${relatedScore}`);
+    }
     }
     if (similarity >= 0.72) { score -= 26; reasons.push("recent similarity -26"); }
     else if (similarity >= 0.5) { score -= 14; reasons.push("recent similarity -14"); }
@@ -568,8 +587,13 @@ export function scoreTitleCandidates(
     // 무릎이 먼저 지쳤다면") — 쉼표로 끊은 제목이나 짧은 제목이 있으면 그쪽이 이기게 감점만 한다.
     const runOn = titleRunOn(candidate.text, context.primaryQuery);
     if (runOn) { score -= 10; reasons.push(`run-on title (${runOn}) -10`); }
-    if (length < 14 || length > 38) rejectionReasons.push("title length must be 14~38 characters");
-    if (!entityPresent) rejectionReasons.push("entity is required");
+    if (homefeed) {
+      // 홈판 제목은 조금 길어도 되고(75%가 42자 이하), 소재 이름이 그대로 들어가지 않아도 된다("50대, 버릴 생각 3가지").
+      if (length < 14 || length > 44) rejectionReasons.push("title length must be 14~44 characters");
+    } else {
+      if (length < 14 || length > 38) rejectionReasons.push("title length must be 14~38 characters");
+      if (!entityPresent) rejectionReasons.push("entity is required");
+    }
     if (OVERCLAIM.test(candidate.text)) rejectionReasons.push("overclaim");
     if (CLICKBAIT.test(candidate.text)) rejectionReasons.push("clickbait");
     if (MARKUP.test(candidate.text)) rejectionReasons.push("markdown/html");
@@ -586,6 +610,14 @@ export function scoreTitleCandidates(
 // 주제에서 벗어난 제목 중 최고점이 그대로 발행되기 때문에, 사람이 손대지 않아도 주제에 맞는 제목이 남게 한다.
 function repairOffTopicTitles(titles: StudioTitleCandidate[], context: ContentStudioContext): StudioTitleCandidate[] {
   const topicTitle = context.topicTitle?.replace(/\s+/g, " ").trim();
+  // 홈판 갈래의 주제 제목은 추천 단계에서 이미 홈판 제목으로 쓴 것이다 — 늘 후보로 넣어 고쳐 쓴 제목들과 겨루게 한다.
+  if (context.track === "homefeed" && topicTitle && !titles.some((title) => title.text.trim() === topicTitle)) {
+    const [own] = scoreTitleCandidates([{ id: "topic-title", text: topicTitle, archetype: context.assignedTitleArchetype }], context);
+    // 추천 단계에서 홈판 기준(장치·금지 소재·중복)을 통과한 제목이다.
+    own.score = Math.min(100, own.score + 6);
+    own.reasons.push("topic title candidate +6");
+    return [...titles, own];
+  }
   if (!topicTitle || titles.some((title) => !title.rejected && !title.offTopic)) return titles;
   const [repair] = scoreTitleCandidates([{ id: "topic-title", text: topicTitle, archetype: context.assignedTitleArchetype }], context);
   repair.reasons.push("topic title repair");
@@ -640,7 +672,7 @@ export function scoreIntroCandidates(
     score += addReason(reasons, leadLines >= 4 && leadLines <= 7, 10, "lead lines");
     // 1인칭 경험 가점(2026-11-04 경험 허용). 예전 경험 어휘 가점('기록'·'며칠')은 모든 글에 기록 숙제를 퍼뜨려
     // 되살리지 않고, 화자가 드러나는지만 본다. 정보성 의도는 정답 선행이 우선이라 끈다.
-    if (!isInformationalIntent(context.intent) && /(저는|제가|저도|저희|직접|해보니|써보니|먹어보니)/.test(candidate.lead)) {
+    if ((context.track === "homefeed" || !isInformationalIntent(context.intent)) && /(저는|제가|저도|저희|직접|해보니|써보니|먹어보니)/.test(candidate.lead)) {
       score += 6;
       reasons.push("first-person lead +6");
     }
@@ -656,8 +688,15 @@ export function scoreIntroCandidates(
     // selectContentStudio가 제목까지 fallback으로 갈아치우기 때문에 깡통 제목의 주범이었다.
     // SEO가 요구하는 건 "도입부에 키워드가 있다"까지이고 그건 lead가 담아도 동일하다. 반면 후크는
     // 홈피드 미리보기의 유일한 문장이라 클릭률을 좌우한다 — 두 역할을 한 문장에 겹치게 강제할 이유가 없다.
-    if (!blockEntityPresent && blockCoverage < 0.5) {
+    // 홈판 갈래 도입은 장면·이야기로 연다 — 소재 이름이 도입에 없다고 버리지 않는다(가점은 그대로).
+    if (context.track !== "homefeed" && !blockEntityPresent && blockCoverage < 0.5) {
       rejectionReasons.push("intro must contain the entity or at least half of the keyword tokens");
+    }
+    // 홈판 갈래: 장면으로 여는 도입은 후킹 문장을 lead 첫 줄에 그대로 다시 쓰기 쉽다(11-27 실측) —
+    // 대표 이미지·인사말을 사이에 두고 같은 문장이 두 번 나온다.
+    if (context.track === "homefeed") {
+      const firstLeadLine = candidate.lead.split("\n").find((line) => line.trim()) ?? "";
+      if (normalizedDuplicateKey(firstLeadLine) === normalizedDuplicateKey(candidate.hook)) rejectionReasons.push("lead repeats the hook");
     }
     if (leadLines < 4 || leadLines > 7) rejectionReasons.push("lead must have 4~7 nonempty lines");
     if (introForbidden().test(block)) rejectionReasons.push("intro contains greeting, H2, fence, or image syntax");

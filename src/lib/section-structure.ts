@@ -161,6 +161,9 @@ export function repairSectionHeadings(
   bodyMd: string,
   plan: SectionStructurePlan,
   topicWords: readonly string[],
+  // requireTopical=false(홈판 갈래): 핵심어가 든 소제목 2개를 채우려고 앞에 주제를 붙이지 않는다 —
+  // '1. 알림만 꺼도…' 같은 번호형 소제목 앞에 붙으면 '단톡방 피로, 2. 답장은…'이 된다(11-27 실측).
+  options: { requireTopical?: boolean } = {},
 ): { bodyMd: string; repaired: Array<{ from: string; to: string }> } {
   const templates = new Set([
     ...Object.values(PHASE_HEADINGS).map((heading) => headingKey(heading(plan.subject))),
@@ -181,7 +184,7 @@ export function repairSectionHeadings(
     to: templates.has(headingKey(item.heading)) && !hasTopicWord(item.heading) ? prefix(item.heading) : item.heading,
   }));
   let topical = next.filter((item) => hasTopicWord(item.to)).length;
-  const required = Math.min(2, next.length);
+  const required = options.requireTopical === false ? 0 : Math.min(2, next.length);
   for (const item of next) {
     if (topical >= required) break;
     if (hasTopicWord(item.to)) continue;

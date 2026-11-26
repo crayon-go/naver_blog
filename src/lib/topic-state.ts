@@ -1,5 +1,6 @@
 import { db, type BodyImagesPayload, type TopicStatus } from "./db";
 import { bodyImageHeadings } from "./markdown";
+import { trackOfSource, usesProductSlots } from "./content-track";
 import { dataPath } from "./data-path";
 import { imageGenerationEnabled } from "./image-mode";
 import fs from "node:fs";
@@ -38,7 +39,7 @@ export function canTransitionTopicStatus(from: TopicStatus, to: TopicStatus): bo
 export function reviewCompletionIssues(topicId: number): string[] {
   const row = db()
     .prepare(
-      `SELECT d.id AS draft_id, d.title, d.body_md, dbi.payload AS images_payload
+      `SELECT d.id AS draft_id, d.title, d.body_md, dbi.payload AS images_payload, t.topic_source
        FROM drafts d
        JOIN topics t ON t.id = d.topic_id
        LEFT JOIN draft_body_images dbi ON dbi.draft_id = d.id
@@ -52,6 +53,7 @@ export function reviewCompletionIssues(topicId: number): string[] {
         title: string | null;
         body_md: string | null;
         images_payload: string | null;
+        topic_source: string | null;
       }
     | undefined;
 
@@ -72,7 +74,7 @@ export function reviewCompletionIssues(topicId: number): string[] {
   if (!representative || representative.status !== "done" || !representative.imageUrl || !imageFileExists(representative.imageUrl, row.draft_id)) {
     issues.push("대표 이미지가 없습니다.");
   }
-  const expectedBodyImages = bodyImageHeadings(row.body_md ?? "");
+  const expectedBodyImages = bodyImageHeadings(row.body_md ?? "", { productSlots: usesProductSlots(trackOfSource(row.topic_source)) });
   const missingBodyImages = expectedBodyImages.filter((heading) => {
     const image = images.find((item) => item.sectionIndex === heading.sectionIndex);
     return !image || image.status !== "done" || !image.imageUrl ||

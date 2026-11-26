@@ -10,11 +10,14 @@ import { TOOLBAR_BUTTON, TOOLBAR_BUTTON_OUTLINE } from "./toolbar-button";
 // 일일 발행 수 (고정) 설정 컨트롤
 // =================================
 export const PUBLISH_COUNT_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+// 홈판 갈래 비율(%) — 하루 발행 중 홈판(네이버 메인 추천 피드) 유입을 노린 글의 몫.
+export const HOMEFEED_RATIO_OPTIONS = [0, 25, 50, 75, 100];
 
 export function PublishSettingsControl() {
   const [open, setOpen] = useState(false);
   const [count, setCount] = useState(3);
   const [headed, setHeaded] = useState(false);
+  const [homefeedRatio, setHomefeedRatio] = useState(50);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,17 +26,18 @@ export function PublishSettingsControl() {
   useEffect(() => {
     apiFetch("/api/settings")
       .then(async (r) => {
-        const s = (await r.json().catch(() => ({}))) as { daily_publish_count?: number; publish_headed?: boolean; error?: string };
+        const s = (await r.json().catch(() => ({}))) as { daily_publish_count?: number; publish_headed?: boolean; homefeed_ratio?: number; error?: string };
         if (!r.ok || !Number.isInteger(s.daily_publish_count)) throw new Error(s.error ?? `HTTP ${r.status}`);
         setCount(s.daily_publish_count as number);
         setHeaded(Boolean(s.publish_headed));
+        if (Number.isInteger(s.homefeed_ratio)) setHomefeedRatio(s.homefeed_ratio as number);
         setLoaded(true);
       })
       .catch((err) => setError(`설정을 불러오지 못했습니다: ${err instanceof Error ? err.message : String(err)}`));
   }, []);
 
   // 화면 값을 먼저 바꾸고, 저장이 실패하면 이전 값으로 되돌린다.
-  async function save(next: { daily_publish_count?: number; publish_headed?: boolean }, rollback: () => void) {
+  async function save(next: { daily_publish_count?: number; publish_headed?: boolean; homefeed_ratio?: number }, rollback: () => void) {
     setSaving(true);
     setError(null);
     try {
@@ -59,6 +63,12 @@ export function PublishSettingsControl() {
     const previous = count;
     setCount(c);
     save({ daily_publish_count: c }, () => setCount(previous));
+  }
+
+  function updateHomefeedRatio(nextRatio: number) {
+    const previous = homefeedRatio;
+    setHomefeedRatio(nextRatio);
+    save({ homefeed_ratio: nextRatio }, () => setHomefeedRatio(previous));
   }
 
   function updateHeaded(nextHeaded: boolean) {
@@ -108,6 +118,35 @@ export function PublishSettingsControl() {
                 {n}
               </button>
             ))}
+          </div>
+          <div className="mt-3 rounded-md border border-zinc-200 p-2 dark:border-zinc-800">
+            <div className="flex items-baseline justify-between">
+              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-200">홈판 글 비율</span>
+              <span className="text-[11px] tabular-nums text-zinc-500">
+                하루 {count}건 중 약 {Math.round((count * homefeedRatio) / 100)}건
+              </span>
+            </div>
+            <div className="mt-1.5 flex gap-1.5">
+              {HOMEFEED_RATIO_OPTIONS.map((ratio) => (
+                <button
+                  key={ratio}
+                  onClick={() => updateHomefeedRatio(ratio)}
+                  disabled={saving || !loaded}
+                  className={cn(
+                    "h-7 flex-1 rounded-md border text-xs tabular-nums transition-colors disabled:opacity-50",
+                    ratio === homefeedRatio
+                      ? "border-amber-600 bg-amber-500 text-white"
+                      : "border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  )}
+                >
+                  {ratio}%
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[12px] leading-snug text-zinc-500">
+              네이버 메인 추천 피드에 오르는 유형으로 쓰는 글의 몫입니다. 나머지는 검색 유입용 글입니다.
+              홈판 글은 상품 카드 없이 사진을 더 넣습니다.
+            </p>
           </div>
           <label className="mt-3 flex items-start gap-2 rounded-md border border-zinc-200 p-2 text-xs dark:border-zinc-800">
             <input

@@ -60,6 +60,15 @@ import { loadRecentDiversityProfile } from "@/lib/topic-diversity-store";
 import { collectPeerTopics } from "@/lib/peer-topics";
 import { activeEditorialFocus, focusSuggestionInstructions, isEditorialFocusTopic, selectEditorialFocus } from "@/lib/editorial-focus";
 import { topicDemandTier, supplementTopicPool } from "@/lib/topic-demand-policy";
+import {
+  HOMEFEED_EXCLUDED_CATEGORIES,
+  allocateHomefeedCounts,
+  homefeedShare,
+  isContentTrack,
+  splitAllocationByTrack,
+} from "@/lib/content-track";
+import { homefeedRatio, homefeedTrackReady, recentTopicCountsByCategoryForTrack, recentTrackCounts } from "@/lib/content-track-store";
+import { runHomefeedSuggest } from "@/lib/homefeed-suggest-run";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
 
@@ -1064,4 +1073,145 @@ function pick(s: string, tag: string): string {
   return m ? m[1].trim() : "";
 }
 
-export const POST = withAccount(handlePOST);
+// ─────────────────────────────────────────────────────────────────────────────
+// 글 갈래 나누기(2026-11-27) — 요청한 수량을 검색 갈래와 홈판 갈래로 나눈다(content-track.ts).
+// 검색 갈래 몫은 위 handlePOST가 예전 그대로 처리하고, 홈판 갈래 몫은 homefeed-suggest-run.ts가 따로 만든다
+// (검색량·경쟁도 검사 없이 홈판 지침으로). 수량이 정해진 요청(자동 운전의 total, 새 글 준비의 counts)만 나눈다 —
+// 그 밖의 요청과 형식이 틀린 요청은 handlePOST가 예전처럼 답한다.
+// ─────────────────────────────────────────────────────────────────────────────
+
+type TrackedBody = SuggestRequest & { track?: unknown };
+
+function validAvoidKeywords(body: TrackedBody): boolean {
+  if (!("avoidKeywords" in body)) return true;
+  const list = body.avoidKeywords;
+  return Array.isArray(list) && list.length <= MAX_AVOID_KEYWORDS &&
+    list.every((kw) => typeof kw === "string" && kw.trim().length > 0 && kw.length <= 60);
+}
+
+// handlePOST의 검증을 통과할 total 요청인지 — 통과하지 못할 요청은 나누지 않고 그대로 넘겨 400을 받게 한다.
+function splittableTotal(body: TrackedBody): number | null {
+  if (!("total" in body) || "count" in body || "category" in body || "counts" in body) return null;
+  const total = body.total;
+  if (typeof total !== "number" || !Number.isInteger(total) || total < 1 || total > 10) return null;
+  if ("excludeCategories" in body) {
+    const list = body.excludeCategories;
+    if (!Array.isArray(list) || !list.every((cat) => typeof cat === "string" && SUGGEST_CATEGORIES.includes(cat))) return null;
+  }
+  return validAvoidKeywords(body) ? total : null;
+}
+
+function splittableCounts(body: TrackedBody): Record<string, number> | null {
+  if (!("counts" in body) || "total" in body || "count" in body || "category" in body || "excludeCategories" in body) return null;
+  const counts = body.counts;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts)) return null;
+  const entries = Object.entries(counts);
+  if (!entries.every(([cat, n]) => SUGGEST_CATEGORIES.includes(cat) && Number.isInteger(n) && n >= 0 && n <= 10)) return null;
+  if (!entries.some(([, n]) => n > 0)) return null;
+  return validAvoidKeywords(body) ? counts : null;
+}
+
+function searchRequest(req: Request, body: Record<string, unknown>): Request {
+  // 본문을 바꿔 넣으므로 원래 요청의 길이 헤더는 가져가지 않는다.
+  const headers = new Headers(req.headers);
+  headers.delete("content-length");
+  return new Request(req.url, { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+async function handleTrackedPOST(req: Request) {
+  const raw: unknown = await req.clone().json().catch(() => null);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return handlePOST(req);
+  const body = raw as TrackedBody;
+  if ("track" in body && !isContentTrack(body.track)) {
+    return NextResponse.json({ error: "track은 search 또는 homefeed여야 합니다." }, { status: 400 });
+  }
+  const { track: requestedTrack, ...plain } = body;
+  const total = splittableTotal(body);
+  const counts = total === null ? splittableCounts(body) : null;
+  // 나눌 수 없는 요청은 예전 경로 그대로(track 값만 떼고 넘긴다).
+  if (total === null && counts === null) {
+    return handlePOST("track" in body ? searchRequest(req, plain) : req);
+  }
+
+  // 갈래를 직접 지정한 요청은 그대로 따르고, 그 밖에는 계정 설정 비율로 나눈다. 단 서버가 갈래를 아는 코드로
+  // 기동하기 전(재시작 전)에는 나누지 않는다 — content-track-store.ts homefeedTrackReady.
+  const ratio = requestedTrack === "homefeed" ? 100 : requestedTrack === "search" || !homefeedTrackReady() ? 0 : homefeedRatio();
+  const recent = recentTrackCounts(7);
+  let searchBody: Record<string, unknown> | null;
+  let homefeedAllocation: Record<string, number>;
+  if (total !== null) {
+    const excluded = [...new Set([...HOMEFEED_EXCLUDED_CATEGORIES, ...(body.excludeCategories ?? [])])];
+    const eligible = SUGGEST_CATEGORIES.filter((cat) => !excluded.includes(cat));
+    const share = eligible.length > 0 ? homefeedShare(total, ratio, recent) : 0;
+    homefeedAllocation = allocateHomefeedCounts(SUGGEST_CATEGORIES, share, recentTopicCountsByCategoryForTrack(14, "homefeed"), excluded);
+    searchBody = total - share > 0 ? { ...plain, total: total - share } : null;
+  } else {
+    const split = splitAllocationByTrack(counts!, ratio, recent);
+    homefeedAllocation = split.homefeed;
+    const searchCounts = Object.fromEntries(Object.entries(split.search).filter(([, n]) => n > 0));
+    searchBody = Object.keys(searchCounts).length > 0 ? { ...plain, counts: searchCounts } : null;
+  }
+  const homefeedTotal = Object.values(homefeedAllocation).reduce((sum, n) => sum + n, 0);
+  // 홈판 몫이 없으면 예전과 완전히 같은 경로다.
+  if (homefeedTotal === 0) return handlePOST(searchRequest(req, plain));
+
+  // 두 갈래를 나란히 돌린다 — 모델 호출이 각각 2~3분이라 차례로 돌리면 자동 운전의 자기 호출 상한(6분)에 걸린다.
+  // 같은 회차에 서로 겹치는 주제는 홈판 갈래가 저장 직전에 한 번 더 대조해 뺀다(homefeed-suggest-run.ts).
+  type HomefeedResult = Awaited<ReturnType<typeof runHomefeedSuggest>>;
+  const [searchOutcome, homefeedOutcome] = await Promise.all([
+    (async (): Promise<{ result: Record<string, unknown> | null; error: string | null }> => {
+      if (!searchBody) return { result: null, error: null };
+      try {
+        const response = await handlePOST(searchRequest(req, searchBody));
+        const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+        return response.ok
+          ? { result: json, error: null }
+          : { result: null, error: typeof json.error === "string" ? json.error : `HTTP ${response.status}` };
+      } catch (err) {
+        return { result: null, error: err instanceof Error ? err.message : String(err) };
+      }
+    })(),
+    (async (): Promise<{ result: HomefeedResult | null; error: string | null }> => {
+      try {
+        return { result: await runHomefeedSuggest({ allocation: homefeedAllocation, avoidKeywords: body.avoidKeywords ?? [], now: new Date() }), error: null };
+      } catch (err) {
+        return { result: null, error: err instanceof Error ? err.message : String(err) };
+      }
+    })(),
+  ]);
+  const search = searchOutcome.result;
+  const searchError = searchOutcome.error;
+  const homefeed = homefeedOutcome.result;
+  const homefeedError = homefeedOutcome.error;
+  if (!homefeed && !search) {
+    return NextResponse.json({ error: [searchError, homefeedError].filter(Boolean).join(" / ") || "추천 실패" }, { status: 500 });
+  }
+
+  const searchAllocation = (search?.allocation ?? {}) as Record<string, number>;
+  const allocation: Record<string, number> = { ...searchAllocation };
+  for (const [cat, n] of Object.entries(homefeed?.allocation ?? homefeedAllocation)) allocation[cat] = (allocation[cat] ?? 0) + n;
+  const added = Number(search?.added ?? 0) + (homefeed?.added ?? 0);
+  const { skipped: searchSkipped, ...searchRest } = search ?? {};
+  return NextResponse.json({
+    ...searchRest,
+    added,
+    ids: [...((search?.ids ?? []) as number[]), ...(homefeed?.ids ?? [])],
+    allocation,
+    dedupeRejected: [...((search?.dedupeRejected ?? []) as unknown[]), ...(homefeed?.dedupeRejected ?? [])],
+    ...(added === 0 && (searchSkipped || homefeed?.skipped) ? { skipped: searchSkipped ?? homefeed?.skipped } : {}),
+    tracks: {
+      ratio,
+      search: { requested: searchBody ? (searchBody.total ?? searchBody.counts) : 0, added: Number(search?.added ?? 0), error: searchError },
+      homefeed: {
+        allocation: homefeedAllocation,
+        added: homefeed?.added ?? 0,
+        usage: homefeed?.usage ?? null,
+        portfolio: homefeed?.portfolio ?? {},
+        sources: homefeed?.sources ?? null,
+        error: homefeedError,
+      },
+    },
+  });
+}
+
+export const POST = withAccount(handleTrackedPOST);

@@ -2,6 +2,7 @@ import { withAccount } from "@/lib/account-route";
 import { NextResponse } from "next/server";
 import { db, type BodyImagesPayload } from "@/lib/db";
 import { bodyImageHeadings } from "@/lib/markdown";
+import { draftUsesProductSlots } from "@/lib/content-track-store";
 import { previewSchedules } from "@/lib/scheduler";
 import { resolveNaverCategoryNo } from "@/lib/naver-categories";
 import { ensureNaverSession } from "@/lib/ensure-naver-session";
@@ -208,7 +209,7 @@ async function runPreflight(lease: NaverOperationLease) {
       };
     }
 
-    const image = inspectImages(draft.body_md ?? "", draft.body_images_payload);
+    const image = inspectImages(draft.body_md ?? "", draft.body_images_payload, draftUsesProductSlots(draft.draft_id));
     return {
       draft_id: draft.draft_id,
       topic_id: draft.topic_id,
@@ -276,8 +277,8 @@ async function runPreflight(lease: NaverOperationLease) {
   });
 }
 
-function inspectImages(bodyMd: string, payload: string | null) {
-  const headings = bodyImageHeadings(bodyMd);
+function inspectImages(bodyMd: string, payload: string | null, productSlots = true) {
+  const headings = bodyImageHeadings(bodyMd, { productSlots });
   const expectedBody = headings.length;
   let images: BodyImagesPayload["images"] = [];
   if (payload) {

@@ -40,6 +40,8 @@ import { currentAccountKey, forEachAccount } from "./account-context";
 import { RUN_TRIGGER_HEADER, currentRunTrigger } from "./run-trigger";
 import { beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPublishingGoals } from "./publishing-goals";
 import { refreshAdvisorTrendsIfStale } from "./advisor-trends";
+import { refreshHomefeedTrendsIfStale } from "./homefeed-collect";
+import { homefeedRatio, homefeedTrackReady, markHomefeedTrackReady } from "./content-track-store";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -590,6 +592,9 @@ export function startAutopilotTicker() {
   }, 60_000);
   timer.unref?.();
   globalThis.__autopilotTimer__ = timer;
+  // 이 버전의 자동 운전이 실제로 돌기 시작했을 때만 글 갈래(검색·홈판) 나누기를 켠다. 옛 ticker가 떠 있는 서버에서는
+  // 위 가드에서 돌아가므로 켜지지 않는다 — 초안·이미지·발행까지 갈래를 아는 코드여야 한다(content-track-store.ts).
+  markHomefeedTrackReady();
   console.log("[autopilot] 자동 운전 ticker 시작 (1분 간격)");
 }
 
@@ -704,6 +709,8 @@ interface AutopilotServices {
   pauseBeforeSuggestRetry?: () => Promise<void>;
   /** 추천 직전 어드바이저 트렌드 갱신 — 기본은 refreshAdvisorTrendsIfStale, 테스트는 생략(네이버 접속 없음). */
   refreshAdvisorTrends?: () => Promise<{ status: string; message: string }>;
+  /** 추천 직전 홈판 제목 갱신(비로그인) — 기본은 refreshHomefeedTrendsIfStale, 테스트는 생략(브라우저를 띄우지 않음). */
+  refreshHomefeedTrends?: () => Promise<{ status: string; message: string }>;
 }
 
 // 추천이 오류로 끝나면(Bedrock 503 등 일시 장애) 이만큼 쉬고 남은 재시도 횟수 안에서 다시 부른다.
@@ -809,6 +816,20 @@ export async function runAutopilotOnce(services: AutopilotServices = {
           }
         } catch (err) {
           logOperation({ kind: "publish", status: "warn", message: `트렌드 수집 오류(추천은 계속): ${err instanceof Error ? err.message : String(err)}` });
+        }
+      }
+      // 홈판 갈래를 쓰는 계정이면 지금 홈판·주제판에 떠 있는 제목도 받아 둔다(하루 한 번, 계정 공용, 로그인 없이 —
+      // homefeed-collect.ts). 실패·건너뜀은 추천을 막지 않는다 — 지난 스냅샷이나 제목 자료 없이 추천한다.
+      const refreshHomefeed = services.refreshHomefeedTrends ??
+        (process.env.NODE_ENV === "test" ? null : () => refreshHomefeedTrendsIfStale(currentAccountKey()));
+      if (refreshHomefeed && shortCount(shortfall()) > 0 && !stopRequested() && homefeedTrackReady() && homefeedRatio() > 0) {
+        try {
+          const homefeed = await refreshHomefeed();
+          if (homefeed.status !== "fresh") {
+            logOperation({ kind: "publish", status: homefeed.status === "failed" ? "warn" : "progress", message: homefeed.message });
+          }
+        } catch (err) {
+          logOperation({ kind: "publish", status: "warn", message: `홈판 제목 수집 오류(추천은 계속): ${err instanceof Error ? err.message : String(err)}` });
         }
       }
       for (let attempt = 1; attempt <= 4; attempt++) {
@@ -1172,19 +1193,25 @@ async function runSuggest(
     usage?: Record<string, unknown>;
     demandPolicy?: { preferred: number; reserve: number; supplemented: number };
     sources?: { trends_count: number; trend_errors: { source: string; message: string }[] };
+    // 글 갈래별 결과(content-track.ts) — 홈판 몫이 없던 회차에는 없다.
+    tracks?: { ratio: number; search: { added: number; error: string | null }; homefeed: { added: number; error: string | null } & Record<string, unknown> };
   };
   const added = data.added ?? 0;
+  const trackNote = data.tracks
+    ? ` (검색 ${data.tracks.search.added} · 홈판 ${data.tracks.homefeed.added}${data.tracks.search.error ? ` · 검색 갈래 오류: ${data.tracks.search.error}` : ""}${data.tracks.homefeed.error ? ` · 홈판 갈래 오류: ${data.tracks.homefeed.error}` : ""})`
+    : "";
   const excludedNote = (excludeCategories.length ? ` (앞 회차 전량 탈락 제외: ${excludeCategories.map(shortCategory).join(", ")})` : "") +
     (avoidKeywords.length ? ` (앞 회차 탈락 키워드 ${avoidKeywords.length}개 회피 요청)` : "");
   logOperation({
     kind: "publish",
     status: "progress",
     // 0개일 때 사유를 남긴다 — 종전엔 "0개 추가"만 남아 배분 교착이 며칠간 보이지 않았다(2026-09-02).
-    message: `자동 추천 완료: ${added}개 토픽 추가${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}${excludedNote}`,
+    message: `자동 추천 완료: ${added}개 토픽 추가${trackNote}${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}${excludedNote}`,
     // 탈락 후보의 키워드·사유·검색량 — 0건 회차를 건수만으로는 진단할 수 없었다(10-06은 캐시에서 거꾸로 복원).
     detail: {
       allocation: data.allocation ?? null,
       usage: data.usage ?? null,
+      tracks: data.tracks ?? null,
       demandPolicy: data.demandPolicy ?? null,
       sources: data.sources ?? null,
       excludeCategories,

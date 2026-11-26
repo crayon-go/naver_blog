@@ -143,6 +143,9 @@ export const STRUCTURE_ARCHETYPES: readonly StructureArchetype[] = STRUCTURE_NAM
   imageForEveryNonClosingH2: true,
 }));
 
+export const HOMEFEED_STRUCTURE_ARCHETYPES: readonly StructureArchetype[] =
+  STRUCTURE_ARCHETYPES.filter((archetype) => archetype.h2Count === 5 || archetype.h2Count === 6);
+
 const QUERY_MODIFIERS = [
   "효능", "효과", "부작용", "복용 시간", "복용시간", "먹는 법", "먹는법", "사용법", "추천", "후기", "리뷰",
   "원인", "이유", "방법", "가격", "비교", "주의", "주의사항", "보관 방법", "보관방법", "보관법", "관리법",
@@ -381,6 +384,8 @@ export function buildTopicBlueprint(input: {
   cluster?: string | null;
   rationale?: string | null;
   recentArchetypes?: readonly (string | { id?: string; label?: string })[];
+  // 글 갈래(content-track.ts). 홈판 갈래는 소제목 5~6개 구조만 쓰고(사진 5장 이상), 도입은 정답 선행 틀로 묶지 않는다.
+  track?: "search" | "homefeed";
 }): TopicBlueprintShadow {
   const entitySeed = input.cluster?.trim() || input.keyword?.trim() || input.title.trim();
   const entity = discoverEntities([{ text: entitySeed, source: "blueprint", category: input.category }])[0] ?? {
@@ -400,9 +405,12 @@ export function buildTopicBlueprint(input: {
   const experienceArchetype = stablePick(EXPERIENCE_ARCHETYPES, `${seed}:experience`, recent, String);
   const titleArchetype = stablePick(TITLE_ARCHETYPES, `${seed}:title`, recent, String);
   // 정보성 의도는 정답 선행과 결합되는 인트로 틀만 쓴다 — 서사형 틀은 체험 일기 도입을 유도한다.
-  const introPool = isInformationalIntent(input.intent) ? ANSWER_FIRST_INTRO_ARCHETYPES : INTRO_ARCHETYPES;
+  const homefeed = input.track === "homefeed";
+  const introPool = !homefeed && isInformationalIntent(input.intent) ? ANSWER_FIRST_INTRO_ARCHETYPES : INTRO_ARCHETYPES;
   const introArchetype = stablePick(introPool, `${seed}:intro`, recent, String);
-  const structureArchetype = stablePick(STRUCTURE_ARCHETYPES, `${seed}:structure`, recent, (item) => item.id);
+  // 홈판 글은 소제목마다 사진이 붙는다 — 소제목 5~6개면 대표 이미지까지 5~6장(홈판에 뜬 글의 95%가 5장 이상).
+  const structurePool = homefeed ? HOMEFEED_STRUCTURE_ARCHETYPES : STRUCTURE_ARCHETYPES;
+  const structureArchetype = stablePick(structurePool, `${seed}:structure`, recent, (item) => item.id);
   return {
     schemaVersion: 1,
     primaryQuery: input.keyword?.trim() || input.title.trim(),

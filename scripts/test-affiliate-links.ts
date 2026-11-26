@@ -354,6 +354,43 @@ test("text mode pastes lead + text link inside their sections' HTML, never in th
   assert.match(escaped.map((block) => block.html).join(""), /&lt;b&gt;&quot;특가&quot;&lt;\/b&gt; 상품 보러가기/);
 });
 
+test("home feed posts are published without products or disclosure; search posts in the same batch keep theirs", async () => {
+  setImageGenerationEnabled(false);
+  const conn = db();
+  const before = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
+  const ids = ["homefeed", "autocomplete"].map((source, n) => {
+    const topicId = Number(conn.prepare("INSERT INTO topics (title, category, status, topic_source) VALUES (?, 'test', 'scheduled', ?)").run(`갈래${n}`, source).lastInsertRowid);
+    const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, ?, ?, '[]')").run(topicId, `갈래글${n}`, md).lastInsertRowid);
+    conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', 'pending')")
+      .run(draftId, new Date(Date.now() + (n + 30) * 3_600_000).toISOString());
+    return draftId;
+  });
+  const asked: number[][] = [];
+  const published = new Map<string, { bodyBlocks?: { html: string }[]; affiliateCards?: unknown[]; verifyBody?: { disclosure?: string; leads?: string[] } }>();
+  const summary = await runScheduledRegistrations({}, {}, {
+    async publishToNaver(input) { published.set(input.title, input); return { ok: true as const, lastStep: "offline" }; },
+    async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
+    async ensureNaverSession() { return { ok: true as const, message: "offline", reloggedIn: false }; },
+    resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
+    async prepareAffiliateLinks(drafts) {
+      asked.push(drafts.map((draft) => draft.draftId));
+      return new Map<number, AffiliatePick[] | Error>(drafts.map((draft) => [draft.draftId, picks]));
+    },
+  });
+  assert.equal(summary.success, 2);
+  assert.deepEqual(asked, [[ids[1]]], "products are prepared only for the search-track draft");
+  const feed = published.get("갈래글0")!;
+  assert.equal(feed.affiliateCards, undefined);
+  assert.equal(feed.verifyBody?.disclosure, undefined);
+  assert.ok(!feed.bodyBlocks?.some((block) => block.html.includes(AFFILIATE_DISCLOSURE)));
+  const search = published.get("갈래글1")!;
+  assert.equal(search.affiliateCards?.length, picks.length);
+  assert.equal(search.verifyBody?.disclosure, AFFILIATE_DISCLOSURE);
+  // 홈판 글에 상품이 없는 것은 실패가 아니다 — '상품 없이 등록' 경고를 남기지 않는다.
+  const warned = conn.prepare("SELECT COUNT(*) AS n FROM operation_logs WHERE id > ? AND draft_id = ? AND status = 'warn'").get(before, ids[0]) as { n: number };
+  assert.equal(warned.n, 0);
+});
+
 test("when Brand Connect fails, the post is still published without products; the rest get links", async () => {
   setImageGenerationEnabled(false);
   const conn = db();
