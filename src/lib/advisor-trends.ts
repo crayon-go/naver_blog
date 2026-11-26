@@ -111,7 +111,7 @@ export type AdvisorRefreshResult =
  * 오늘 받은 스냅샷이 없으면 한 번 받는다. 자동 운전의 주제 추천 직전에 부른다.
  * 오늘 이미 받았거나(다른 계정이 받았어도) 오늘 시도가 상한에 닿았으면 접속하지 않는다.
  */
-export async function refreshAdvisorTrendsIfStale(now: Date = new Date()): Promise<AdvisorRefreshResult> {
+export async function refreshAdvisorTrendsIfStale(now: Date = new Date(), hooks: AdvisorFetchHooks = {}): Promise<AdvisorRefreshResult> {
   const today = kstDate(now);
   const file = readFile();
   if (file.snapshot && kstDate(new Date(file.snapshot.fetchedAt)) === today) {
@@ -122,7 +122,7 @@ export async function refreshAdvisorTrendsIfStale(now: Date = new Date()): Promi
     return { status: "skipped", snapshot: loadAdvisorTrends(now), message: `오늘 트렌드 수집을 이미 ${attempts.count}번 시도해 건너뜀(마지막 오류: ${attempts.lastError ?? "없음"})` };
   }
   try {
-    const snapshot = await runNaverOperation("advisor-trends", "어드바이저 트렌드 확인", () => fetchAdvisorTrends());
+    const snapshot = await runNaverOperation("advisor-trends", "어드바이저 트렌드 확인", () => fetchAdvisorTrends(hooks));
     writeFile({ snapshot, attempts: { ...attempts, count: attempts.count + 1, lastError: null, lastAttemptAt: new Date().toISOString() } });
     return { status: "fetched", snapshot, message: advisorSnapshotSummary(snapshot) };
   } catch (error) {
@@ -203,7 +203,15 @@ export function absorbAdvisorResponse(state: HarvestState, apiPath: string, body
 
 // ── 화면 수집 ─────────────────────────────────────────────────────────────────
 
-async function fetchAdvisorTrends(): Promise<AdvisorTrendSnapshot> {
+/** 조사·점검용 훅 — 평소 수집은 넘기지 않는다. */
+export interface AdvisorFetchHooks {
+  /** 화면이 받은 트렌드 응답 원문(경로+쿼리, 본문). */
+  onResponse?: (pathAndQuery: string, body: unknown) => void;
+  /** '메인 유입 트렌드' 탭을 연 직후. */
+  afterMainTab?: (page: Page) => Promise<void>;
+}
+
+async function fetchAdvisorTrends(hooks: AdvisorFetchHooks = {}): Promise<AdvisorTrendSnapshot> {
   const account = currentAccount();
   const session = sessionPath("naver.json");
   if (!fs.existsSync(session)) throw new Error(`네이버 세션 없음: ${session}`);
@@ -217,7 +225,10 @@ async function fetchAdvisorTrends(): Promise<AdvisorTrendSnapshot> {
     page.on("response", (res: Response) => {
       const url = res.url();
       if (!url.includes("/api/v6/trend/") || res.status() !== 200) return;
-      pending.push(res.json().then((body) => absorbAdvisorResponse(state, new URL(url).pathname, body)).catch(() => {}));
+      pending.push(res.json().then((body) => {
+        absorbAdvisorResponse(state, new URL(url).pathname, body);
+        hooks.onResponse?.(url.slice(url.indexOf("/api/")), body);
+      }).catch(() => {}));
     });
 
     await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded", timeout: 45_000 });
@@ -251,6 +262,7 @@ async function fetchAdvisorTrends(): Promise<AdvisorTrendSnapshot> {
       await mainTab.click().catch(() => {});
       await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
       await page.waitForTimeout(2000);
+      await hooks.afterMainTab?.(page).catch(() => {});
     }
     await Promise.allSettled(pending);
 
