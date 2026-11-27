@@ -187,7 +187,7 @@ export async function runHomefeedSuggest(input: {
       rejected.push({ title: suggestion.title, keyword: suggestion.keyword, category: suggestion.category, against: "(카테고리)", reason: `요청하지 않은 카테고리: ${suggestion.category}` });
       continue;
     }
-    const refusal = homefeedRejection(suggestion.title, suggestion.keyword);
+    const refusal = homefeedRejection(suggestion.title, suggestion.keyword, category);
     if (refusal) {
       rejected.push({ title: suggestion.title, keyword: suggestion.keyword, category, against: "(홈판 기준)", reason: refusal });
       continue;

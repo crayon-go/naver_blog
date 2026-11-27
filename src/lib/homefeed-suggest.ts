@@ -4,7 +4,7 @@
 // 대신 실제로 피드에 오르는 유형(한 가지 행동과 결과 · 오해와 반전 · 생활 장면의 질문 · 중년의 삶과 관계 ·
 // 살림의 발견 · 지금 철의 이야기)에서 고르고, 제목이 그 유형의 장치를 갖췄는지를 점수로 본다.
 
-import { categoryTheme } from "./anthropic";
+import { REFERENCE_CATEGORIES, categoryTheme } from "./anthropic";
 import type { AdvisorTrendItem, AdvisorTrendSnapshot } from "./advisor-trends";
 import { HOMEFEED_SOURCE, SEARCH_FORM_TITLE_RE, VAGUE_TITLE_RE, homefeedCategoryAngle, homefeedTitleDevices } from "./content-track";
 import { homefeedPromptLines, type HomefeedTrendSnapshot } from "./homefeed-trends";
@@ -36,7 +36,7 @@ export function homefeedSuggestionSystem(blogName: string): string {
 ## 쓰지 않는 것
 - "○○ 효능 부작용 먹는 법" 같은 검색형 나열 주제(검색 갈래가 따로 씁니다).
 - 연예인·드라마·사건, 주식·부동산, 특정 매장·브랜드 장보기 후기, 여행·맛집, 투병 일기. 직접 겪거나 사 본 사람만 쓸 수 있는 글입니다.
-- 연금·건강보험료·지원금처럼 금액과 기준이 해마다 바뀌는 제도 글. 틀리면 독자가 손해를 봅니다.
+- 연금·건강보험료·지원금처럼 금액과 기준이 해마다 바뀌는 제도 글은 "노후 준비" 카테고리가 요청에 있을 때 그 카테고리로만 냅니다. 다른 카테고리에는 내지 않습니다. 제목에 지어낸 금액·날짜를 넣지 않습니다.
 - 병이 낫는다·수치가 내려간다는 약속, 공포를 키우는 주제("○○하면 암 걸린다"), 우울·상실이 중심인 주제.
 - "이것·이거"로 답을 숨기는 제목, "충격·경악·절대" 같은 낚시.
 
@@ -163,10 +163,16 @@ const SYSTEM_RULE_RE = /연금|건보료|건강보험료|피부양자|지원금|
 const NOT_OURS_RE = /코스트코|트레이더스|다이소|이케아|주가|주식|ETF|아파트값|드라마|여배우|아이돌|마운자로|위고비|항암|투병/;
 
 /** 홈판 갈래로 받을 수 없는 후보면 사유, 받을 수 있으면 null. */
-export function homefeedRejection(title: string, keyword: string | null | undefined): string | null {
+// 노후 준비 카테고리 제목에 쓰지 않는 공포·분노 유발 표현(홈판 경제 글에 흔하지만 따라 하지 않는다).
+const FEAR_RE = /사기|날벼락|폭탄|큰일|망한다|전부 잃|다 뺏/;
+
+export function homefeedRejection(title: string, keyword: string | null | undefined, category?: string): string | null {
   const text = `${title} ${keyword ?? ""}`;
   if (CLICKBAIT_RE.test(text)) return "과장·낚시 표현";
-  if (SYSTEM_RULE_RE.test(text)) return "금액·기준이 바뀌는 제도 글(검색 갈래 몫)";
+  // 제도 글은 참고 자료를 붙여 쓰는 카테고리(노후 준비)에서만 받는다.
+  const reference = category != null && REFERENCE_CATEGORIES.includes(category);
+  if (reference && FEAR_RE.test(title)) return "공포·분노를 부추기는 제목";
+  if (!reference && SYSTEM_RULE_RE.test(text)) return "금액·기준이 바뀌는 제도 글(노후 준비 카테고리 몫)";
   if (NOT_OURS_RE.test(text)) return "직접 겪거나 사 본 사람만 쓸 수 있는 소재";
   if (SEARCH_FORM_TITLE_RE.test(title)) return "검색형 나열 제목(검색 갈래 몫)";
   const length = [...title.trim()].length;

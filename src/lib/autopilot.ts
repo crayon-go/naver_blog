@@ -29,7 +29,7 @@ import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
 import { nextPublishingDate, restDaysAhead } from "./scheduler";
 import { publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-state";
-import { SUGGEST_CATEGORIES, categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
+import { categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
 import { getDraftGenerationJob, startDraftGeneration } from "./draft-generation";
 import { startImageGeneration } from "./image-generation";
 import { imageGenerationEnabled } from "./image-mode";
@@ -42,6 +42,7 @@ import { beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPubli
 import { refreshAdvisorTrendsIfStale } from "./advisor-trends";
 import { refreshHomefeedTrendsIfStale } from "./homefeed-collect";
 import { homefeedRatio, homefeedTrackReady, markHomefeedTrackReady } from "./content-track-store";
+import { availableSuggestCategories, markOptionalCategoriesReady } from "./suggest-categories";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -595,6 +596,8 @@ export function startAutopilotTicker() {
   // 이 버전의 자동 운전이 실제로 돌기 시작했을 때만 글 갈래(검색·홈판) 나누기를 켠다. 옛 ticker가 떠 있는 서버에서는
   // 위 가드에서 돌아가므로 켜지지 않는다 — 초안·이미지·발행까지 갈래를 아는 코드여야 한다(content-track-store.ts).
   markHomefeedTrackReady();
+  // 2026-11-27에 더한 카테고리도 같은 이유로 이 버전의 ticker가 돌 때만 쓴다(suggest-categories.ts).
+  markOptionalCategoriesReady();
   console.log("[autopilot] 자동 운전 ticker 시작 (1분 간격)");
 }
 
@@ -1107,7 +1110,7 @@ function prepareTarget(category: string): number {
 function prepareDeficits(selected: { category: string }[]): Record<string, number> {
   const weekly = recentTopicCountsByCategory(7);
   const out: Record<string, number> = {};
-  for (const category of SUGGEST_CATEGORIES) {
+  for (const category of availableSuggestCategories()) {
     const have = selected.filter((topic) => topic.category === category).length;
     const cap = categoryWeeklyCap(category);
     const room = cap == null ? Infinity : Math.max(0, cap - (weekly[category] ?? 0));
@@ -1119,7 +1122,7 @@ function prepareDeficits(selected: { category: string }[]): Record<string, numbe
 
 function computePrepareNeed() {
   const ranked = rankedStock();
-  const stockByCategory = SUGGEST_CATEGORIES.map((category) => ({
+  const stockByCategory = availableSuggestCategories().map((category) => ({
     category,
     target: prepareTarget(category),
     stock: ranked.filter((topic) => topic.category === category).slice(0, prepareTarget(category)),

@@ -78,6 +78,61 @@ export const CATEGORY_STYLES: { match: (c: string) => boolean; style: CategorySt
     },
   },
   {
+    match: (c) => c.startsWith("생활건강::운동 스트레칭"),
+    style: {
+      label: "운동 스트레칭",
+      bar: "bg-lime-500",
+      badge: "bg-lime-100 text-lime-800 dark:bg-lime-900/40 dark:text-lime-200",
+      bg: "bg-lime-50 dark:bg-lime-950/30",
+      text: "text-lime-900 dark:text-lime-200",
+      cardBorder: "border-l-lime-400 dark:border-l-lime-700",
+    },
+  },
+  {
+    match: (c) => c.startsWith("생활건강::건강 식단"),
+    style: {
+      label: "건강 식단",
+      bar: "bg-orange-500",
+      badge: "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200",
+      bg: "bg-orange-50 dark:bg-orange-950/30",
+      text: "text-orange-900 dark:text-orange-200",
+      cardBorder: "border-l-orange-400 dark:border-l-orange-700",
+    },
+  },
+  {
+    match: (c) => c.startsWith("생활건강::피부 두피 관리"),
+    style: {
+      label: "피부 두피 관리",
+      bar: "bg-pink-500",
+      badge: "bg-pink-100 text-pink-800 dark:bg-pink-900/40 dark:text-pink-200",
+      bg: "bg-pink-50 dark:bg-pink-950/30",
+      text: "text-pink-900 dark:text-pink-200",
+      cardBorder: "border-l-pink-400 dark:border-l-pink-700",
+    },
+  },
+  {
+    match: (c) => c.startsWith("리빙::노후 준비"),
+    style: {
+      label: "노후 준비",
+      bar: "bg-stone-500",
+      badge: "bg-stone-100 text-stone-800 dark:bg-stone-900/40 dark:text-stone-200",
+      bg: "bg-stone-50 dark:bg-stone-950/30",
+      text: "text-stone-900 dark:text-stone-200",
+      cardBorder: "border-l-stone-400 dark:border-l-stone-700",
+    },
+  },
+  {
+    match: (c) => c.startsWith("리빙::반려동물"),
+    style: {
+      label: "반려동물",
+      bar: "bg-cyan-500",
+      badge: "bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-200",
+      bg: "bg-cyan-50 dark:bg-cyan-950/30",
+      text: "text-cyan-900 dark:text-cyan-200",
+      cardBorder: "border-l-cyan-400 dark:border-l-cyan-700",
+    },
+  },
+  {
     match: (c) => c.startsWith("생활건강"),
     style: {
       label: "생활건강",

@@ -17,7 +17,7 @@
 import { db } from "./db";
 import { getTrends, filterTrends, type TrendsBundle } from "./trends";
 import { expandSeeds, sampleRandom } from "./naver-autocomplete";
-import { SUGGEST_CATEGORIES } from "./anthropic";
+import { availableSuggestCategories } from "./suggest-categories";
 import { discoverKeywordsByCategory } from "./keyword-discovery";
 import {
   JOSA_ENDING,
@@ -56,7 +56,7 @@ export async function collectNeighborKeywords(exclude: Set<string> = new Set(), 
 // 발굴 풀 (주력) — 외부 검색 수요. 카테고리별로 모아 한 풀로 합친다.
 // ---------------------------------------------------------------------
 async function buildDiscoveryPool(): Promise<PoolEntry[]> {
-  const byCategory = await discoverKeywordsByCategory(SUGGEST_CATEGORIES).catch(() => ({}));
+  const byCategory = await discoverKeywordsByCategory(availableSuggestCategories()).catch(() => ({}));
   const scores = new Map<string, number>();
   const groups = new Map<string, string>();
   for (const items of Object.values(byCategory)) {

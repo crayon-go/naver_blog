@@ -120,6 +120,7 @@ import {
   CATEGORY_OPTIONS,
   CONTENT_STUDIO_MODEL_ID,
   draftSystemPrompt,
+  OPTIONAL_CATEGORIES,
   SUGGEST_CATEGORIES,
   allocateCategoryCounts,
   categorySuggestWeight,
@@ -3376,7 +3377,8 @@ function testTopicPortfolioSelection() {
 
 // 성과 기반 차등 배분 — 저성과 카테고리는 몫이 줄고, 상한 카테고리는 주 1~2건으로 묶인다.
 function testCategoryAllocation() {
-  const cats = [...SUGGEST_CATEGORIES];
+  // 2026-11-27에 더한 카테고리는 뺀다 — 아래 수치(상한 교착 재현 등)는 그 전 여섯 카테고리의 실측 이력이다.
+  const cats = SUGGEST_CATEGORIES.filter((cat) => !OPTIONAL_CATEGORIES.includes(cat));
   const weightSum = cats.reduce((sum, c) => sum + categorySuggestWeight(c), 0);
   const alloc = allocateCategoryCounts(cats, 3);
   // 총량은 가중치 합에 비례한다 — 가중치 1.0 카테고리가 perCategory개를 받는 기준을 유지.
@@ -6407,7 +6409,8 @@ async function testNeighborKeywordMixContract() {
   // 수집·혼합 로직은 lib/neighbor-keywords.ts — 라우트와 자동실행 스케줄이 공유한다.
   const source = await fs.readFile(path.join(process.cwd(), "src/lib/neighbor-keywords.ts"), "utf8");
   // 근본 원인이던 자기참조 루프: 내 topics에서 60%를 뽑던 구조를 발굴 주력으로 뒤집었다.
-  assert.match(source, /discoverKeywordsByCategory\(SUGGEST_CATEGORIES\)/);
+  // 이웃 찾기 키워드도 이 계정이 실제로 쓰는 카테고리에서만 뽑는다(suggest-categories.ts).
+  assert.match(source, /discoverKeywordsByCategory\(availableSuggestCategories\(\)\)/);
   assert.match(source, /MIX_RATIO = \{ discovery: 0\.6, trend: 0\.25 \}/);
   assert.doesNotMatch(source, /topicTarget/, "내 주제 풀이 다시 주력이 되면 안 된다");
 

@@ -7,7 +7,13 @@ import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { db } from "../src/lib/db";
 import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
-import { SUGGEST_CATEGORIES } from "../src/lib/anthropic";
+import { CATEGORY_GUIDES, CATEGORY_OPTIONS, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, SUGGEST_CATEGORIES, categorySuggestWeight, categoryTheme } from "../src/lib/anthropic";
+import { categoryStyle } from "../src/app/home/category-style";
+import { fallbackCandidates } from "../src/lib/affiliate-links";
+import { HOMEFEED_CATEGORY_WEIGHTS, homefeedCategoryAngle } from "../src/lib/content-track";
+import { isOffTopicKeyword } from "../src/lib/keyword-filters";
+import { extractBlogPostRefs, extractPostText, referencePromptLines } from "../src/lib/reference-posts";
+import { availableSuggestCategories, unavailableSuggestCategories } from "../src/lib/suggest-categories";
 import {
   HOMEFEED_EXCLUDED_CATEGORIES,
   allocateHomefeedCounts,
@@ -155,7 +161,7 @@ test("home feed title devices, rejection and scoring", () => {
   assert.deepEqual(homefeedTitleDevices("뒤꿈치 들고 양치하기, 한 달 후 생기는 일"), ["숫자", "결과"]);
   assert.deepEqual(homefeedTitleDevices("건강식인 줄 알았는데 당뇨에는 조심할 음식"), ["반전"]);
   assert.deepEqual(homefeedTitleDevices("정전기 없애는 법"), []);
-  assert.equal(homefeedRejection("\"12월부터 건보료 내라고?\" 피부양자 자격상실 이유", "피부양자 자격상실"), "금액·기준이 바뀌는 제도 글(검색 갈래 몫)");
+  assert.equal(homefeedRejection("\"12월부터 건보료 내라고?\" 피부양자 자격상실 이유", "피부양자 자격상실"), "금액·기준이 바뀌는 제도 글(노후 준비 카테고리 몫)");
   assert.match(homefeedRejection("코스트코에서 이건 꼭 사야 하는 겨울 먹거리 3가지", "코스트코 추천") ?? "", /직접 겪거나/);
   assert.match(homefeedRejection("모르면 손해 보는 충격적인 아침 습관 세 가지 이야기", "아침 습관") ?? "", /낚시/);
   assert.equal(homefeedRejection("짧은 제목", "제목"), "제목 길이 5자(14~44자)");
@@ -374,4 +380,94 @@ test("suggest route: track parameter is validated and a 0% ratio is the legacy p
   // 형식이 틀린 요청은 갈래를 나누기 전에 예전 검증이 400으로 답한다.
   assert.equal((await post({ total: 11 })).status, 400);
   assert.equal((await post({ counts: { [GUIDE]: 3 }, total: 3 })).status, 400);
+});
+
+// ── 2026-11-27 카테고리 확장 ─────────────────────────────────────────────────
+
+const RETIRE = "리빙::노후 준비";
+
+test("new categories are fully defined: guide, themes, weights, home feed angle, style, product fallback", () => {
+  assert.deepEqual([...OPTIONAL_CATEGORIES], ["생활건강::운동 스트레칭", "생활건강::건강 식단", "생활건강::피부 두피 관리", RETIRE, "리빙::반려동물"]);
+  for (const category of OPTIONAL_CATEGORIES) {
+    assert.ok((CATEGORY_OPTIONS as readonly string[]).includes(category), category);
+    assert.ok(SUGGEST_CATEGORIES.includes(category), category);
+    assert.match(CATEGORY_GUIDES[category], /\[카테고리 가이드 — /);
+    const theme = categoryTheme(category)!;
+    assert.ok(theme.themes.length >= 8, `${category} 소재 분류`);
+    // exemplar는 자동완성 시드 — 문장이 아니라 짧은 검색어여야 한다.
+    for (const group of theme.themes) for (const exemplar of group.exemplars) assert.ok([...exemplar].length <= 12, exemplar);
+    assert.ok(categorySuggestWeight(category) >= 0.7);
+    assert.ok(HOMEFEED_CATEGORY_WEIGHTS[category] > 0);
+    assert.ok(homefeedCategoryAngle(category).length > 20);
+    assert.equal(categoryStyle(category).label, category.split("::")[1], "no fallback to the parent colour");
+    assert.notDeepEqual(fallbackCandidates(category, [0])[0].keyword, fallbackCandidates("리빙::리빙 정보", [0])[0].keyword);
+  }
+  assert.deepEqual([...REFERENCE_CATEGORIES], [RETIRE]);
+  assert.match(CATEGORY_GUIDES[RETIRE], /두 편 이상이 같은 내용/);
+  assert.match(CATEGORY_GUIDES["생활건강::운동 스트레칭"], /통증이 생기면 멈춘다/);
+});
+
+test("new categories are suggested only for accounts whose blog has them", () => {
+  const mapPath = path.join(root, "naver-category-map.json");
+  fs.rmSync(mapPath, { force: true });
+  assert.deepEqual(unavailableSuggestCategories(), [...OPTIONAL_CATEGORIES], "no mapping file → none of the new categories");
+  assert.deepEqual(unavailableSuggestCategories(["생활건강::몸 건강정보"]), [], "older categories are never gated here");
+  const category = (categoryNo: number, name: string, parentCategoryNo: number) => ({ categoryNo, name, parentCategoryNo, open: true });
+  fs.writeFileSync(mapPath, JSON.stringify({
+    blogId: "offline-test", fetchedAt: "2026-11-27T00:00:00Z", defaultCategoryNo: 2,
+    categories: [category(2, "생활건강", -1), category(4, "몸 건강정보", 2), category(20, "운동스트레칭", 2), category(8, "리빙", -1), category(21, "반려동물", 8)],
+  }));
+  assert.deepEqual(unavailableSuggestCategories(), ["생활건강::건강 식단", "생활건강::피부 두피 관리", RETIRE]);
+  const available = availableSuggestCategories();
+  assert.ok(available.includes("생활건강::운동 스트레칭"), "spacing differences in the blog category name are fine");
+  assert.ok(available.includes("리빙::반려동물") && !available.includes(RETIRE));
+  assert.ok(available.includes("생활건강::몸 건강정보") && available.includes("생활건강::꿈 심리"));
+  fs.rmSync(mapPath, { force: true });
+});
+
+test("retirement topics: system-rule titles are accepted only in that category, without fear wording", () => {
+  const title = "피부양자 자격상실 안내문을 받았다면 먼저 확인할 3가지";
+  assert.equal(homefeedRejection(title, "피부양자 자격상실", RETIRE), null);
+  assert.match(homefeedRejection(title, "피부양자 자격상실", GUIDE) ?? "", /노후 준비 카테고리 몫/);
+  assert.equal(homefeedRejection("\"전국민이 사기당했나\" 국민연금 조기수령의 함정 3가지", "국민연금 조기수령", RETIRE), "공포·분노를 부추기는 제목");
+  assert.match(homefeedRejection("노후 대비 배당주 주식 3가지 고르는 법 정리했어요", "배당주", RETIRE) ?? "", /직접 겪거나/);
+  // 금융 일반어는 노후 준비 카테고리의 키워드 발굴에서만 풀린다. 대출·보험사 상호는 늘 막는다.
+  assert.equal(isOffTopicKeyword("건강보험 피부양자"), true);
+  assert.equal(isOffTopicKeyword("건강보험 피부양자", { allowFinance: true }), false);
+  assert.equal(isOffTopicKeyword("삼성화재 간병보험", { allowFinance: true }), true);
+  assert.equal(isOffTopicKeyword("주택담보대출", { allowFinance: true }), true);
+});
+
+test("reference posts: search links, post text and the prompt rules", () => {
+  const search = 'x "https://blog.naver.com/aaa/224486131270" y https:\\/\\/m.blog.naver.com\\/bbb\\/224481675234 z https://blog.naver.com/aaa/224400000000 https://blog.naver.com/ccc/224494502501';
+  assert.deepEqual(extractBlogPostRefs(search, 3), [
+    { blogId: "aaa", logNo: "224486131270" }, { blogId: "bbb", logNo: "224481675234" }, { blogId: "ccc", logNo: "224494502501" },
+  ], "one post per blog, in result order");
+  const body = "연간 소득이 2,000만원을 넘으면 피부양자 자격을 유지하기 어렵습니다. ".repeat(12);
+  const page = `<meta property="og:title" content="&quot;12월부터 건보료?&quot; 피부양자"/><p class="blog_date">\n 2026. 11. 20. 10:30 </p>` +
+    `<div class="se-main-container"><script>var x = 1;</script><p>${body}</p></div><div class="post_footer">공감</div>`;
+  const post = extractPostText(page)!;
+  assert.equal(post.title, '"12월부터 건보료?" 피부양자');
+  assert.equal(post.date, "2026. 11. 20. 10:30");
+  assert.ok(post.text.startsWith("연간 소득이 2,000만원") && !post.text.includes("공감") && !post.text.includes("var x"));
+  assert.equal(extractPostText("<div>본문 없음</div>"), null);
+  const lines = referencePromptLines([post, post]).join("\n");
+  assert.match(lines, /참고 자료 — 같은 주제를 다룬 최근 블로그 글 2편/);
+  assert.match(lines, /두 편 이상이 같은 내용을 말할 때만/);
+  assert.match(lines, /베끼지 않습니다/);
+  assert.match(referencePromptLines([]).join("\n"), /구체 숫자는 쓰지 말고/);
+
+  // 초안 지시: 노후 준비 글은 갈래와 상관없이 참고 자료와 정확성 가이드가 함께 간다.
+  const topic = {
+    id: 9, title: "피부양자 자격상실 안내문을 받았다면 먼저 확인할 3가지", keyword: "건강보험 피부양자", category: RETIRE, difficulty: 1,
+    status: "queued", topic_intent: "how_to", topic_cluster: null, suggestion_reason: null, topic_source: "homefeed" as string | null,
+  };
+  const blueprint = buildTopicBlueprint({ title: topic.title, keyword: topic.keyword, category: topic.category, intent: "how_to", track: "homefeed" });
+  const feed = buildDraftUserPrompt(topic, blueprint, "[경험]", [], null, "", [], "homefeed", referencePromptLines([post, post]));
+  assert.ok(feed.includes(HOMEFEED_DRAFT_BRIEF));
+  assert.match(feed, /\[카테고리 가이드 — 노후 준비\]/);
+  assert.match(feed, /<참고1 제목=/);
+  const plain = buildDraftUserPrompt({ ...topic, topic_source: null }, blueprint, "[경험]", [], null, "", [], "search", referencePromptLines([]));
+  assert.equal(plain.split("[카테고리 가이드 — 노후 준비]").length, 2, "the guide is not repeated on the search track");
+  assert.match(plain, /\[참고 자료 없음\]/);
 });

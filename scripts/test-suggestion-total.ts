@@ -48,7 +48,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     assert.ok(Math.max(...Object.values(allocation)) <= 3);
   } },
   { name: "exact totals 1..10 replace the weighted budget, including the 6-to-9 regression", fn: () => {
-    assert.ok(Math.abs(weightSum - 4.65) < 1e-9);
+    // 11-27 확장 전 6개(4.65) + 운동 1 · 식단 1 · 피부두피 0.7 · 노후 0.7 · 반려동물 0.7.
+    assert.ok(Math.abs(weightSum - 8.75) < 1e-9);
     assert.equal(sumCounts(allocateCategoryCounts(categories, Math.ceil(6 / weightSum))), 9);
     for (let total = 1; total <= 10; total++) {
       for (const base of [0, 1, 3, 10]) {
@@ -114,7 +115,8 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
       }
     }
     assert.equal(sumCounts(allocateCategoryCounts(categories, 0)), 0);
-    assert.equal(sumCounts(allocateCategoryCounts(categories, 3)), 14);
+    // 가중치 합 8.75 × 3 = 26.25 → 26 (11-27 확장 전에는 4.65 × 3 → 14).
+    assert.equal(sumCounts(allocateCategoryCounts(categories, 3)), 26);
   } },
   { name: "oversized model pools remain within category quotas through diversity and seasonal focus", fn: () => {
     const pool = categories.flatMap((category) => Array.from({ length: 40 }, (_, i) => ({

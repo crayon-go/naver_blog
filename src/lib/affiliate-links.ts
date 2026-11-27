@@ -211,6 +211,11 @@ export function parseGrades(raw: string, count: number): number[] | null {
 
 // 글 검색어로 맞는 상품을 못 찾았을 때의 카테고리 기본 검색어. 수면 안대는 뺐다 — 꿈·심리 글마다 안대가 붙었다(11-11).
 const FALLBACK_KEYWORDS: { match: RegExp; keywords: string[] }[] = [
+  { match: /운동 스트레칭/, keywords: ["요가매트", "폼롤러", "스트레칭 밴드", "마사지볼"] },
+  { match: /건강 식단/, keywords: ["유리 밀폐용기", "주방 저울", "계량스푼", "찜기"] },
+  { match: /피부 두피/, keywords: ["두피 마사지 브러시", "샤워기 필터", "미니 가습기", "극세사 수건"] },
+  { match: /노후 준비/, keywords: ["가계부", "서류 정리 파일", "돋보기 안경", "영수증 정리함"] },
+  { match: /반려동물/, keywords: ["강아지 배변패드", "반려동물 급수기", "반려동물 브러시", "고양이 스크래처"] },
   { match: /리빙/, keywords: ["수납 정리함", "극세사 행주", "주방 세제", "제습제"] },
   { match: /부모님/, keywords: ["효도 안마기", "미끄럼방지 매트", "돋보기 안경", "보온 물주머니"] },
   { match: /심리|꿈/, keywords: ["다이어리", "아로마 디퓨저", "무드등", "허브차"] },

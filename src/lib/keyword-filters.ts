@@ -199,9 +199,13 @@ export function isUsableKeyword(keyword: string): boolean {
 //   hint '홍수 꿈'(꿈 심리) → 홍수 꿈 로또, 복권, 태몽  ← CATEGORY_GUIDES가 금지한 프레임
 // 금융·경조사 예절·사행성은 검색량이 커도 우리 카테고리 글감이 아니고, 홈피드 추천이
 // 물어주는 건강·생활 주제 일관성도 깨뜨린다.
+// 금융 일반어 — 건강·살림 카테고리에서는 글감이 아니지만 '노후 준비' 카테고리(2026-11-27)에서는 중심 소재다
+// (건강보험 피부양자, 실손보험 청구, 연금저축). 그 카테고리에서만 allowFinance로 푼다. 대출·주식·보험사 상호는 늘 막는다.
+const FINANCE_GENERAL_PATTERN = /(보험|적금|예금|연금저축)/;
+
 const OFF_TOPIC_PATTERNS: RegExp[] = [
-  // 금융·보험·부동산
-  /(보험|대출|담보|적금|예금|주식|펀드|연금저축|카드발급|한화|삼성화재|삼성생명|현대해상|메리츠|db손해|kb손해)/i,
+  // 금융·부동산 상품과 보험사 상호
+  /(대출|담보|주식|펀드|카드발급|한화|삼성화재|삼성생명|현대해상|메리츠|db손해|kb손해)/i,
   // 경조사 예절·금액(관계 소재에서 대거 유입)
   /(부의금|조의금|축의금|부조금|답례품|화환|청첩장|장례식장|결혼식|돌잔치|선물\s*추천)/,
   // 사행성·운세 — 꿈 카테고리 가이드가 명시적으로 금지
@@ -217,7 +221,8 @@ const OFF_TOPIC_PATTERNS: RegExp[] = [
 // '현대 제철 방문 신청'·'동서 식품 인재상'·'대한 수면 학회'·'서서울 생활 과학고'가 뽑혔다).
 const ORGANIZATION_PATTERN = /(공장|본사|인재상|공채|연봉|주가|고등학교|중학교|초등학교|대학교|과학고|공업고|학회|협회|방문신청|견학|다이소)/;
 
-export function isOffTopicKeyword(keyword: string): boolean {
+export function isOffTopicKeyword(keyword: string, options: { allowFinance?: boolean } = {}): boolean {
+  if (!options.allowFinance && FINANCE_GENERAL_PATTERN.test(keyword)) return true;
   return OFF_TOPIC_PATTERNS.some((re) => re.test(keyword)) || ORGANIZATION_PATTERN.test(compactKeyword(keyword));
 }
 

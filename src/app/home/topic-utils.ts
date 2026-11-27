@@ -15,6 +15,11 @@ export const SUGGEST_CATEGORIES = [
   "생활건강::꿈 심리",
   "생활건강::부모님 건강",
   "리빙::리빙 정보",
+  "생활건강::운동 스트레칭",
+  "생활건강::건강 식단",
+  "생활건강::피부 두피 관리",
+  "리빙::노후 준비",
+  "리빙::반려동물",
 ];
 
 const ACTIVE_STATUSES = new Set<Status>([

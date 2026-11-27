@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
-import { anthropic, DRAFT_MODEL_ID, draftSystemPrompt, categoryGuide } from "./anthropic";
+import { anthropic, DRAFT_MODEL_ID, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
+import { ourBlogIds } from "./blog-identity";
 import { analyzeDraftQuality } from "./content-quality";
 import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
 import {
@@ -15,6 +16,7 @@ import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
 import { imageGenerationEnabled } from "./image-mode";
 import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
+import { fetchReferencePosts, referencePromptLines } from "./reference-posts";
 import { fetchRelatedQueries } from "./related-queries";
 import {
   emitFinal,
@@ -320,7 +322,12 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     timings.studioMs = performance.now() - stageStartedAt;
     stage = null;
 
-    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries, track);
+    // 금액·기준이 자주 바뀌는 카테고리(노후 준비)는 같은 주제의 최근 블로그 글을 참고 자료로 붙인다(reference-posts.ts).
+    // 못 가져오면 '숫자를 쓰지 말라'는 지시만 붙는다 — 글 생성은 막지 않는다.
+    const referenceLines = REFERENCE_CATEGORIES.includes(topic.category)
+      ? referencePromptLines(await fetchReferencePosts(topic.keyword?.trim() || topic.title, [...ourBlogIds()]).catch(() => []))
+      : [];
+    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries, track, referenceLines);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
     // XML 본문은 이보다 짧다. 잘림 방지용 여유 상한이지 예상 사용량이 아니다.
     const maxTokens = 40000;
@@ -531,6 +538,7 @@ export function buildDraftUserPrompt(
   editorialBrief = editorialDraftBrief(blueprint.seasonalContext),
   relatedQueries: readonly string[] = [],
   track: ContentTrack = trackOfSource(topic.topic_source),
+  referenceLines: readonly string[] = [],
 ): string {
   const homefeed = track === "homefeed";
   const guide = categoryGuide(topic.category);
@@ -595,6 +603,11 @@ export function buildDraftUserPrompt(
   // 홈판 갈래는 검색 의도 중심의 카테고리 가이드 대신 홈판 글 계약을 준다.
   if (homefeed) lines.push("", HOMEFEED_DRAFT_BRIEF, ...(homefeedCategoryAngle(topic.category) ? [`카테고리 각도: ${homefeedCategoryAngle(topic.category)}`] : []));
   else if (guide) lines.push("", guide);
+  // 참고 자료를 쓰는 카테고리는 갈래와 상관없이 정확성 규칙(가이드의 숫자·확인처 규칙)을 함께 준다.
+  if (referenceLines.length) {
+    if (homefeed && guide) lines.push("", guide);
+    lines.push(...referenceLines);
+  }
   if (editorialBrief) lines.push("", editorialBrief);
   lines.push(
     "",

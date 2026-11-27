@@ -69,6 +69,7 @@ import {
 } from "@/lib/content-track";
 import { homefeedRatio, homefeedTrackReady, recentTopicCountsByCategoryForTrack, recentTrackCounts } from "@/lib/content-track-store";
 import { runHomefeedSuggest } from "@/lib/homefeed-suggest-run";
+import { unavailableSuggestCategories } from "@/lib/suggest-categories";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
 
@@ -179,6 +180,8 @@ async function handlePOST(req: Request) {
   }
   const excluded = new Set(excludeCategories ?? []);
   for (const cat of excluded) weeklyLimits[cat] = 0;
+  // 2026-11-27에 더한 카테고리는 이 계정 블로그에 카테고리가 만들어져 있을 때만 쓴다(suggest-categories.ts).
+  for (const cat of unavailableSuggestCategories(requestedCategories)) weeklyLimits[cat] = 0;
   const allocation = counts
     ? Object.fromEntries(requestedCategories.map((cat) => [cat, Math.min(counts[cat] ?? 0, weeklyLimits[cat] ?? Infinity)]))
     : allocateCategoryCounts(requestedCategories, perCategory, balanceCounts, weeklyLimits, total);
@@ -1140,13 +1143,13 @@ async function handleTrackedPOST(req: Request) {
   let searchBody: Record<string, unknown> | null;
   let homefeedAllocation: Record<string, number>;
   if (total !== null) {
-    const excluded = [...new Set([...HOMEFEED_EXCLUDED_CATEGORIES, ...(body.excludeCategories ?? [])])];
+    const excluded = [...new Set([...HOMEFEED_EXCLUDED_CATEGORIES, ...(body.excludeCategories ?? []), ...unavailableSuggestCategories()])];
     const eligible = SUGGEST_CATEGORIES.filter((cat) => !excluded.includes(cat));
     const share = eligible.length > 0 ? homefeedShare(total, ratio, recent) : 0;
     homefeedAllocation = allocateHomefeedCounts(SUGGEST_CATEGORIES, share, recentTopicCountsByCategoryForTrack(14, "homefeed"), excluded);
     searchBody = total - share > 0 ? { ...plain, total: total - share } : null;
   } else {
-    const split = splitAllocationByTrack(counts!, ratio, recent);
+    const split = splitAllocationByTrack(counts!, ratio, recent, [...HOMEFEED_EXCLUDED_CATEGORIES, ...unavailableSuggestCategories()]);
     homefeedAllocation = split.homefeed;
     const searchCounts = Object.fromEntries(Object.entries(split.search).filter(([, n]) => n > 0));
     searchBody = Object.keys(searchCounts).length > 0 ? { ...plain, counts: searchCounts } : null;
