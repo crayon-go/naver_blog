@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { anthropic, DRAFT_MODEL_ID, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
+import { anthropic, DRAFT_MODEL_ID, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
 import { ourBlogIds } from "./blog-identity";
 import { analyzeDraftQuality } from "./content-quality";
 import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
@@ -601,13 +601,15 @@ export function buildDraftUserPrompt(
     );
   }
   // 홈판 갈래는 검색 의도 중심의 카테고리 가이드 대신 홈판 글 계약을 준다.
-  if (homefeed) lines.push("", HOMEFEED_DRAFT_BRIEF, ...(homefeedCategoryAngle(topic.category) ? [`카테고리 각도: ${homefeedCategoryAngle(topic.category)}`] : []));
-  else if (guide) lines.push("", guide);
-  // 참고 자료를 쓰는 카테고리는 갈래와 상관없이 정확성 규칙(가이드의 숫자·확인처 규칙)을 함께 준다.
-  if (referenceLines.length) {
-    if (homefeed && guide) lines.push("", guide);
-    lines.push(...referenceLines);
-  }
+  // 단 확장 카테고리(운동·식단·피부두피·노후·반려동물)는 시스템 지침이 모르는 안전·금지 규칙(통증 시 중단, 동물병원,
+  // 금융상품 권유 금지, 숫자는 참고 자료가 일치할 때만)이 가이드에만 있어 홈판 갈래에서도 함께 준다.
+  if (homefeed) {
+    if (guide && OPTIONAL_CATEGORIES.includes(topic.category)) {
+      lines.push("", guide, "위 가이드에서는 안전·금지·정확성 규칙만 따르고, 분량·구조·톤은 아래 홈판 글 계약을 따릅니다.");
+    }
+    lines.push("", HOMEFEED_DRAFT_BRIEF, ...(homefeedCategoryAngle(topic.category) ? [`카테고리 각도: ${homefeedCategoryAngle(topic.category)}`] : []));
+  } else if (guide) lines.push("", guide);
+  if (referenceLines.length) lines.push(...referenceLines);
   if (editorialBrief) lines.push("", editorialBrief);
   lines.push(
     "",

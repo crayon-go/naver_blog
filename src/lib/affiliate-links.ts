@@ -142,9 +142,14 @@ export function usableTop(items: readonly BrandConnectProduct[], n = JUDGE_TOP):
 // 효능 단정 금지(COPY_BANNED)는 그대로.
 const EXCLUDED_PRODUCT_RE = new RegExp([
   "업소용", "업무용", "영업용", "산업용", "공업용", "축사", "병원용", "요양원용",
-  "반려", "애견", "애묘", "강아지", "고양이",
   "검사\\s*시약", "소변\\s*(?:백|채취)", "유린",
 ].join("|"));
+// 반려동물용 상품 — 사람 글에는 붙이지 않지만, 반려동물 카테고리(2026-11-27 추가) 글에는 이게 맞는 상품이다.
+const PET_PRODUCT_RE = /반려|애견|애묘|강아지|고양이/;
+
+function isPetCategory(category: string | null | undefined): boolean {
+  return (category ?? "").includes("반려동물");
+}
 
 /** 가정에서 쓰기엔 지나친 대량 묶음(흡수패드 500매, 죽 용기 500개입, 생강·베이킹소다 10kg). 김장용 쌀·배추는 예외. */
 export function isBulkProduct(name: string): boolean {
@@ -153,7 +158,8 @@ export function isBulkProduct(name: string): boolean {
   return many || heavy;
 }
 
-export function isExcludedProduct(name: string): boolean {
+export function isExcludedProduct(name: string, category?: string | null): boolean {
+  if (!isPetCategory(category) && PET_PRODUCT_RE.test(name)) return true;
   return EXCLUDED_PRODUCT_RE.test(name) || isBulkProduct(name);
 }
 
@@ -189,10 +195,14 @@ export function buildJudgePrompt(draft: Pick<AffiliateDraft, "title" | "category
     "검색된 상품(번호: 상품명):",
     ...top.map((product, i) => `${i}: ${product.productName}`),
     "",
-    "이 블로그 독자는 40~60대 성인과 그 부모님 세대입니다. 각 상품이 이 글을 읽는 사람이 실제로 집에서 살 만한 물건인지 판정하세요.",
-    "- 2: 글 주제·검색어에 딱 맞고, 독자(성인·어르신)가 집에서 한두 개 사서 쓰는 상품",
+    isPetCategory(draft.category)
+      ? "이 글은 강아지·고양이와 사는 독자가 읽는 반려동물 글입니다. 각 상품이 이 글을 읽는 보호자가 실제로 집에서 살 만한 반려동물 용품인지 판정하세요."
+      : "이 블로그 독자는 40~60대 성인과 그 부모님 세대입니다. 각 상품이 이 글을 읽는 사람이 실제로 집에서 살 만한 물건인지 판정하세요.",
+    isPetCategory(draft.category)
+      ? "- 2: 글 주제·검색어에 딱 맞고, 보호자가 집에서 한두 개 사서 쓰는 반려동물 용품(글이 다루는 동물용)"
+      : "- 2: 글 주제·검색어에 딱 맞고, 독자(성인·어르신)가 집에서 한두 개 사서 쓰는 상품",
     "- 1: 관련은 있지만 조금 벗어남",
-    "- 0: 무관하거나 대상이 다름 — 반려동물용, 축사·업소·산업용, 가게에서나 쓰는 대량 묶음(수백 매·수백 개입·10kg 이상), 병원에서 처치·검사에 쓰는 소모품(검사시약·소변백 등), 계절이 안 맞는 것(겨울 글에 여름옷), 신생아·아기·유아·어린이·임산부·산모 전용, 글이 피하라고 한 것",
+    `- 0: 무관하거나 대상이 다름 — ${isPetCategory(draft.category) ? "다른 동물용(강아지 글에 고양이 용품), 동물 의약품·처방식" : "반려동물용"}, 축사·업소·산업용, 가게에서나 쓰는 대량 묶음(수백 매·수백 개입·10kg 이상), 병원에서 처치·검사에 쓰는 소모품(검사시약·소변백 등), 계절이 안 맞는 것(겨울 글에 여름옷), 신생아·아기·유아·어린이·임산부·산모 전용, 글이 피하라고 한 것`,
     `출력 형식: {"grades":[번호 순서대로 0~2 정수 ${top.length}개]}`,
   ].join("\n");
 }
@@ -464,7 +474,7 @@ export async function planAffiliateLinks(
       }
       return null;
     }
-    const top = usableTop(items).filter((product) => !isExcludedProduct(product.productName));
+    const top = usableTop(items).filter((product) => !isExcludedProduct(product.productName, draft.category));
     if (top.length === 0) return null;
     const grades = await ask(JUDGE_SYSTEM, buildJudgePrompt(draft, candidate.keyword, top))
       .then((raw) => parseGrades(raw, top.length))

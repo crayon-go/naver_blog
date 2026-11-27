@@ -19,6 +19,9 @@ export interface TrendItem {
   source: "datalab-food" | "datalab-living" | "datalab-trend" | "google" | "advisor";
   text: string; // 검색어/키워드
   meta?: string; // 부가 정보 (순위·추세 등)
+  // 이 신호가 속한 카테고리(2026-11-27 확장 카테고리용 — 운동·식단·피부두피·노후·반려동물).
+  // 없으면 건강·살림 공통 신호다. 주제 추천은 scope가 있는 신호를 그 카테고리 칸에만 싣는다.
+  scope?: string;
 }
 
 export interface TrendsBundle {
@@ -159,6 +162,27 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
     { groupName: "수면·스트레스", keywords: ["불면증", "수면", "스트레스", "번아웃"] },
     { groupName: "장·소화", keywords: ["변비", "소화불량", "프로바이오틱스", "위염"] },
   ];
+  const base = await fetchTrendGroups(id, secret, groups);
+  // 확장 카테고리(11-27) 그룹은 따로 한 번 더 부른다(API가 요청당 5그룹까지). 실패해도 위 결과는 그대로 쓴다.
+  const scoped = await fetchTrendGroups(id, secret, SCOPED_TREND_GROUPS).catch(() => [] as TrendItem[]);
+  return [...base, ...scoped];
+}
+
+// 확장 카테고리의 검색 추이 그룹 — 그룹 이름은 자동완성 시드로도 쓰인다(가운뎃점으로 나눠 낱말로).
+const SCOPED_TREND_GROUPS = [
+  { groupName: "스트레칭·홈트", keywords: ["스트레칭", "홈트", "걷기 운동", "근력 운동"], scope: "생활건강::운동 스트레칭" },
+  { groupName: "집밥·반찬", keywords: ["집밥", "밑반찬", "식단표", "제철 요리"], scope: "생활건강::건강 식단" },
+  { groupName: "피부 건조·탈모", keywords: ["피부 건조", "탈모", "두피", "새치"], scope: "생활건강::피부 두피 관리" },
+  { groupName: "국민연금·건강보험료", keywords: ["국민연금", "기초연금", "건강보험료", "퇴직연금"], scope: "리빙::노후 준비" },
+  { groupName: "강아지·고양이", keywords: ["강아지", "고양이", "반려동물", "노령견"], scope: "리빙::반려동물" },
+];
+
+async function fetchTrendGroups(
+  id: string,
+  secret: string,
+  groups: { groupName: string; keywords: string[]; scope?: string }[],
+): Promise<TrendItem[]> {
+  const scopeByGroup = new Map(groups.map((group) => [group.groupName, group.scope]));
 
   const today = new Date();
   const start = new Date(today);
@@ -176,7 +200,7 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
       startDate: fmt(start),
       endDate: fmt(today),
       timeUnit: "week",
-      keywordGroups: groups,
+      keywordGroups: groups.map(({ groupName, keywords }) => ({ groupName, keywords })),
     }),
     signal: AbortSignal.timeout(FETCH_TIMEOUT),
   });
@@ -198,7 +222,8 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
     const prev = recent.length > 1 ? recent[0].ratio : ratio;
     const delta = ratio - prev;
     const arrow = delta > 5 ? "↗ 급상승" : delta > 0 ? "↑ 상승" : delta < -5 ? "↘ 급하락" : "→ 보합";
-    out.push({ source: "datalab-trend", text: r.title, meta: `검색 추이 ${arrow}` });
+    const scope = scopeByGroup.get(r.title);
+    out.push({ source: "datalab-trend", text: r.title, meta: `검색 추이 ${arrow}`, ...(scope ? { scope } : {}) });
   }
   return out;
 }
@@ -207,6 +232,14 @@ async function fetchNaverHealthTrend(): Promise<TrendItem[]> {
 // 3) Google Trends relatedQueries — 건강 seed의 급상승 연관어
 // =====================================================================
 const GOOGLE_SEEDS = ["건강검진", "식품", "생활", "수면", "돌봄", "청소", "제철", "난방"];
+// 확장 카테고리(11-27)의 씨앗말 — 하루 2개씩 돌려 쓴다. 나온 연관어는 그 카테고리 칸에만 싣는다.
+const SCOPED_GOOGLE_SEEDS: { seed: string; scope: string }[] = [
+  { seed: "스트레칭", scope: "생활건강::운동 스트레칭" },
+  { seed: "식단", scope: "생활건강::건강 식단" },
+  { seed: "피부 관리", scope: "생활건강::피부 두피 관리" },
+  { seed: "국민연금", scope: "리빙::노후 준비" },
+  { seed: "강아지", scope: "리빙::반려동물" },
+];
 
 async function fetchGoogleRelated(): Promise<TrendItem[]> {
   const lib = await import("google-trends-api");
@@ -216,8 +249,11 @@ async function fetchGoogleRelated(): Promise<TrendItem[]> {
   const out: TrendItem[] = [];
   let failures = 0;
   const day = Math.floor(Date.now() / 86_400_000);
-  const seeds = Array.from({ length: 4 }, (_, i) => GOOGLE_SEEDS[(day + i) % GOOGLE_SEEDS.length]);
-  for (const seed of seeds) {
+  const seeds: { seed: string; scope?: string }[] = [
+    ...Array.from({ length: 4 }, (_, i) => ({ seed: GOOGLE_SEEDS[(day + i) % GOOGLE_SEEDS.length] })),
+    ...Array.from({ length: 2 }, (_, i) => SCOPED_GOOGLE_SEEDS[(day * 2 + i) % SCOPED_GOOGLE_SEEDS.length]),
+  ];
+  for (const { seed, scope } of seeds) {
     try {
       const endTime = new Date();
       const raw = await relatedQueries({ keyword: seed, geo: "KR", startTime: new Date(endTime.getTime() - 30 * 86_400_000), endTime, timeout: FETCH_TIMEOUT });
@@ -231,7 +267,7 @@ async function fetchGoogleRelated(): Promise<TrendItem[]> {
       const isRising = Boolean(lists[1]?.rankedKeyword?.length);
       const rising = isRising ? lists[1]!.rankedKeyword! : lists[0]?.rankedKeyword ?? [];
       for (const k of rising.slice(0, 8)) {
-        if (k.query) out.push({ source: "google", text: k.query, meta: `"${seed}" 최근 30일 연관 ${isRising ? "급상승" : "인기(상승 여부 미확인)"}` });
+        if (k.query) out.push({ source: "google", text: k.query, meta: `"${seed}" 최근 30일 연관 ${isRising ? "급상승" : "인기(상승 여부 미확인)"}`, ...(scope ? { scope } : {}) });
       }
     } catch {
       failures++;

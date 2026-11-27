@@ -84,7 +84,9 @@ async function buildTrendPool(bundle: TrendsBundle | null): Promise<PoolEntry[]>
 
   // Google 급상승 연관어 — 정보 탐색 질의가 그대로 온다(실측: 감자 효능, 국가 건강 검진,
   // 오미자 효능). 이웃 검색어로 바로 쓸 수 있는 유일한 실시간 소스다.
-  for (const item of filterTrends(bundle, ["google"])) {
+  // 확장 카테고리 씨앗말(강아지·국민연금 등)의 연관어는 뺀다 — '강아지 인형'·'종이 강아지 만들기'처럼 글감 밖 말이
+  // 많이 섞인다(11-27 실측). 그 카테고리의 이웃 검색어는 카테고리 어휘로 거른 발굴 풀이 공급한다.
+  for (const item of filterTrends(bundle, ["google"]).filter((trend) => !trend.scope)) {
     addScore(scores, item.text, 8);
   }
 

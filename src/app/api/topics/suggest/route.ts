@@ -5,6 +5,7 @@ import {
   anthropic,
   SUGGEST_MODEL_ID,
   SUGGEST_CATEGORIES,
+  OPTIONAL_CATEGORIES,
   allocateCategoryCounts,
   categoryGuide,
   categoryTheme,
@@ -780,6 +781,7 @@ function suggestionSystem(): string {
    - 예: "몸 건강정보 > 과일" 분류 → 사과·배·참외·블루베리·키위·자두… 무엇이든 가능.
    - 제공된 인기검색어·자동완성을 적극 활용해 **지금 검색되는 구체 소재**를 고른다.
 2. **40~50대 관심사 우선**: 관절·혈압·혈당·콜레스테롤·갱년기·수면·눈건강·소화·면역 등 중장년이 실제로 찾는 주제.
+   - 운동 스트레칭·건강 식단·피부 두피 관리·노후 준비·반려동물 카테고리는 각 카테고리 가이드가 말하는 독자와 소재를 따릅니다. 건강 효능 각도로 억지로 끌어오지 마세요(예: 반려동물 칸에 사람 건강 주제 ❌).
 3. **다양성 (필수)**: 한 번 추천에 같은 소재군이 몰리지 않게. 과일만 5개 ❌. 식품/증상/영양제/생활습관 등 **골고루**.
 4. **시의성·계절성**: 인기검색어에 제철 식품·계절 이슈가 보이면 우선 반영.
 5. **검색 수요 중심**: 막연한 주제("건강하게 사는 법") ❌. 구체적("아침 공복 사과 먹으면?") ⭕. 자동완성 키워드가 좋은 힌트.
@@ -787,7 +789,7 @@ function suggestionSystem(): string {
 ## 살 물건을 고르는 글 (전체 후보의 약 4분의 1)
 독자가 물건을 사기 직전에 검색하는 질문도 주제로 냅니다. 글에 붙는 쇼핑 상품 카드와 주제가 같아서, 읽은 사람이 카드를 눌러 볼 이유가 생기는 글입니다.
    - 형태: "○○ 고르는 법", "A와 B 차이", "○○ 사기 전 확인할 것", "○○ 교체 주기", "○○ 재는 법·쓰는 법"(가정용 혈압계·혈당측정기·체온계·보호대 같은 가정용 의료기기도 됩니다).
-   - 주로 리빙 정보, 부모님 건강(돌봄·안전 용품), 생활건강 가이드에서 냅니다. 꿈 심리·마음건강 심리에는 쓰지 않습니다.
+   - 주로 리빙 정보, 부모님 건강(돌봄·안전 용품), 생활건강 가이드, 운동 스트레칭(매트·폼롤러·밴드), 반려동물(급수기·브러시·패드)에서 냅니다. 꿈 심리·마음건강 심리·노후 준비에는 쓰지 않습니다.
    - <keyword>는 물건 이름이나 '물건 이름 + 정보성 꼬리'(전기요 고르는 법, 가습기 세척 주기)로 씁니다. '추천·최저가·가격·후기' 꼬리와 특정 브랜드·모델 이름은 쓰지 않습니다.
    - 계절에 지금 사는 물건을 먼저 떠올리세요(겨울이면 난방·가습·방한, 김장철이면 김장 도구).
 
@@ -852,20 +854,30 @@ interface PromptInput {
 //   - 리빙 정보: 생활/건강 인기검색어
 //   - 꿈 심리: 트렌드 신호 없음(상시 롱테일 소재라 실시간 이슈가 오히려 소재를 오염시킴)
 //   - 그 외: 검색추이 + 구글 연관어
+//   - 확장 카테고리(운동·식단·피부두피·노후·반려동물): 그 카테고리 몫으로 받은 신호(scope)만 —
+//     건강 공통 신호(면역·관절 추이, 건강검진 연관어)를 반려동물·노후 칸에 실으면 억지로 엮은 주제가 나온다.
 function trendLinesForCategory(cat: string, trends: PromptInput["trends"]): string[] {
   if (!trends) return [];
   if (cat === "생활건강::꿈 심리") return [];
+  // scope가 붙은 신호는 그 카테고리 칸에만 싣는다.
+  const common = (trends.items as TrendItem[]).filter((t) => !t.scope);
   let picked: TrendItem[] = [];
-  if (cat === "생활건강::몸 건강정보") {
-    picked = (trends.items as TrendItem[]).filter((t) =>
+  if (OPTIONAL_CATEGORIES.includes(cat)) {
+    picked = [
+      ...(trends.items as TrendItem[]).filter((t) => t.scope === cat),
+      // 식단은 지금 잘 팔리는 식품(제철 재료)도 재료가 된다.
+      ...(cat === "생활건강::건강 식단" ? common.filter((t) => t.source === "datalab-food") : []),
+    ];
+  } else if (cat === "생활건강::몸 건강정보") {
+    picked = common.filter((t) =>
       ["datalab-food", "datalab-trend", "google"].includes(t.source)
     );
   } else if (cat === "리빙::리빙 정보") {
-    picked = (trends.items as TrendItem[]).filter((t) =>
+    picked = common.filter((t) =>
       ["datalab-living", "google"].includes(t.source)
     );
   } else {
-    picked = (trends.items as TrendItem[]).filter((t) =>
+    picked = common.filter((t) =>
       ["datalab-trend", "google"].includes(t.source)
     );
   }
@@ -1034,7 +1046,9 @@ function buildAutocompleteSeeds(
     if (cat === "생활건강::몸 건강정보") src = ["datalab-food", "datalab-trend"];
     else if (cat === "리빙::리빙 정보") src = ["datalab-living"];
     else src = ["datalab-trend", "google"];
-    for (const t of filterTrends(trends as never, src)) {
+    // 확장 카테고리는 그 카테고리 몫의 신호(scope)만, 나머지는 공통 신호만 시드로 쓴다(trendLinesForCategory와 같은 규칙).
+    const scoped = OPTIONAL_CATEGORIES.includes(cat);
+    for (const t of filterTrends(trends as never, src).filter((item) => (scoped ? item.scope === cat : !item.scope))) {
       // 검색 추이 그룹명("면역·환절기")은 분류 라벨이라 그대로 넣으면 자동완성이 0건이다 — 낱말로 나눈다.
       if (t.source === "datalab-trend") {
         for (const part of t.text.split(/[·,/]/).map((x) => x.trim())) if (part.length >= 2) seeds.add(part);

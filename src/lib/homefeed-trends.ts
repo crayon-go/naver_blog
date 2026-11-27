@@ -17,7 +17,8 @@ const FILE_NAME = "homefeed-trends.json";
 const MAX_SNAPSHOT_AGE_DAYS = 3;
 
 /** 주제판 코드(m.naver.com 메뉴) — 우리 주제와 닿는 판만 평소에 받는다. */
-export const HOMEFEED_PANELS = { HEALTH: "건강판", LIVINGHOME: "리빙푸드판", LECTURE: "지식판" } as const;
+// DATA(경제판)는 11-27 '노후 준비' 카테고리가 생기며 더했다 — 주식·부동산 글이 대부분이라 프롬프트에서 걸러 쓴다.
+export const HOMEFEED_PANELS = { HEALTH: "건강판", LIVINGHOME: "리빙푸드판", LECTURE: "지식판", DATA: "경제판" } as const;
 export type HomefeedPanelCode = keyof typeof HOMEFEED_PANELS;
 
 export interface HomefeedCard {
@@ -97,7 +98,7 @@ export function loadHomefeedTrends(now: Date = new Date()): HomefeedTrendSnapsho
   return ageDays <= MAX_SNAPSHOT_AGE_DAYS ? snapshot : null;
 }
 
-const SOURCE_LIMITS: Record<string, number> = { home: 70, HEALTH: 60, LIVINGHOME: 40, LECTURE: 40 };
+const SOURCE_LIMITS: Record<string, number> = { home: 70, HEALTH: 60, LIVINGHOME: 40, LECTURE: 40, DATA: 60 };
 
 /** 카드 → 스냅샷. 블로그 글만, 제목 중복은 한 번만, 지면별 상한까지. */
 export function buildHomefeedSnapshot(cards: readonly HomefeedCard[], fetchedBy: string, now: Date = new Date()): HomefeedTrendSnapshot {
@@ -143,7 +144,11 @@ export function homefeedPromptLines(snapshot: HomefeedTrendSnapshot | null): str
   const knowledge = pick(snapshot.items, "LECTURE", 16);
   const living = pick(snapshot.items, "LIVINGHOME", 12);
   const home = pick(snapshot.items, "home", 16);
-  if (health.length + knowledge.length + living.length + home.length === 0) return [];
+  // 경제판은 노후·연금·건보료·지원 제도 글만 추린다(주식·부동산은 pick이 이미 뺀다).
+  const economy = pick(snapshot.items, "DATA", 60)
+    .filter((item) => /연금|건보료|건강보험|피부양자|퇴직|정년|은퇴|노후|실업급여|장려금|생활비|가계부|절약|저축|수급/.test(item.title))
+    .slice(0, 10);
+  if (health.length + knowledge.length + living.length + home.length + economy.length === 0) return [];
   const lines: string[] = [
     "", "---",
     `## 지금 네이버 메인에 떠 있는 블로그 글 제목 (${snapshot.fetchedAt.slice(0, 10)} 수집 · 비로그인 인기 피드)`,
@@ -161,6 +166,10 @@ export function homefeedPromptLines(snapshot: HomefeedTrendSnapshot | null): str
   if (living.length) {
     lines.push("", "### 리빙푸드판");
     for (const item of living) lines.push(`- ${item.title}`);
+  }
+  if (economy.length) {
+    lines.push("", "### 경제판 (노후·연금·건강보험료 글만 — '노후 준비' 카테고리 참고용. 공포·분노를 부추기는 제목 결은 따라 하지 않음)");
+    for (const item of economy) lines.push(`- ${item.title}`);
   }
   if (home.length) {
     lines.push("", "### 홈판(추천)");

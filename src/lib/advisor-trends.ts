@@ -442,7 +442,7 @@ export function advisorPromptLines(snapshot: AdvisorTrendSnapshot | null): strin
     "### 이 트렌드를 쓰는 법 (반드시 반영)",
     "- **전체 후보의 3분의 1 이상은 이 트렌드에서 출발하세요.** NEW·상승([우선]) 검색어를 먼저 보고, 유지·하락([보조])은 마땅한 게 없을 때만 씁니다.",
     "- 성별·연령은 30세 이상 그룹을 기본으로 쓰고, 20대·10대 목록은 다른 데서 마땅한 게 없을 때만 씁니다(20대 먼저).",
-    "- 우리 카테고리 안의 검색어(예: 독감 증상)는 그대로 키워드로 써도 됩니다.",
+    "- 우리 카테고리 안의 검색어(예: 독감 증상, 강아지 귤)는 그대로 키워드로 써도 됩니다. 반려동물 검색어는 반려동물 카테고리로, 연금·건강보험료 검색어는 노후 준비 카테고리로, 피부·탈모 검색어는 피부 두피 관리 카테고리로 냅니다.",
     "- 카테고리 밖 검색어는 **그 소재를 생활·건강 정보 각도로 엮으세요.** 예: 맛집 '○○ 초코찹쌀떡 ▲60' → '찹쌀떡 칼로리, 혈당 걱정될 때 먹는 법' / 맛집 '고사리육내탕 NEW' → '고사리 효능과 손질법', '국물 요리 나트륨 줄이는 법' / 여행 '후쿠오카 여행' → '여행 중 변비·소화 관리'.",
     "- 엮은 주제의 <keyword>는 트렌드 원어가 아니라 **사람들이 실제로 검색할 짧은 정보성 질의**(예: 찹쌀떡 칼로리, 고사리 효능)로 쓰세요. 특정 가게·브랜드 이름은 키워드에 넣지 않습니다.",
     "- 억지로 엮지 마세요. 연예인·인물의 사생활·논란, 정치, 사건사고, 할인·이벤트·쿠폰, 브랜드 홍보는 엮지 않습니다. 꿈 심리 카테고리에는 트렌드를 쓰지 않습니다.",
@@ -466,7 +466,8 @@ export function advisorStrategySignals(snapshot: AdvisorTrendSnapshot | null): {
     if (out.has(key)) return;
     out.set(key, { source: "advisor", text: item.query, meta: `어드바이저 ${scope}${rising(item) ? " 급상승" : ""}${mark(item)}` });
   };
-  for (const cat of ["건강·의학", "요리·레시피", "육아·결혼"]) for (const item of snapshot.categories[cat] ?? []) add(cat, item);
+  // 반려동물은 11-27에 카테고리가 생겨 그 주제의 검색어를 그대로 키워드로 쓸 수 있다.
+  for (const cat of ["건강·의학", "요리·레시피", "육아·결혼", "반려동물"]) for (const item of snapshot.categories[cat] ?? []) add(cat, item);
   for (const code of snapshot.demoOrder.filter(isPrimaryDemo)) {
     for (const item of snapshot.demos[code] ?? []) {
       // 독자층 그룹 상위에는 연예 이슈가 많다 — 건강·생활 쪽 카테고리에도 함께 뜬 검색어만 신호로 쓴다.

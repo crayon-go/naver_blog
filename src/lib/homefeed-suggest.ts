@@ -32,6 +32,7 @@ export function homefeedSuggestionSystem(blogName: string): string {
 4. **중년의 삶·관계·마음**: "50대, 마음 편히 살려면 버릴 생각 3가지", "가까이할수록 지치는 사람 유형 5가지"
 5. **살림의 발견**: "8년 묵은 창문을 혼자 닦은 방법", "보일러 바꾸기 전에 알았으면 좋았을 것"
 6. **지금 철의 이야기**: 김장·난방·독감·연말처럼 이번 주에 다들 겪는 일
+카테고리마다 '홈판 각도'가 따로 주어집니다. 운동·식단·피부·노후·반려동물처럼 건강 밖의 카테고리는 위 유형을 그 카테고리의 소재(동작, 한 끼 구성, 씻고 말리는 습관, 은퇴 앞뒤의 헷갈림, 강아지·고양이의 행동과 먹거리)에 옮겨 쓰세요.
 
 ## 쓰지 않는 것
 - "○○ 효능 부작용 먹는 법" 같은 검색형 나열 주제(검색 갈래가 따로 씁니다).
@@ -67,7 +68,7 @@ export function homefeedSuggestionSystem(blogName: string): string {
 
 // ── 어드바이저 트렌드(검색 유입) — 홈판 갈래에는 '지금 사람들이 무엇에 관심이 있는가'로만 쓴다 ─────────────
 
-const ADVISOR_HOMEFEED_CATEGORIES = ["건강·의학", "요리·레시피", "일상·생각", "인테리어·DIY", "육아·결혼"];
+const ADVISOR_HOMEFEED_CATEGORIES = ["건강·의학", "요리·레시피", "일상·생각", "인테리어·DIY", "육아·결혼", "반려동물"];
 
 function risingOrNew(item: AdvisorTrendItem): boolean {
   return item.rankChange === null || item.rankChange > 0;

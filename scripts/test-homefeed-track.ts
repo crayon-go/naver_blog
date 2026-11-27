@@ -9,7 +9,9 @@ import { db } from "../src/lib/db";
 import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
 import { CATEGORY_GUIDES, CATEGORY_OPTIONS, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, SUGGEST_CATEGORIES, categorySuggestWeight, categoryTheme } from "../src/lib/anthropic";
 import { categoryStyle } from "../src/app/home/category-style";
-import { fallbackCandidates } from "../src/lib/affiliate-links";
+import { buildJudgePrompt, fallbackCandidates, isExcludedProduct } from "../src/lib/affiliate-links";
+import { advisorStrategySignals, type AdvisorTrendSnapshot } from "../src/lib/advisor-trends";
+import { generateThumbnailCopy } from "../src/lib/thumbnail-copy";
 import { HOMEFEED_CATEGORY_WEIGHTS, homefeedCategoryAngle } from "../src/lib/content-track";
 import { isOffTopicKeyword } from "../src/lib/keyword-filters";
 import { extractBlogPostRefs, extractPostText, referencePromptLines } from "../src/lib/reference-posts";
@@ -470,4 +472,77 @@ test("reference posts: search links, post text and the prompt rules", () => {
   const plain = buildDraftUserPrompt({ ...topic, topic_source: null }, blueprint, "[경험]", [], null, "", [], "search", referencePromptLines([]));
   assert.equal(plain.split("[카테고리 가이드 — 노후 준비]").length, 2, "the guide is not repeated on the search track");
   assert.match(plain, /\[참고 자료 없음\]/);
+});
+
+// ── 2026-11-27 전 과정 점검에서 메운 누락 ─────────────────────────────────────
+
+const PET = "리빙::반려동물";
+
+test("pet posts get pet products; every other category still excludes them", () => {
+  assert.equal(isExcludedProduct("강아지 배변패드 100매"), true);
+  assert.equal(isExcludedProduct("강아지 배변패드 100매", GUIDE), true);
+  assert.equal(isExcludedProduct("강아지 배변패드 100매", PET), false);
+  assert.equal(isExcludedProduct("업소용 반려동물 미용 테이블", PET), true, "bulk and trade products stay out");
+  const product = [{ id: "1", productName: "고양이 스크래처", commissionRate: 3 }] as unknown as Parameters<typeof buildJudgePrompt>[2];
+  assert.match(buildJudgePrompt({ title: "고양이 스크래칭 이유", category: PET }, "고양이 스크래처", product), /보호자가 실제로 집에서 살 만한 반려동물 용품/);
+  assert.match(buildJudgePrompt({ title: "무릎 보호대 고르는 법", category: GUIDE }, "무릎 보호대", product), /대상이 다름 — 반려동물용/);
+});
+
+test("new categories keep their safety rules on the home feed track; older categories are unchanged", () => {
+  const blueprint = buildTopicBlueprint({ title: "강아지가 발을 계속 핥는 이유 4가지", keyword: "강아지 발 핥기", category: PET, intent: "cause", track: "homefeed" });
+  const topic = {
+    id: 3, title: "강아지가 발을 계속 핥는 이유 4가지", keyword: "강아지 발 핥기", category: PET, difficulty: 1, status: "queued",
+    topic_intent: "cause", topic_cluster: null, suggestion_reason: null, topic_source: "homefeed" as string | null,
+  };
+  const pet = buildDraftUserPrompt(topic, blueprint, "[경험]", [], null, "", []);
+  assert.match(pet, /\[카테고리 가이드 — 반려동물\]/);
+  assert.match(pet, /동물병원·수의사/);
+  assert.match(pet, /안전·금지·정확성 규칙만 따르고, 분량·구조·톤은 아래 홈판 글 계약/);
+  assert.ok(pet.indexOf("[카테고리 가이드 — 반려동물]") < pet.indexOf("[홈판 글 계약"));
+  const guide = buildDraftUserPrompt({ ...topic, category: GUIDE }, blueprint, "[경험]", [], null, "", []);
+  assert.doesNotMatch(guide, /\[카테고리 가이드 — /, "older categories still get only the feed contract");
+});
+
+test("feed snapshot adds retirement titles from the economy panel and nothing about stocks or housing", () => {
+  const snapshot = buildHomefeedSnapshot([
+    card("\"12월부터 건보료 내라고?\" 피부양자 자격상실 이유", "DATA"),
+    card("실업급여 개편 2027년 월 지급액 하한액 상한액 변화", "DATA"),
+    card("삼성전자 주가 이제 진짜 오릅니다 반등 신호 3개", "DATA"),
+    card("강남 은마아파트 시세가 33억원에서 더 내려가는 조건", "DATA"),
+    card("호텔 혜택 좋은 신용카드, 연회비 26만원인데 갱신한 이유", "DATA"),
+  ], "tester", new Date("2026-11-27T00:00:00Z"));
+  const lines = homefeedPromptLines(snapshot).join("\n");
+  assert.match(lines, /### 경제판[^\n]*\n- "12월부터 건보료 내라고\?" 피부양자 자격상실 이유\n- 실업급여 개편/);
+  assert.doesNotMatch(lines, /삼성전자|은마아파트|신용카드/);
+});
+
+test("home feed cover caption compresses the title instead of leading with the keyword", async () => {
+  const title = "양치하면서 한 발로 서기, 50대 균형감각에 생기는 일";
+  let prompt = "";
+  const feed = await generateThumbnailCopy(title, "균형 운동", null, async (text) => {
+    prompt = text;
+    return "<line1>양치하며 한 발 서기</line1><line2>50대에 생기는 일</line2>";
+  }, { track: "homefeed" });
+  assert.match(prompt, /제목을 두 줄로 줄인 것/);
+  assert.doesNotMatch(prompt, /핵심 키워드를 그대로 담은 말/);
+  assert.deepEqual(feed.lines, ["양치하며 한 발 서기", "50대에 생기는 일"]);
+  assert.equal(feed.source, "model", "a caption without the search keyword is accepted on the home feed track");
+  // 검색 갈래는 예전대로 키워드가 없는 자막을 받지 않고 제목에서 만든다.
+  const search = await generateThumbnailCopy(title, "균형 운동", null, async () => "<line1>양치하며 한 발 서기</line1><line2>50대에 생기는 일</line2>");
+  assert.equal(search.source, "fallback");
+});
+
+test("trend signals reach the new categories: advisor pet queries count, scoped trends stay in their own category", async () => {
+  const snapshot = {
+    fetchedAt: "2026-11-27T00:00:00Z", dataDate: "2026-11-26", fetchedBy: "t", categoryOrder: [], demoOrder: [], demoLabels: {}, demos: {},
+    categories: { "반려동물": [{ query: "강아지 귤", rank: 1, rankChange: 12, ratio: null }], "패션·미용": [{ query: "자라 세일", rank: 1, rankChange: 3, ratio: null }] },
+    mainInflowTitles: [],
+  } as AdvisorTrendSnapshot;
+  const signals = advisorStrategySignals(snapshot).map((signal) => signal.text);
+  assert.deepEqual(signals, ["강아지 귤"], "brand-heavy topics are not direct signals");
+  const route = fs.readFileSync(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+  assert.match(route, /OPTIONAL_CATEGORIES\.includes\(cat\)\) \{\s*picked = \[\s*\.\.\.\(trends\.items as TrendItem\[\]\)\.filter\(\(t\) => t\.scope === cat\)/);
+  assert.match(route, /const common = \(trends\.items as TrendItem\[\]\)\.filter\(\(t\) => !t\.scope\);/);
+  const trends = fs.readFileSync(path.join(process.cwd(), "src/lib/trends.ts"), "utf8");
+  for (const category of OPTIONAL_CATEGORIES) assert.ok(trends.split(`scope: "${category}"`).length >= 3, `${category}: trend group and seed`);
 });

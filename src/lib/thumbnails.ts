@@ -11,6 +11,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { applyThumbnailCopyOverlay, thumbnailTheme } from "./thumbnail-overlay";
 import { generateThumbnailCopy } from "./thumbnail-copy";
+import { draftTrack } from "./content-track-store";
 import { currentAccountKeyOrNull } from "./account-context";
 import OpenAI from "openai";
 import type { ImagesResponse } from "openai/resources/images";
@@ -165,7 +166,8 @@ export async function generateOneImage(
     let processed = await prepareImage(generated.buffer);
     // 대표 이미지는 두 줄 자막(키워드 줄 + 끌리는 줄)을 계정별 디자인으로 합성
     if (isRepresentative) {
-      const copy = await generateThumbnailCopy(ctx.title, ctx.keyword);
+      // 홈판 갈래 글은 검색어 줄 대신 제목의 상황·결과를 두 줄로 얹는다(thumbnail-copy.ts).
+      const copy = await generateThumbnailCopy(ctx.title, ctx.keyword, null, undefined, { track: draftTrack(ctx.draftId) });
       processed = await applyThumbnailCopyOverlay(processed, copy, thumbnailTheme(currentAccountKeyOrNull()));
     }
     const prefix = isRepresentative ? "cover" : `body-${sectionIndex}`;

@@ -51,6 +51,20 @@ export function fallbackThumbnailCopy(title: string, keyword?: string | null): T
   return { lines: [first, second || first], accent, source: "fallback" };
 }
 
+// 홈판 갈래(content-track.ts)의 자막 — 검색어 줄 대신 제목의 상황과 결과를 두 줄로 줄인다.
+// 건강판에 뜬 글의 자막이 이 꼴이다("매일 뒤꿈치 들고 양치질 / 한 달 후 생기는 일", "가난을 부르는 / 소비 습관 3가지").
+export function buildFeedThumbnailCopyPrompt(title: string): string {
+  return [
+    `글 제목: ${title}`,
+    "",
+    "네이버 메인 추천 피드에 작게 보일 대표 이미지(정사각형)에 크게 얹을 자막 두 줄을 쓰세요. 제목을 두 줄로 줄인 것입니다.",
+    "- 1줄: 제목 앞부분의 대상·상황·행동(공백 빼고 11자 이내). 예: \"뒤꿈치 들고 양치\", \"50대 단톡방 피로\".",
+    "- 2줄: 제목이 약속한 결과나 숫자(공백 빼고 11자 이내). 예: \"한 달 후 생기는 일\", \"마음 덜 쓰는 4가지\".",
+    "- 제목에 있는 낱말로만 씁니다. 제목에 없는 숫자·효과를 만들지 않습니다. 과장(충격·무조건·완치·특효) 금지. 물음표·느낌표는 쓰지 않습니다.",
+    "출력: <line1>첫 줄</line1><line2>둘째 줄</line2> 만 출력합니다.",
+  ].join("\n");
+}
+
 export function buildThumbnailCopyPrompt(title: string, keyword: string): string {
   return [
     `글 제목: ${title}`,
@@ -79,11 +93,15 @@ export async function generateThumbnailCopy(
   keyword?: string | null,
   entity?: string | null,
   ask: AskCopyModel = defaultAsk,
+  options: { track?: "search" | "homefeed" } = {},
 ): Promise<ThumbnailCopy> {
   const query = keyword?.trim() || title.split(/[,，]/)[0].trim();
-  const anchors = [query, entity?.trim() ?? "", query.split(/\s+/)[0]].filter(Boolean);
+  const feed = options.track === "homefeed";
+  // 홈판 자막은 검색어가 꼭 들어가지 않는다 — 제목의 낱말 하나만 그대로 있으면 된다(강조색은 그 낱말에).
+  const titleWords = feed ? normalizeLine(title).split(/[\s,，]+/).filter((word) => chars(word) >= 2) : [];
+  const anchors = [query, entity?.trim() ?? "", query.split(/\s+/)[0], ...titleWords].filter(Boolean);
   try {
-    const parsed = parseThumbnailCopy(await ask(buildThumbnailCopyPrompt(title, query)), anchors);
+    const parsed = parseThumbnailCopy(await ask(feed ? buildFeedThumbnailCopyPrompt(title) : buildThumbnailCopyPrompt(title, query)), anchors);
     if (parsed) return parsed;
   } catch (error) {
     console.warn("[thumbnail-copy] 자막 문구 생성 실패, 제목에서 만듦:", error instanceof Error ? error.message.slice(0, 120) : error);
