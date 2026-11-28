@@ -272,3 +272,36 @@ test("session preflight failure keeps the error terminal contract", { timeout: 2
     removeJob(result.job.key);
   }
 });
+
+// 화면이 내려갈 때 쓰는 "조용히 멈추기" — fetch abort와 달리 예외도 거부된 promise도 남기지 않는다.
+function openEndedSse(first: string): { response: Response; cancelled: () => boolean } {
+  let wasCancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode(first)); },
+    cancel() { wasCancelled = true; },
+  });
+  return { response: new Response(stream), cancelled: () => wasCancelled };
+}
+
+test("stopSignal ends an open stream quietly", { timeout: 2_000 }, async () => {
+  const { response, cancelled } = openEndedSse("event: resume\ndata: {\"total\":3}\n\n");
+  const stop = new AbortController();
+  const events: string[] = [];
+  const consuming = consumeSseResponse(response, (event) => { events.push(event.type); }, { stopSignal: stop.signal });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ["resume"]);
+  stop.abort();
+  await consuming; // 예외 없이 끝나야 한다 — 서버는 스트림을 닫지 않았다.
+  assert.equal(cancelled(), true, "stream cancelled so the connection is released");
+  assert.equal(response.body?.locked, false, "reader lock released");
+});
+
+test("stopSignal already aborted reads nothing", { timeout: 2_000 }, async () => {
+  const { response, cancelled } = openEndedSse("event: resume\ndata: {}\n\n");
+  const stop = new AbortController();
+  stop.abort();
+  const events: string[] = [];
+  await consumeSseResponse(response, (event) => { events.push(event.type); }, { stopSignal: stop.signal });
+  assert.deepEqual(events, []);
+  assert.equal(cancelled(), true);
+});

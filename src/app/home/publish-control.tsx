@@ -75,7 +75,8 @@ export function PublishButton({
   // 누적 카운터(_total/_done/_failed)를 실어 보내므로 "설정"으로 처리(누적 아님) — history
   // 절단·이중 구독에도 카운터가 어긋나지 않는다.
   // showSummaryAlert: 새로 시작(POST)일 때만 완료 alert를 띄운다(재접속 복원 시엔 조용히).
-  async function consumeStream(res: Response, showSummaryAlert: boolean) {
+  // stopSignal: 화면이 내려갈 때 읽기만 조용히 멈춘다(마운트 재접속 전용).
+  async function consumeStream(res: Response, showSummaryAlert: boolean, stopSignal?: AbortSignal) {
     if (!res.body) throw new Error("응답 스트림을 열 수 없습니다.");
     if (consumingRef.current) return; // 이미 다른 스트림이 소비 중 — 이중 구독 방지.
     consumingRef.current = true;
@@ -146,7 +147,7 @@ export function PublishButton({
             const p = data as { message: string };
             throw new Error(p.message);
           }
-      });
+      }, { stopSignal });
     } finally {
       consumingRef.current = false;
     }
@@ -154,20 +155,30 @@ export function PublishButton({
 
   // 마운트 시 진행 중 발행 작업에 재접속(새로고침/탭 재오픈 복원).
   useEffect(() => {
-    const controller = new AbortController();
+    // 화면이 내려갈 때 fetch를 abort하지 않는다 — abort는 AbortError를 만들어 개발 터미널에
+    // "unhandledRejection"으로 찍혔다(2026-11-28, 재시작 직후 첫 화면). 대신 읽기만 조용히 멈춘다:
+    // 응답이 아직 안 왔으면 오는 대로 본문을 버리고, 읽는 중이면 스트림을 cancel한다.
+    const stop = new AbortController();
     (async () => {
       try {
-        const res = await apiFetch("/api/publish/schedule", { method: "GET", cache: "no-store", signal: controller.signal });
-        if (res.ok) await consumeStream(res, false);
+        const res = await apiFetch("/api/publish/schedule", { method: "GET", cache: "no-store" });
+        if (stop.signal.aborted) {
+          void res.body?.cancel().catch(() => {});
+          return;
+        }
+        if (res.ok) await consumeStream(res, false, stop.signal);
       } catch {
         // attach 실패는 무시
       } finally {
-        setRunning(false);
-        setProgress(null);
-        cbRef.current.onPublished();
+        // 내려간 화면은 상태를 건드리지 않는다 — 뒤늦게 끝난 옛 요청이 새로 붙은 진행 표시를 지우면 안 된다.
+        if (!stop.signal.aborted) {
+          setRunning(false);
+          setProgress(null);
+          cbRef.current.onPublished();
+        }
       }
     })();
-    return () => controller.abort();
+    return () => stop.abort();
     // 진행 중 job 자동 attach는 마운트 시 한 번만 실행한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
