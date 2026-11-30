@@ -156,7 +156,7 @@ export function useAutomation(options: {
             setRunning(false);
             return false;
           }
-        });
+        }, { stopSignal: signal });
         return outcome;
       } catch {
         // 스트림 읽기 중 예외 = 연결 끊김. 취소로 끊긴 게 아니면 재연결 대상.
@@ -176,7 +176,12 @@ export function useAutomation(options: {
       while (mountedRef.current && !signal.aborted) {
         let outcome: "finished" | "idle" | "dropped" = "dropped";
         try {
-          const res = await apiFetch(handlersRef.current.endpoint, { signal, cache: "no-store" });
+          // signal을 fetch에 걸지 않는다 — 끊으면 AbortError가 남는다. 읽기만 조용히 멈춘다(publish-control과 같은 방식).
+          const res = await apiFetch(handlersRef.current.endpoint, { cache: "no-store" });
+          if (signal.aborted) {
+            void res.body?.cancel().catch(() => {});
+            return;
+          }
           if (res.ok) outcome = await consumeStream(res, signal);
           else outcome = "dropped";
         } catch {

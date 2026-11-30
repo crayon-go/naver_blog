@@ -96,7 +96,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
 
   const load = useUiPoll(async (signal) => {
     try {
-      const res = await apiFetch("/api/neighbors/schedules", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      const res = await apiFetch("/api/neighbors/schedules", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         schedules: ScheduleInfo[];
@@ -408,7 +408,7 @@ function RunLog({ kind, run, runs }: { kind: string; run: RunEntry; runs: RunEnt
     try {
       const res = await apiFetch(`/api/automation/runs?kind=${encodeURIComponent(kind)}&id=${id}`, {
         cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        signal: AbortSignal.timeout(15_000),
       });
       const data = (await res.json().catch(() => ({}))) as { lines?: unknown; error?: string };
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);

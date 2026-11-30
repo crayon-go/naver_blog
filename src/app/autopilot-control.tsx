@@ -84,7 +84,7 @@ export function AutopilotControl({ onCompleted }: { onCompleted?: () => Promise<
     const ticket = requests.beginRead();
     if (!ticket) return;
     try {
-      const res = await apiFetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      const res = await apiFetch("/api/autopilot", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (typeof data.enabled !== "boolean" || !Number.isInteger(data.hour)) throw new Error("설정 응답이 올바르지 않습니다.");

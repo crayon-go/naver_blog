@@ -93,7 +93,8 @@ async function fixture(initialRunning = false) {
       return route.abort();
     }
     // 화면이 /main 아래에 있으니 모든 API 호출에 계정이 붙어야 한다(apiFetch).
-    if (url.pathname.startsWith("/api/") && url.searchParams.get("account") !== "main") {
+    // /api/image-mode는 계정과 무관한 전역 스위치라 계정 없이 부른다.
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/image-mode" && url.searchParams.get("account") !== "main") {
       errors.push(`API request without account: ${url}`);
     }
     if (request.method() !== "GET") {
@@ -123,8 +124,9 @@ async function fixture(initialRunning = false) {
     return (await header.count()) > 0 && ((await header.textContent())?.includes(initialRunning ? "진행 중" : "ON") ?? false);
   });
   await until(() => calls.schedules > 0);
-  // PublishButton also refreshes topics on mount (twice under StrictMode).
-  await until(() => calls.topics === 2);
+  // PublishButton also refreshes topics on mount. Under StrictMode the first mount is torn down
+  // before its attach request settles, and a torn-down mount no longer touches state (2026-11-28).
+  await until(() => calls.topics === 1);
   await page.clock.pauseAt(new Date(Date.now() + 1000));
   calls.topics = 0;
   handlers.topics = async (route) => {
