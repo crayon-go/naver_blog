@@ -742,6 +742,14 @@ export const CATEGORY_SUGGEST_WEIGHTS: Record<string, number> = {
   "리빙::반려동물": 0.7,
 };
 
+/**
+ * 카테고리 균형을 셀 때의 시작 시각(UTC, SQLite created_at 형식). 카테고리 구성이 바뀐 순간 이전 기록은 세지 않는다.
+ * 2026-11-27 17:21 KST에 5개를 더했는데, 균형이 그 전 14일까지 세는 바람에 새 카테고리는 "0건 = 크게 밀림",
+ * 기존 4개는 "23건씩 = 이미 넘침"으로 보여 검색 글 전부가 새 카테고리로만 갔다(11-27~12-01 3계정 모두, 기존 주력 0건).
+ * 카테고리를 다시 늘리거나 가중치를 크게 바꾸면 이 값도 그 시각으로 옮긴다. 14일이 지나면 효과가 없어진다.
+ */
+export const CATEGORY_BALANCE_SINCE = "2026-11-27 08:21:00";
+
 export function categorySuggestWeight(category: string): number {
   const weight = CATEGORY_SUGGEST_WEIGHTS[category];
   return Number.isFinite(weight) && weight > 0 ? weight : 1;

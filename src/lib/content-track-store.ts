@@ -39,15 +39,16 @@ export function recentTrackCounts(days: number): TrackCounts {
 }
 
 /** 최근 N일에 만든 주제 수를 카테고리별로 — 한 갈래만 센다. */
-export function recentTopicCountsByCategoryForTrack(days: number, track: ContentTrack): Record<string, number> {
+// since(UTC "YYYY-MM-DD HH:MM:SS")를 주면 그보다 앞선 기록은 세지 않는다 — CATEGORY_BALANCE_SINCE 참고.
+export function recentTopicCountsByCategoryForTrack(days: number, track: ContentTrack, options: { since?: string } = {}): Record<string, number> {
   const rows = db()
     .prepare(
       `SELECT category, COUNT(*) AS count FROM topics
-       WHERE status != 'archived' AND created_at >= datetime('now', ?)
+       WHERE status != 'archived' AND created_at >= max(datetime('now', ?), ?)
          AND ${track === "homefeed" ? HOMEFEED_SQL : `NOT ${HOMEFEED_SQL}`}
        GROUP BY category`
     )
-    .all(`-${Math.max(1, Math.floor(days))} days`) as { category: string; count: number }[];
+    .all(`-${Math.max(1, Math.floor(days))} days`, options.since ?? "") as { category: string; count: number }[];
   const out: Record<string, number> = {};
   for (const row of rows) out[row.category] = row.count;
   return out;

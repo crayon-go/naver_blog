@@ -7,7 +7,7 @@ import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { db } from "../src/lib/db";
 import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
-import { CATEGORY_GUIDES, CATEGORY_OPTIONS, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, SUGGEST_CATEGORIES, categorySuggestWeight, categoryTheme } from "../src/lib/anthropic";
+import { CATEGORY_BALANCE_SINCE, CATEGORY_GUIDES, CATEGORY_OPTIONS, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, SUGGEST_CATEGORIES, allocateCategoryCounts, categorySuggestWeight, categoryTheme } from "../src/lib/anthropic";
 import { categoryStyle } from "../src/app/home/category-style";
 import { buildJudgePrompt, fallbackCandidates, isExcludedProduct } from "../src/lib/affiliate-links";
 import { advisorStrategySignals, type AdvisorTrendSnapshot } from "../src/lib/advisor-trends";
@@ -26,7 +26,7 @@ import {
   trackOfSource,
   usesProductSlots,
 } from "../src/lib/content-track";
-import { draftUsesProductSlots, homefeedRatio, homefeedTrackReady, markHomefeedTrackReady, recentTrackCounts, setHomefeedRatio, topicTrack } from "../src/lib/content-track-store";
+import { draftUsesProductSlots, homefeedRatio, homefeedTrackReady, markHomefeedTrackReady, recentTopicCountsByCategoryForTrack, recentTrackCounts, setHomefeedRatio, topicTrack } from "../src/lib/content-track-store";
 import { buildContentStudioCandidatePrompt } from "../src/lib/content-studio-generation";
 import { createContentStudioSelection, scoreIntroCandidates, scoreTitleCandidates, type ContentStudioContext } from "../src/lib/content-studio";
 import { HOMEFEED_DRAFT_BRIEF, buildDraftUserPrompt } from "../src/lib/draft-generation";
@@ -545,4 +545,38 @@ test("trend signals reach the new categories: advisor pet queries count, scoped 
   assert.match(route, /const common = \(trends\.items as TrendItem\[\]\)\.filter\(\(t\) => !t\.scope\);/);
   const trends = fs.readFileSync(path.join(process.cwd(), "src/lib/trends.ts"), "utf8");
   for (const category of OPTIONAL_CATEGORIES) assert.ok(trends.split(`scope: "${category}"`).length >= 3, `${category}: trend group and seed`);
+});
+
+// 2026-12-01: 카테고리를 늘린 뒤 검색 글이 전부 새 카테고리로만 갔다 — 균형이 늘리기 전 14일과 홈판 글까지 셌기 때문.
+test("search balance counts only search topics since the category set changed", () => {
+  const SPLIT = "2026-11-27 08:21:00";
+  assert.equal(CATEGORY_BALANCE_SINCE, SPLIT, "update this test together with the constant");
+  const LIVING = "리빙::리빙 정보";
+  const STRETCH = "생활건강::운동 스트레칭";
+  const at = (title: string, category: string, source: string | null, createdAt: string) =>
+    db().prepare("INSERT INTO topics (title, category, status, topic_source, created_at) VALUES (?, ?, 'published', ?, ?)")
+      .run(title, category, source, createdAt);
+  // 늘리기 전 기존 카테고리 기록(세면 안 됨), 늘린 뒤 검색·홈판 기록
+  at("before 1", LIVING, "autocomplete", "2026-11-26 03:00:00");
+  at("before 2", LIVING, "autocomplete", "2026-11-27 08:20:59");
+  at("after search", STRETCH, "autocomplete", "2026-11-28 00:00:00");
+  at("after feed", LIVING, "homefeed", "2026-11-28 00:00:00");
+  // SQLite datetime('now')는 실제 시계라 창을 넉넉히(10년) 잡고 since만 검사한다.
+  const since = recentTopicCountsByCategoryForTrack(3650, "search", { since: SPLIT });
+  assert.equal(since[LIVING] ?? 0, 0, "records before the split and home feed records are not counted");
+  assert.equal(since[STRETCH], 1);
+  const all = recentTopicCountsByCategoryForTrack(3650, "search");
+  assert.ok((all[LIVING] ?? 0) >= 2, "without since the old records still count");
+  assert.equal(recentTopicCountsByCategoryForTrack(3650, "homefeed", { since: SPLIT })[LIVING], 1);
+
+  // 3계정 실측 모양: 늘린 뒤 검색 글이 새 카테고리에만 11건 → 다음 회차 4슬롯은 기존 주력 카테고리로 간다.
+  const afterSplit: Record<string, number> = {
+    "생활건강::운동 스트레칭": 4, "생활건강::건강 식단": 4, "생활건강::피부 두피 관리": 1, "리빙::반려동물": 1, "리빙::노후 준비": 1,
+  };
+  const next = allocateCategoryCounts(SUGGEST_CATEGORIES, 3, afterSplit, { [DREAM]: 1, [MIND]: 2 }, 4);
+  const core = [BODY, GUIDE, LIVING, "생활건강::부모님 건강"];
+  assert.equal(core.reduce((sum, cat) => sum + (next[cat] ?? 0), 0), 4, JSON.stringify(next));
+  // 예전 방식(늘리기 전 14일을 셈)이면 기존 주력은 0건이었다.
+  const legacy = allocateCategoryCounts(SUGGEST_CATEGORIES, 3, { ...afterSplit, [BODY]: 24, [GUIDE]: 23, [LIVING]: 23, "생활건강::부모님 건강": 23 }, { [DREAM]: 1, [MIND]: 2 }, 4);
+  assert.equal(core.reduce((sum, cat) => sum + (legacy[cat] ?? 0), 0), 0, "documents the bug this replaces");
 });

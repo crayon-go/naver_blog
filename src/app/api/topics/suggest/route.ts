@@ -7,6 +7,7 @@ import {
   SUGGEST_CATEGORIES,
   OPTIONAL_CATEGORIES,
   allocateCategoryCounts,
+  CATEGORY_BALANCE_SINCE,
   categoryGuide,
   categoryTheme,
   categoryWeeklyCap,
@@ -165,7 +166,10 @@ async function handlePOST(req: Request) {
   // 가중치는 CATEGORY_SUGGEST_WEIGHTS(최근 45일 평균 조회수 실측 기반).
   // 최근 14일 실제 생성량을 함께 넘겨 "목표 점유율 대비 부족분" 기준으로 배분한다 — 회차별 반올림
   // 오차가 다음 회차에서 상계되므로 실제 비중이 가중치에 수렴한다(2026-08-22, 종전엔 0.5가 0.67로 샜다).
-  const balanceCounts = recentTopicCountsByCategory(14);
+  // 균형은 검색 갈래 글만, 카테고리 구성이 바뀐 뒤부터 센다(2026-12-01). 홈판 글까지 세면 홈판 가중치가 검색 배분을
+  // 거꾸로 깎고, 구성이 바뀌기 전 기록까지 세면 새 카테고리가 검색 몫을 전부 가져간다 — CATEGORY_BALANCE_SINCE 참고.
+  // 주간 상한(아래 weeklyCounts)은 그대로 두 갈래·실제 7일을 센다.
+  const balanceCounts = recentTopicCountsByCategoryForTrack(14, "search", { since: CATEGORY_BALANCE_SINCE });
   // 주간 상한이 걸린 카테고리(예: 꿈 심리 주 1건)는 최근 7일 신규 토픽 수를 빼서 남은 몫만 추천한다.
   // 상한은 배분에 "넘겨서" 안에서 적용해야 한다 — 배분 결과를 밖에서 깎으면 그 슬롯이 다음 순위
   // 카테고리로 흐르지 않고 사라진다(2026-09-02 추천 0건 교착. allocateCategoryCounts 주석 참고).
@@ -1160,7 +1164,7 @@ async function handleTrackedPOST(req: Request) {
     const excluded = [...new Set([...HOMEFEED_EXCLUDED_CATEGORIES, ...(body.excludeCategories ?? []), ...unavailableSuggestCategories()])];
     const eligible = SUGGEST_CATEGORIES.filter((cat) => !excluded.includes(cat));
     const share = eligible.length > 0 ? homefeedShare(total, ratio, recent) : 0;
-    homefeedAllocation = allocateHomefeedCounts(SUGGEST_CATEGORIES, share, recentTopicCountsByCategoryForTrack(14, "homefeed"), excluded);
+    homefeedAllocation = allocateHomefeedCounts(SUGGEST_CATEGORIES, share, recentTopicCountsByCategoryForTrack(14, "homefeed", { since: CATEGORY_BALANCE_SINCE }), excluded);
     searchBody = total - share > 0 ? { ...plain, total: total - share } : null;
   } else {
     const split = splitAllocationByTrack(counts!, ratio, recent, [...HOMEFEED_EXCLUDED_CATEGORIES, ...unavailableSuggestCategories()]);

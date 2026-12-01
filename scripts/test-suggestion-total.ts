@@ -204,7 +204,7 @@ const tests: { name: string; fn: () => void | Promise<void> }[] = [
     // counts는 가중치 배분 없이 그대로, 주간 상한만 적용한다.
     assert.match(source, /Math\.min\(counts\[cat\] \?\? 0, weeklyLimits\[cat\] \?\? Infinity\)/);
     assert.match(source, /const perCategory = count \?\? \(category \? 5 : 3\)/);
-    assert.match(source, /recentTopicCountsByCategory\(14\)/);
+    assert.match(source, /recentTopicCountsByCategoryForTrack\(14, "search", \{ since: CATEGORY_BALANCE_SINCE \}\)/);
     assert.match(source, /recentTopicCountsByCategory\(7\)/);
     assert.match(source, /weeklyLimits\[cat\] = remaining/);
     // 제외 카테고리는 배분 '안에서' 상한 0으로 건다 — 밖에서 깎으면 그 몫이 다른 카테고리로 안 흐른다.

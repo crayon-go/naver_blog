@@ -5089,7 +5089,9 @@ async function testTopicSuggestionShadowContract() {
   // 주간 상한은 배분 인자(weeklyLimits)로 넘겨야 한다 — 배분 결과를 밖에서 깎으면 그 슬롯이
   // 사라져 추천이 0건이 된다(2026-09-02 교착).
   assert.match(source, /allocateCategoryCounts\(requestedCategories, perCategory, balanceCounts, weeklyLimits, total\)/);
-  assert.match(source, /balanceCounts = recentTopicCountsByCategory\(14\)/);
+  assert.match(source, /balanceCounts = recentTopicCountsByCategoryForTrack\(14, "search", \{ since: CATEGORY_BALANCE_SINCE \}\)/);
+  // 주간 상한은 갈래·기준 시각과 무관하게 실제 7일을 센다.
+  assert.match(source, /weeklyCounts = recentTopicCountsByCategory\(7\)/);
   const allocationCall = source.indexOf("allocateCategoryCounts(requestedCategories");
   assert.ok(
     source.indexOf("weeklyLimits[cat] = remaining") >= 0 &&
