@@ -18,6 +18,7 @@ export function PublishSettingsControl() {
   const [count, setCount] = useState(3);
   const [headed, setHeaded] = useState(false);
   const [homefeedRatio, setHomefeedRatio] = useState(50);
+  const [affiliate, setAffiliate] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,18 +27,19 @@ export function PublishSettingsControl() {
   useEffect(() => {
     apiFetch("/api/settings")
       .then(async (r) => {
-        const s = (await r.json().catch(() => ({}))) as { daily_publish_count?: number; publish_headed?: boolean; homefeed_ratio?: number; error?: string };
+        const s = (await r.json().catch(() => ({}))) as { daily_publish_count?: number; publish_headed?: boolean; homefeed_ratio?: number; affiliate_enabled?: boolean; error?: string };
         if (!r.ok || !Number.isInteger(s.daily_publish_count)) throw new Error(s.error ?? `HTTP ${r.status}`);
         setCount(s.daily_publish_count as number);
         setHeaded(Boolean(s.publish_headed));
         if (Number.isInteger(s.homefeed_ratio)) setHomefeedRatio(s.homefeed_ratio as number);
+        if (typeof s.affiliate_enabled === "boolean") setAffiliate(s.affiliate_enabled);
         setLoaded(true);
       })
       .catch((err) => setError(`설정을 불러오지 못했습니다: ${err instanceof Error ? err.message : String(err)}`));
   }, []);
 
   // 화면 값을 먼저 바꾸고, 저장이 실패하면 이전 값으로 되돌린다.
-  async function save(next: { daily_publish_count?: number; publish_headed?: boolean; homefeed_ratio?: number }, rollback: () => void) {
+  async function save(next: { daily_publish_count?: number; publish_headed?: boolean; homefeed_ratio?: number; affiliate_enabled?: boolean }, rollback: () => void) {
     setSaving(true);
     setError(null);
     try {
@@ -69,6 +71,12 @@ export function PublishSettingsControl() {
     const previous = homefeedRatio;
     setHomefeedRatio(nextRatio);
     save({ homefeed_ratio: nextRatio }, () => setHomefeedRatio(previous));
+  }
+
+  function updateAffiliate(next: boolean) {
+    const previous = affiliate;
+    setAffiliate(next);
+    save({ affiliate_enabled: next }, () => setAffiliate(previous));
   }
 
   function updateHeaded(nextHeaded: boolean) {
@@ -148,6 +156,22 @@ export function PublishSettingsControl() {
               홈판 글은 상품 카드 없이 사진을 더 넣습니다.
             </p>
           </div>
+          <label className="mt-3 flex items-start gap-2 rounded-md border border-zinc-200 p-2 text-xs dark:border-zinc-800">
+            <input
+              type="checkbox"
+              checked={affiliate}
+              disabled={saving || !loaded}
+              onChange={(e) => updateAffiliate(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-emerald-600"
+            />
+            <span>
+              <span className="block font-medium text-zinc-700 dark:text-zinc-200">쿠팡 상품 연결</span>
+              <span className="block text-[12px] leading-snug text-zinc-500">
+                끄면 이 블로그는 상품 탐색·상품 카드·대가성 배너와 본문의 &apos;고를 기준&apos; 단락, 살 물건 주제를 모두 뺍니다.
+                이미 예약 등록된 글은 그대로입니다.
+              </span>
+            </span>
+          </label>
           <label className="mt-3 flex items-start gap-2 rounded-md border border-zinc-200 p-2 text-xs dark:border-zinc-800">
             <input
               type="checkbox"

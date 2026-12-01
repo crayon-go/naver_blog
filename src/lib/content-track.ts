@@ -39,9 +39,12 @@ export function sourceWithTrack(source: string, track: ContentTrack): string {
   return [HOMEFEED_SOURCE, ...rest].join(",");
 }
 
-/** 이 갈래의 글에 쇼핑 상품 자리(상품 카드가 붙고 AI 사진을 만들지 않는 소제목)를 두는지. */
-export function usesProductSlots(track: ContentTrack): boolean {
-  return track !== "homefeed" || HOMEFEED_AFFILIATE;
+/**
+ * 이 글에 쇼핑 상품 자리(상품 카드가 붙고 AI 사진을 만들지 않는 소제목)를 두는지.
+ * affiliate는 계정 스위치(affiliate-setting.ts affiliateEnabled) — 꺼진 계정은 갈래와 무관하게 상품 자리가 없다.
+ */
+export function usesProductSlots(track: ContentTrack, affiliate = true): boolean {
+  return affiliate && (track !== "homefeed" || HOMEFEED_AFFILIATE);
 }
 
 export function clampRatio(value: unknown): number {

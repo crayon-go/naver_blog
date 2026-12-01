@@ -7,7 +7,7 @@ import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { db } from "../src/lib/db";
 import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
-import { CATEGORY_BALANCE_SINCE, CATEGORY_GUIDES, CATEGORY_OPTIONS, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, SUGGEST_CATEGORIES, allocateCategoryCounts, categorySuggestWeight, categoryTheme } from "../src/lib/anthropic";
+import { CATEGORY_BALANCE_SINCE, CATEGORY_GUIDES, CATEGORY_OPTIONS, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, SUGGEST_CATEGORIES, allocateCategoryCounts, categorySuggestWeight, categoryTheme, draftSystemPrompt } from "../src/lib/anthropic";
 import { categoryStyle } from "../src/app/home/category-style";
 import { buildJudgePrompt, fallbackCandidates, isExcludedProduct } from "../src/lib/affiliate-links";
 import { advisorStrategySignals, type AdvisorTrendSnapshot } from "../src/lib/advisor-trends";
@@ -579,4 +579,21 @@ test("search balance counts only search topics since the category set changed", 
   // 예전 방식(늘리기 전 14일을 셈)이면 기존 주력은 0건이었다.
   const legacy = allocateCategoryCounts(SUGGEST_CATEGORIES, 3, { ...afterSplit, [BODY]: 24, [GUIDE]: 23, [LIVING]: 23, "생활건강::부모님 건강": 23 }, { [DREAM]: 1, [MIND]: 2 }, 4);
   assert.equal(core.reduce((sum, cat) => sum + (legacy[cat] ?? 0), 0), 0, "documents the bug this replaces");
+});
+
+test("products switched off: the draft and suggestion prompts drop the shopping parts, the default stays as it was", async () => {
+  const on = draftSystemPrompt();
+  const off = draftSystemPrompt({ shopping: false });
+  assert.equal(on, draftSystemPrompt({ shopping: true }));
+  assert.match(on, /독자의 구매 판단을 돕는 실용 정보/);
+  assert.doesNotMatch(off, /구매 판단|상품 카드로 붙|있으면 편한 도구·제품 종류/);
+  assert.match(off, /물건 소개는 하지 않습니다/);
+  assert.match(off, /① 쇼핑 상품 체험/, "the no-fake-review rule stays");
+  assert.equal(usesProductSlots("search", false), false);
+  assert.equal(usesProductSlots("search"), true);
+  const route = fs.readFileSync(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+  assert.match(route, /\$\{affiliateEnabled\(\) \? PURCHASE_TOPIC_SECTION : ""\}/);
+  assert.match(route, /const PURCHASE_TOPIC_SECTION = `## 살 물건을 고르는 글/);
+  const draft = fs.readFileSync(path.join(process.cwd(), "src/lib/draft-generation.ts"), "utf8");
+  assert.match(draft, /draftSystemPrompt\(\{ shopping: affiliateEnabled\(\) \}\)/);
 });

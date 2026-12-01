@@ -20,6 +20,7 @@ import type { BodyImagesPayload } from "./db";
 import { selectRelatedPosts, recordRelatedLinkUsage } from "./related-posts";
 import { ensureDisclosureBanner } from "./disclosure-banner";
 import { trackOfSource, usesProductSlots } from "./content-track";
+import { affiliateEnabled } from "./affiliate-setting";
 import { backfillPostUrls } from "./post-url-backfill";
 import { logOperation } from "./operation-log";
 import { ensureNaverSession } from "./ensure-naver-session";
@@ -208,7 +209,9 @@ export async function runScheduledRegistrations(
   // 쇼핑 상품 링크 1개(+예비) — 브라우저를 한 번만 열어 배치 전체를 미리 준비한다.
   // 쇼핑몰 쪽 문제로 못 가져온 글은 아래에서 상품 없이 올린다(그 글만 빠지고 배치는 계속).
   // 홈판 갈래 글은 상품 카드·대가성 배너 없이 올린다(content-track.ts HOMEFEED_AFFILIATE) — 준비 대상에서 뺀다.
-  const productDrafts = registrable.filter((it) => usesProductSlots(trackOfSource(it.topic_source)));
+  // 쇼핑 상품을 끈 계정(affiliate-setting.ts)은 글 전부를 뺀다 — 쿠팡 브라우저를 열지도 않는다.
+  const affiliateOn = affiliateEnabled();
+  const productDrafts = registrable.filter((it) => usesProductSlots(trackOfSource(it.topic_source), affiliateOn));
   const affiliate = services.prepareAffiliateLinks && productDrafts.length > 0 && !options.signal?.aborted
     ? await services.prepareAffiliateLinks(productDrafts.map((it) => ({
       draftId: it.draft_id,
@@ -268,7 +271,7 @@ export async function runScheduledRegistrations(
       const bodyMd = it.draft_body_md ?? "";
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
-      const productSlots = usesProductSlots(trackOfSource(it.topic_source));
+      const productSlots = usesProductSlots(trackOfSource(it.topic_source), affiliateOn);
       const prepared = productSlots ? affiliate?.get(it.draft_id) : undefined;
       // 검색만 되면 상품은 늘 넣는다(affiliate-links.ts). 여기 오는 건 쇼핑몰(쿠팡파트너스) 쪽 문제(접속
       // 불가·차단·검색 실패)로 상품을 못 가져온 경우 — 그때는 상품 없이 글을 예정대로 올린다(2026-10-25 사용자 결정).

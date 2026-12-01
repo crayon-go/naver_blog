@@ -25,6 +25,8 @@ import { linkGenerationUrl, toAffiliateProduct, type CoupangProduct } from "../s
 import { setImageGenerationEnabled } from "../src/lib/image-mode";
 import { bodyImageHeadings, productSectionIndexes } from "../src/lib/markdown";
 import { buildBodyBlocks, runScheduledRegistrations } from "../src/lib/naver-worker";
+import { affiliateEnabled, setAffiliateEnabled } from "../src/lib/affiliate-setting";
+import { draftUsesProductSlots } from "../src/lib/content-track-store";
 
 // 쇼핑 상품 링크(2026-10-22, 11-05 쿠팡파트너스로 교체, 11-11 글당 1개 + 예비 1개): 관련도 높은 순, 업소용·의료기기·
 // 건강기능식품 제외, 기존 링크 재사용, 대가성 문구는 맨 위. 쇼핑몰·모델·네이버는 모두 가짜다.
@@ -389,6 +391,53 @@ test("home feed posts are published without products or disclosure; search posts
   // 홈판 글에 상품이 없는 것은 실패가 아니다 — '상품 없이 등록' 경고를 남기지 않는다.
   const warned = conn.prepare("SELECT COUNT(*) AS n FROM operation_logs WHERE id > ? AND draft_id = ? AND status = 'warn'").get(before, ids[0]) as { n: number };
   assert.equal(warned.n, 0);
+});
+
+// 2026-12-01: 계정별로 쇼핑 상품을 끌 수 있다(affiliate-setting.ts) — 꺼진 계정은 쿠팡 준비를 아예 부르지 않는다.
+test("an account with products switched off publishes every post without products and never opens the shop", async () => {
+  setImageGenerationEnabled(false);
+  const conn = db();
+  const before = (conn.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM operation_logs").get() as { id: number }).id;
+  const ids = ["autocomplete", null].map((source, n) => {
+    const topicId = Number(conn.prepare("INSERT INTO topics (title, category, status, topic_source) VALUES (?, 'test', 'scheduled', ?)").run(`끔${n}`, source).lastInsertRowid);
+    const draftId = Number(conn.prepare("INSERT INTO drafts (topic_id, title, body_md, tags) VALUES (?, ?, ?, '[]')").run(topicId, `끔글${n}`, md).lastInsertRowid);
+    conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'morning', 'pending')")
+      .run(draftId, new Date(Date.now() + (n + 40) * 3_600_000).toISOString());
+    return draftId;
+  });
+  assert.equal(affiliateEnabled(), true, "on unless switched off");
+  assert.equal(draftUsesProductSlots(ids[0]), true);
+  setAffiliateEnabled(false);
+  try {
+    assert.equal(draftUsesProductSlots(ids[0]), false, "search drafts lose product slots too");
+    assert.deepEqual(bodyImageHeadings(md, { productSlots: draftUsesProductSlots(ids[0]) }).length,
+      bodyImageHeadings(md, { productSlots: false }).length, "product sections get photos instead");
+    let asked = 0;
+    const published = new Map<string, { bodyBlocks?: { html: string }[]; affiliateCards?: unknown[]; verifyBody?: { disclosure?: string; disclosureBanner?: boolean; leads?: string[] } }>();
+    const summary = await runScheduledRegistrations({}, {}, {
+      async publishToNaver(input) { published.set(input.title, input); return { ok: true as const, lastStep: "offline" }; },
+      async backfillPostUrls() { return { pending: 0, filled: 0, unmatched: 0, ran: false }; },
+      async ensureNaverSession() { return { ok: true as const, message: "offline", reloggedIn: false }; },
+      resolveNaverCategoryNo() { return { categoryNo: 1, matched: true, reason: "offline" }; },
+      async prepareAffiliateLinks(drafts) {
+        asked++;
+        return new Map<number, AffiliatePick[] | Error>(drafts.map((draft) => [draft.draftId, picks]));
+      },
+    });
+    assert.equal(summary.success, 2);
+    assert.equal(asked, 0, "the shop is never searched");
+    for (const title of ["끔글0", "끔글1"]) {
+      const post = published.get(title)!;
+      assert.equal(post.affiliateCards, undefined);
+      assert.equal(post.verifyBody?.disclosure, undefined);
+      assert.equal(post.verifyBody?.disclosureBanner, undefined);
+      assert.ok(!post.bodyBlocks?.some((block) => block.html.includes(AFFILIATE_DISCLOSURE)));
+    }
+    const warned = conn.prepare("SELECT COUNT(*) AS n FROM operation_logs WHERE id > ? AND status = 'warn'").get(before) as { n: number };
+    assert.equal(warned.n, 0, "no 'published without products' warnings — nothing was missing");
+  } finally {
+    setAffiliateEnabled(true);
+  }
 });
 
 test("when Brand Connect fails, the post is still published without products; the rest get links", async () => {

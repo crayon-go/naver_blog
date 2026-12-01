@@ -16,6 +16,7 @@ import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
 import { imageGenerationEnabled } from "./image-mode";
 import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
+import { affiliateEnabled } from "./affiliate-setting";
 import { fetchReferencePosts, referencePromptLines } from "./reference-posts";
 import { fetchRelatedQueries } from "./related-queries";
 import {
@@ -338,7 +339,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       {
         model: DRAFT_MODEL_ID,
         max_tokens: maxTokens,
-        system: [{ type: "text", text: draftSystemPrompt(), cache_control: { type: "ephemeral" } }],
+        system: [{ type: "text", text: draftSystemPrompt({ shopping: affiliateEnabled() }), cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: userPrompt }],
       },
       { signal: abortController.signal }

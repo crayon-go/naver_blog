@@ -1,5 +1,6 @@
 // 글 갈래(content-track.ts)의 DB 쪽 — 계정별 비율 설정과 최근 실적.
 import { db, setSetting } from "./db";
+import { affiliateEnabled } from "./affiliate-setting";
 import {
   DEFAULT_HOMEFEED_RATIO,
   HOMEFEED_SOURCE,
@@ -68,7 +69,7 @@ export function draftTrack(draftId: number): ContentTrack {
 
 /** 이 초안에 쇼핑 상품 자리를 두는지 — 이미지 대상 소제목·체크리스트 카드·상품 준비가 같은 답을 쓴다. */
 export function draftUsesProductSlots(draftId: number): boolean {
-  return usesProductSlots(draftTrack(draftId));
+  return usesProductSlots(draftTrack(draftId), affiliateEnabled());
 }
 
 // ── 적용 시점 ────────────────────────────────────────────────────────────────
