@@ -28,6 +28,7 @@ import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from 
 import { dataPath, sessionPath } from "./data-path";
 import { extractBodyHeadings, productSectionIndexes, splitBodyByHeadings } from "./markdown";
 import { openCoupangClient } from "./coupang-partners";
+import { coupangApiKeys, openCoupangApiClient, withBrowserFallback } from "./coupang-open-api";
 
 export type AffiliateProvider = "coupang" | "brandconnect";
 export const AFFILIATE_PROVIDER: AffiliateProvider = "coupang";
@@ -40,8 +41,9 @@ const DISCLOSURES: Record<AffiliateProvider, string> = {
 };
 export const AFFILIATE_DISCLOSURE = DISCLOSURES[AFFILIATE_PROVIDER];
 export const AFFILIATE_LINKS_PER_POST = 1;
-// 관련도 판정에 보여줄 검색 결과 수 — 검색 한 번에 한 페이지(36개)를 받아 상위 15개를 본다(사용자 결정 11-11).
-const JUDGE_TOP = 15;
+// 관련도 판정에 보여줄 검색 결과 수. 11-11 사용자 결정은 브라우저 검색 한 페이지(36개) 중 상위 15개였고,
+// 12-03 쿠팡 Open API로 바꾸며 API 한 번 검색 최대치인 10개로 줄였다(사용자 결정).
+const JUDGE_TOP = 10;
 const GW = "https://gw-brandconnect.naver.com";
 
 export interface BrandConnectProduct {
@@ -636,9 +638,22 @@ export async function openBrandConnect(headless = true): Promise<BrandConnectCli
 // 브랜드커넥트 접속 재시도 간격(첫 시도 뒤). 일시적 끊김이면 이 안에 붙는다.
 const OPEN_RETRY_DELAYS_MS = [15_000, 45_000];
 
+/**
+ * 기본 상품 클라이언트. 쿠팡은 Open API 키가 있으면 API(브라우저 창 없음), API가 오류를 내면 그 배치만 브라우저 방식.
+ * 키가 없으면 예전처럼 브라우저 방식.
+ */
+export async function openDefaultAffiliateClient(): Promise<BrandConnectClient> {
+  if (AFFILIATE_PROVIDER !== "coupang") return openBrandConnect();
+  const keys = coupangApiKeys();
+  if (!keys) return openCoupangClient();
+  return withBrowserFallback(openCoupangApiClient(keys), openCoupangClient, (error) => {
+    console.warn(`[affiliate] 쿠팡 API 오류로 이번 배치는 브라우저 방식으로 넘어갑니다: ${error.message}`);
+  });
+}
+
 export async function prepareAffiliateLinks(
   drafts: readonly AffiliateDraft[],
-  open: () => Promise<BrandConnectClient> = () => (AFFILIATE_PROVIDER === "coupang" ? openCoupangClient() : openBrandConnect()),
+  open: () => Promise<BrandConnectClient> = openDefaultAffiliateClient,
   ask?: AskModel,
   retryDelaysMs: readonly number[] = OPEN_RETRY_DELAYS_MS,
   copy?: AskModel

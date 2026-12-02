@@ -105,7 +105,7 @@ test("usable top keeps search order and drops unsellable or duplicate products",
   ];
   const top = usableTop(items);
   assert.deepEqual(top.slice(0, 3).map((p) => p.id), [1, 4, 10]);
-  assert.equal(top.length, 15, "top 15 of the 36 search results are judged");
+  assert.equal(top.length, 10, "top 10 are judged — the Open API returns at most 10 (12-03, was 15 of 36 in the browser)");
 });
 
 test("relevance beats commission; ties keep search order; grade 0 only as a last resort", () => {
@@ -796,4 +796,102 @@ test("publish: product sections carry the card only; stock posts with images eve
 
   const outage = buildBodyBlocks(fiveSections, JSON.stringify({ images: images.filter((image) => ![1, 2].includes(image.sectionIndex)) }), true, [])!;
   assert.deepEqual(typesBySection(outage).slice(2, 4), ["sticker", "sticker"], "shop down: no disclosure block, the empty product slots get stickers");
+});
+
+// ── 쿠팡 Open API(2026-12-03) ───────────────────────────────────────────────
+test("Open API signature follows the guide: GMT yyMMdd'T'HHmmss'Z' and HMAC over date+method+path+query", async () => {
+  const { coupangAuthorization, coupangSignedDate, coupangApiKeys } = await import("../src/lib/coupang-open-api");
+  const crypto = await import("node:crypto");
+  const now = new Date(Date.UTC(2026, 11, 3, 0, 5, 9));
+  assert.equal(coupangSignedDate(now), "261203T000509Z");
+  const keys = { accessKey: "ak-test", secretKey: "sk-test" };
+  const path = "/v2/providers/affiliate_open_api/apis/openapi/v1/products/search";
+  const query = "keyword=%EB%AC%B4%EB%A6%8E&limit=10";
+  const expected = crypto.createHmac("sha256", "sk-test").update(`261203T000509ZGET${path}${query}`).digest("hex");
+  assert.equal(coupangAuthorization("GET", path, query, keys, now),
+    `CEA algorithm=HmacSHA256, access-key=ak-test, signed-date=261203T000509Z, signature=${expected}`);
+  const env = (vars: Record<string, string>) => vars as unknown as NodeJS.ProcessEnv;
+  assert.equal(coupangApiKeys(env({})), null);
+  assert.equal(coupangApiKeys(env({ COUPANG_PARTNERS_ACCESS_KEY: "a" })), null);
+  assert.deepEqual(coupangApiKeys(env({ COUPANG_PARTNERS_ACCESS_KEY: " a ", COUPANG_PARTNERS_SECRET_KEY: "b" })), { accessKey: "a", secretKey: "b" });
+});
+
+test("Open API client: search keeps rank order, issue deeplinks the same option, errors and rate limits are handled", async () => {
+  const { openCoupangApiClient } = await import("../src/lib/coupang-open-api");
+  const calls: { url: string; method?: string; auth: string; body?: string }[] = [];
+  let rateLimited = false;
+  const fetchImpl = async (url: string, init: RequestInit) => {
+    calls.push({ url, method: init.method, auth: String((init.headers as Record<string, string>).Authorization), body: init.body as string | undefined });
+    const u = new URL(url);
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    if (u.pathname.endsWith("/products/search")) {
+      if (u.searchParams.get("keyword") === "한도" && !rateLimited) { rateLimited = true; return json(429, { code: "ERROR", message: "Too many" }); }
+      if (u.searchParams.get("keyword") === "오류") return json(200, { rCode: "400", rMessage: "bad keyword" });
+      return json(200, { rCode: "0", rMessage: "", data: { productData: [
+        { productId: 2, productName: "둘째", rank: 2, productUrl: "https://link.coupang.com/re/AFFSDP?pageKey=2&itemId=22&vendorItemId=222" },
+        { productId: 1, productName: "첫째", rank: 1, productUrl: "https://link.coupang.com/re/AFFSDP?pageKey=1&itemId=11&vendorItemId=111" },
+      ] } });
+    }
+    if (u.pathname.endsWith("/deeplink")) return json(200, { rCode: "0", data: [{ originalUrl: "x", shortenUrl: "https://link.coupang.com/a/abc123" }] });
+    return json(404, {});
+  };
+  const waits: number[] = [];
+  const client = openCoupangApiClient({ accessKey: "ak", secretKey: "sk" }, fetchImpl, async (ms) => { waits.push(ms); });
+  const items = await client.search("무릎 보호대");
+  assert.deepEqual(items.map((item) => [item.id, item.productName, item.enabled, item.productStatus]), [[1, "첫째", true, "SALE"], [2, "둘째", true, "SALE"]]);
+  assert.match(calls[0].url, /\/products\/search\?keyword=%EB%AC%B4%EB%A6%8E\+%EB%B3%B4%ED%98%B8%EB%8C%80&limit=10$/);
+  assert.match(calls[0].auth, /^CEA algorithm=HmacSHA256, access-key=ak, signed-date=\d{6}T\d{6}Z, signature=[0-9a-f]{64}$/);
+  assert.equal(await client.issue(2), "https://link.coupang.com/a/abc123");
+  assert.equal(calls[1].method, "POST");
+  assert.deepEqual(JSON.parse(calls[1].body!), { coupangUrls: ["https://www.coupang.com/vp/products/2?itemId=22&vendorItemId=222"] });
+  await assert.rejects(client.issue(99), /검색 결과에 없는 상품/);
+  await assert.rejects(client.search("오류"), /rCode=400: bad keyword/);
+  assert.equal((await client.search("한도")).length, 2, "one retry after a rate limit");
+  assert.deepEqual(waits, [5_000]);
+});
+
+test("browser fallback takes over only after an API error, and re-finds API products in the browser to issue them", async () => {
+  const { withBrowserFallback } = await import("../src/lib/coupang-open-api");
+  const log: string[] = [];
+  const mk = (name: string, opts: { searchFails?: boolean; issueFails?: boolean }) => ({
+    async search(keyword: string) {
+      log.push(`${name}.search ${keyword}`);
+      if (opts.searchFails) throw new Error(`${name} down`);
+      return [{ id: 7, commissionRate: 0, productName: "상품7" }];
+    },
+    async issue(id: number) {
+      log.push(`${name}.issue ${id}`);
+      if (opts.issueFails) throw new Error(`${name} issue down`);
+      return `https://link.coupang.com/a/${name}${id}`;
+    },
+    async close() { log.push(`${name}.close`); },
+  });
+  let opened = 0;
+  const notes: string[] = [];
+  const ok = withBrowserFallback(mk("api", {}), async () => { opened++; return mk("web", {}); }, (e) => notes.push(e.message));
+  assert.equal((await ok.search("행주")).length, 1);
+  assert.equal(await ok.issue(7), "https://link.coupang.com/a/api7");
+  await ok.close();
+  assert.equal(opened, 0, "the browser is never opened while the API works");
+
+  log.length = 0;
+  const issueDown = withBrowserFallback(mk("api", { issueFails: true }), async () => { opened++; return mk("web", {}); }, (e) => notes.push(e.message));
+  await issueDown.search("행주");
+  assert.equal(await issueDown.issue(7), "https://link.coupang.com/a/web7");
+  assert.deepEqual(log, ["api.search 행주", "api.issue 7", "web.search 행주", "web.issue 7"]);
+  assert.equal((await issueDown.search("수세미")).length, 1);
+  assert.equal(log.at(-1), "web.search 수세미", "after an API error the rest of the batch stays on the browser");
+  await issueDown.close();
+  assert.deepEqual(log.slice(-2), ["api.close", "web.close"]);
+  assert.equal(opened, 1);
+  assert.deepEqual(notes, ["api issue down"]);
+
+  const searchDown = withBrowserFallback(mk("api", { searchFails: true }), async () => mk("web", {}));
+  await searchDown.search("행주");
+  assert.equal(await searchDown.issue(7), "https://link.coupang.com/a/web7");
+});
+
+test("the judge sees the API's top 10 (12-03 user decision)", () => {
+  const many = Array.from({ length: 15 }, (_, i) => ({ id: i + 1, commissionRate: 0, productName: `상품${i + 1}`, productStatus: "SALE" }));
+  assert.equal(usableTop(many).length, 10);
 });
