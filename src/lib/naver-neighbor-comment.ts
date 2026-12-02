@@ -4,7 +4,7 @@ import { chromiumLaunchOptions, desktopContextOptions, newContextOrClose } from 
 import { ourBlogIds, requireBlogId } from "./blog-identity";
 import { db } from "./db";
 import { checkNaverSessionAfterJob, naverSessionPath } from "./naver-session";
-import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, composeAiComment } from "./naver-comment-ai";
+import { AI_COMMENT_MAX_CONSECUTIVE_FAILURES, aiCommentHaltMessage, aiCommentPauseMessage, composeAiComment, waitForAiCommentRecovery } from "./naver-comment-ai";
 import { bindPageToDeadline, throwIfDeadlinePassed, withItemDeadline } from "./item-deadline";
 import { CommentSkippedError, hasCommentedOnPost, recordCommentAttempt, writeCommentOnce, type CommentPostInput } from "./neighbor-comment-attempt-history";
 import {
@@ -127,6 +127,7 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
     });
     let consecutiveFailures = 0;
     let consecutiveAiFailures = 0;
+    let aiRecoveryUsed = false;
     let notAccepted = 0;
     let stoppedEarly = false;
     for (let i = 0; i < buddies.length; i++) {
@@ -157,13 +158,24 @@ export async function runNeighborComments(input: NeighborCommentInput): Promise<
         if (aiFailed) consecutiveAiFailures++;
         else if (result.status !== "no-new-post") consecutiveAiFailures = 0;
         if (consecutiveAiFailures >= AI_COMMENT_MAX_CONSECUTIVE_FAILURES) {
-          input.onEvent?.({
-            type: "step",
-            message: `AI 댓글 생성이 연속 ${consecutiveAiFailures}회 실패해 중단합니다 — Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`,
-            halt: true,
-          });
-          stoppedEarly = true;
-          break;
+          // 작업당 한 번은 기다렸다가 이어 간다(naver-comment-ai.ts waitForAiCommentRecovery).
+          const firstTime = !aiRecoveryUsed;
+          const recovered = firstTime && await (async () => {
+            aiRecoveryUsed = true;
+            input.onEvent?.({ type: "step", message: aiCommentPauseMessage(consecutiveAiFailures) });
+            return waitForAiCommentRecovery({
+              signal: input.signal,
+              abortMessage: "댓글 자동화 작업이 취소되었습니다.",
+              onStep: (message) => input.onEvent?.({ type: "step", message }),
+            });
+          })();
+          if (!recovered) {
+            input.onEvent?.({ type: "step", message: aiCommentHaltMessage(consecutiveAiFailures, firstTime), halt: true });
+            stoppedEarly = true;
+            break;
+          }
+          input.onEvent?.({ type: "step", message: "Bedrock 응답이 돌아왔습니다 — 댓글을 이어 갑니다." });
+          consecutiveAiFailures = 0;
         }
       } catch (err) {
         summary.failed++;

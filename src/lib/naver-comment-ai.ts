@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { COMMENT_MODEL_ID, createWithMinThinking } from "./anthropic";
 import { findSimilarComment } from "./comment-dedupe";
 import { isSafeCommentText } from "./neighbor-template-quality";
+import { waitInterval } from "./automation-interval";
 
 // AI 맞춤 댓글 생성 — 글 제목·본문 첫 부분을 읽고 그 글에 맞는 짧은 댓글을 만든다.
 // 댓글은 AI로만 쓴다(2026-09-29). 템플릿 30종을 9월에만 1,050번 돌려 쓰고, 같은 IP의 세 계정이
@@ -80,6 +81,20 @@ export function parseCommentOutput(raw: string): string | typeof AI_COMMENT_SKIP
   return comment;
 }
 
+// 마지막 생성 실패 사유. 예전엔 catch에서 버려 12-02 호두방정 연속 5회 실패가 시간 초과인지 인증인지 알 수 없었다.
+let lastFailureReason: string | null = null;
+
+/** Bedrock 호출 오류를 로그용 한 줄로. */
+export function describeAiCommentError(error: unknown): string {
+  const e = error as { status?: unknown; name?: unknown; message?: unknown } | null;
+  const name = String(e?.name ?? "");
+  const message = String(e?.message ?? error ?? "");
+  if (/timeout|timed out/i.test(name) || /timed? ?out/i.test(message)) return "응답 시간 초과";
+  if (typeof e?.status === "number") return `HTTP ${e.status}${message ? ` ${message.replace(/\s+/g, " ").slice(0, 60)}` : ""}`;
+  if (/connection|ECONNRESET|ENOTFOUND|fetch failed/i.test(`${name} ${message}`)) return "연결 실패";
+  return message.replace(/\s+/g, " ").slice(0, 80) || name || "알 수 없는 오류";
+}
+
 // 본문이 이보다 짧으면 짚을 내용이 없다 — 모델을 부르지 않고 건너뛴다.
 const MIN_EXCERPT_CHARS = 40;
 // 형식이 틀리거나 설명이 섞인 출력은 버리고 이만큼까지 다시 받는다(첫 생성 포함).
@@ -119,16 +134,72 @@ export async function generateAiComment(snippet: PostSnippet, avoid: string[] = 
         .join("");
       // SKIP 판정이 길이·형식 검사보다 먼저 — '생성 실패'로 섞이면 연속 실패 차단기를 잘못 건드린다.
       const parsed = parseCommentOutput(text);
-      if (parsed) return parsed;
-    } catch {
+      if (parsed) {
+        lastFailureReason = null;
+        return parsed;
+      }
+    } catch (error) {
+      lastFailureReason = describeAiCommentError(error);
       return null;
     }
   }
+  lastFailureReason = "형식에 맞지 않는 답";
   return null;
 }
 
 /** AI 댓글을 연속으로 못 만들면 작업을 끊는 기준 — Bedrock 장애·인증 만료면 글을 계속 열어봐야 헛방문이다. */
 export const AI_COMMENT_MAX_CONSECUTIVE_FAILURES = 5;
+
+// 연속 실패에 걸리면 바로 끝내지 않고 작업당 한 번, 2분마다 최대 5번(10분) Bedrock을 확인한다.
+// 12-02 호두방정 검색 댓글은 09:09~09:13 Bedrock이 잠깐 응답하지 않아 45개 중 3개에서 그날 작업이 끝났다
+// (같은 모델이 몇 분 뒤 2초 안에 정상 응답). 인증 만료처럼 계속되는 문제면 10분 뒤 예전처럼 중단한다.
+export const AI_RECOVERY_PROBE_INTERVAL_MS = 120_000;
+export const AI_RECOVERY_MAX_PROBES = 5;
+
+/** 댓글 모델이 지금 답하는지 — 몇 토큰짜리 호출(헬스체크와 같은 방식). */
+export async function probeCommentModel(): Promise<boolean> {
+  try {
+    await createWithMinThinking(
+      { model: COMMENT_MODEL_ID, max_tokens: 4, messages: [{ role: "user", content: "hi" }] },
+      { timeout: 15_000, maxRetries: 0 }
+    );
+    return true;
+  } catch (error) {
+    lastFailureReason = describeAiCommentError(error);
+    return false;
+  }
+}
+
+/** 연속 실패 뒤 Bedrock이 돌아오길 기다린다. 돌아오면 true, 끝내 안 되면 false. 취소 신호는 그대로 던진다. */
+export async function waitForAiCommentRecovery(options: {
+  signal?: AbortSignal;
+  abortMessage: string;
+  onStep?: (message: string) => void;
+  probe?: () => Promise<boolean>;
+  wait?: (ms: number) => Promise<void>;
+}): Promise<boolean> {
+  const probe = options.probe ?? probeCommentModel;
+  const wait = options.wait ?? ((ms: number) => waitInterval({ ms, signal: options.signal, abortMessage: options.abortMessage }));
+  for (let attempt = 1; attempt <= AI_RECOVERY_MAX_PROBES; attempt++) {
+    options.onStep?.(`Bedrock 다시 확인 ${attempt}/${AI_RECOVERY_MAX_PROBES} — ${Math.round(AI_RECOVERY_PROBE_INTERVAL_MS / 60_000)}분 뒤`);
+    await wait(AI_RECOVERY_PROBE_INTERVAL_MS);
+    if (await probe()) return true;
+  }
+  return false;
+}
+
+/** 연속 실패 메시지 — 로그·경고·테스트가 같은 문구를 쓴다. */
+/** waited: 방금 10분을 기다렸는데도 안 됐는지(작업당 한 번 기다린 뒤 다시 걸리면 false). */
+export function aiCommentHaltMessage(count: number, waited: boolean): string {
+  const reason = lastFailureReason ? ` 마지막 원인: ${lastFailureReason}.` : "";
+  const waitedText = waited ? ` ${AI_RECOVERY_MAX_PROBES * AI_RECOVERY_PROBE_INTERVAL_MS / 60_000}분 기다려도 응답이 없었습니다.` : "";
+  return `AI 댓글 생성이 연속 ${count}회 실패해 중단합니다 —${waitedText}${reason} Bedrock 연결·인증을 확인해주세요. 템플릿 댓글은 쓰지 않습니다.`;
+}
+
+export function aiCommentPauseMessage(count: number): string {
+  const reason = lastFailureReason ? `(원인: ${lastFailureReason})` : "";
+  return `AI 댓글 생성이 연속 ${count}회 실패${reason} — 잠깐 장애일 수 있어 ${AI_RECOVERY_MAX_PROBES * AI_RECOVERY_PROBE_INTERVAL_MS / 60_000}분까지 ${AI_RECOVERY_PROBE_INTERVAL_MS / 60_000}분마다 Bedrock을 확인하고 이어 갑니다.`;
+}
 
 /** 겹치는 문구가 나왔을 때 다시 만드는 최대 횟수(첫 생성 포함). 겹쳐도 글을 건너뛰지 않는다(2026-09-29 사용자 결정). */
 export const AI_COMMENT_MAX_ATTEMPTS = 5;
@@ -152,10 +223,13 @@ export async function composeAiComment(
   const avoid: string[] = [];
   const overlapping: { text: string; similarity: number; source: string }[] = [];
   for (let attempt = 1; attempt <= AI_COMMENT_MAX_ATTEMPTS; attempt++) {
+    lastFailureReason = null;
     const generated = await generate(snippet, [...avoid]);
     if (generated === AI_COMMENT_SKIP) return { kind: "skip", message: "댓글 부적합 글(부고·투병·광고 등)" };
     if (!generated) {
-      if (overlapping.length === 0) return { kind: "failed", message: "AI 댓글 생성 실패 — 템플릿 없이 건너뜀" };
+      if (overlapping.length === 0) {
+        return { kind: "failed", message: `AI 댓글 생성 실패${lastFailureReason ? `(${lastFailureReason})` : ""} — 템플릿 없이 건너뜀` };
+      }
       break; // 다시 만들다 실패하면 이미 만든 후보 중에서 고른다.
     }
     if (!isSafeCommentText(generated)) continue;
