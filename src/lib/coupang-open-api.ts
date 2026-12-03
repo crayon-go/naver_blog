@@ -73,7 +73,16 @@ export function coupangProductPageUrl(product: CoupangApiProduct): string {
 }
 
 export function toAffiliateProductFromApi(product: CoupangApiProduct): BrandConnectProduct {
-  return { id: product.productId, enabled: true, commissionRate: 0, productName: product.productName, productStatus: "SALE", shortenUrl: null };
+  return {
+    id: product.productId,
+    enabled: true,
+    commissionRate: 0,
+    productName: product.productName,
+    productStatus: "SALE",
+    shortenUrl: null,
+    isRocket: product.isRocket === true,
+    price: typeof product.productPrice === "number" ? product.productPrice : undefined,
+  };
 }
 
 /** 쿠팡 Open API로 검색·링크 발급. 브라우저·로그인·쿠팡 창이 필요 없다. */

@@ -57,6 +57,9 @@ export interface BrandConnectProduct {
   productStatus?: string;
   storeStatus?: string;
   shortenUrl?: string | null;
+  /** 쿠팡 Open API 검색 결과의 로켓배송 여부(12-03). 같은 관련도·같은 신선도면 로켓배송을 먼저 고른다. */
+  isRocket?: boolean;
+  price?: number;
 }
 
 export interface AffiliateCandidate {
@@ -177,12 +180,18 @@ export function pickRelevant(
   minGrade: number,
   recent: ReadonlySet<number> = new Set()
 ): BrandConnectProduct | null {
-  let best: { product: BrandConnectProduct; grade: number; fresh: boolean } | null = null;
+  // 순서: 관련도 → 최근 3일 안 쓴 상품(11-11 사용자 결정) → 로켓배송(12-03) → 검색 순서.
+  // 쿠팡 수익은 클릭에 달려 있고(클릭 뒤 24시간 안 모든 구매), 로켓배송 표시는 쿠팡에서 가장 잘 눌리고 잘 팔린다.
+  let best: { product: BrandConnectProduct; grade: number; fresh: boolean; rocket: boolean } | null = null;
   top.forEach((product, i) => {
     const grade = grades ? grades[i] ?? 0 : 1;
     if (grade < minGrade || taken.ids.has(product.id) || taken.names.has(normalizeName(product.productName))) return;
     const fresh = !recent.has(product.id);
-    if (!best || grade > best.grade || (grade === best.grade && fresh && !best.fresh)) best = { product, grade, fresh };
+    const rocket = product.isRocket === true;
+    const better = !best || grade > best.grade ||
+      (grade === best.grade && fresh && !best.fresh) ||
+      (grade === best.grade && fresh === best.fresh && rocket && !best.rocket);
+    if (better) best = { product, grade, fresh, rocket };
   });
   return (best as { product: BrandConnectProduct } | null)?.product ?? null;
 }

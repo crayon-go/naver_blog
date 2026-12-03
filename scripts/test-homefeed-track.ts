@@ -592,7 +592,7 @@ test("products switched off: the draft and suggestion prompts drop the shopping 
   assert.equal(usesProductSlots("search", false), false);
   assert.equal(usesProductSlots("search"), true);
   const route = fs.readFileSync(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
-  assert.match(route, /\$\{affiliateEnabled\(\) \? PURCHASE_TOPIC_SECTION : ""\}/);
+  assert.match(route, /\$\{affiliateEnabled\(\) \? PURCHASE_TOPIC_SECTION \+ coupangBestPromptSection\(\) : ""\}/);
   assert.match(route, /const PURCHASE_TOPIC_SECTION = `## 살 물건을 고르는 글/);
   const draft = fs.readFileSync(path.join(process.cwd(), "src/lib/draft-generation.ts"), "utf8");
   assert.match(draft, /draftSystemPrompt\(\{ shopping: affiliateEnabled\(\) \}\)/);

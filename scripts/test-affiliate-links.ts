@@ -895,3 +895,84 @@ test("the judge sees the API's top 10 (12-03 user decision)", () => {
   const many = Array.from({ length: 15 }, (_, i) => ({ id: i + 1, commissionRate: 0, productName: `상품${i + 1}`, productStatus: "SALE" }));
   assert.equal(usableTop(many).length, 10);
 });
+
+// ── 12-03 수익 개선: 로켓배송 우선 · 카테고리 베스트 씨앗 · 실적 묶기 ──────────────────────
+test("same relevance and freshness: a rocket-delivery product goes first; relevance and freshness still win", () => {
+  const p = (id: number, rocket: boolean) => ({ id, commissionRate: 0, productName: `상품${id}`, productStatus: "SALE", isRocket: rocket });
+  const none = { ids: new Set<number>(), names: new Set<string>() };
+  assert.equal(pickRelevant([p(1, false), p(2, true)], [2, 2], none, 1)?.id, 2, "rocket breaks the tie");
+  assert.equal(pickRelevant([p(1, false), p(2, true)], [2, 1], none, 1)?.id, 1, "relevance first");
+  assert.equal(pickRelevant([p(1, false), p(2, true)], [2, 2], none, 1, new Set([2]))?.id, 1, "an unused product beats a recently used rocket one (11-11 rule)");
+  assert.equal(pickRelevant([p(1, true), p(2, true)], [2, 2], none, 1)?.id, 1, "then search order");
+});
+
+test("API products carry rocket and price for the picker", async () => {
+  const { toAffiliateProductFromApi } = await import("../src/lib/coupang-open-api");
+  assert.deepEqual(
+    toAffiliateProductFromApi({ productId: 5, productName: "x", isRocket: true, productPrice: 12000 }),
+    { id: 5, enabled: true, commissionRate: 0, productName: "x", productStatus: "SALE", shortenUrl: null, isRocket: true, price: 12000 },
+  );
+});
+
+test("category best sellers become a short daily topic seed, without baby goods, refreshed once a day", async () => {
+  const best = await import("../src/lib/coupang-best");
+  assert.equal(best.shortProductName("[로켓프레시] 하루온 군인핫팩 포켓용 대용량 핫팩 160g, 10개"), "하루온 군인핫팩 포켓용 대용량 핫팩 160g");
+  let calls = 0;
+  const fetchImpl = async (url: string) => {
+    calls++;
+    const id = Number(new URL(url).pathname.split("/").pop());
+    return new Response(JSON.stringify({ rCode: "0", data: [
+      { productName: `물건${id}A, 1개` }, { productName: "아기 물티슈, 100매" }, { productName: `물건${id}A, 2개` }, { productName: `물건${id}B` },
+    ] }));
+  };
+  const now = new Date("2026-12-03T01:00:00Z");
+  const snapshot = await best.fetchCoupangBest({ accessKey: "a", secretKey: "b" }, now, fetchImpl);
+  assert.equal(calls, best.COUPANG_BEST_CATEGORIES.length);
+  assert.deepEqual(snapshot.categories[0].items, ["물건1013A", "물건1013B"], "baby goods and duplicate options are dropped");
+  const section = best.coupangBestPromptSection(now, snapshot);
+  assert.match(section, /지금 쿠팡에서 많이 팔리는 물건/);
+  assert.match(section, /주방용품: 물건1013A · 물건1013B/);
+  assert.match(section, /브랜드명·모델명은 쓰지 말고/);
+  assert.equal(best.coupangBestPromptSection(new Date("2026-12-07T01:00:00Z"), snapshot), "", "a list older than three days is not used");
+  assert.equal(best.coupangBestPromptSection(now, null), "");
+
+  const saved = { ak: process.env.COUPANG_PARTNERS_ACCESS_KEY, sk: process.env.COUPANG_PARTNERS_SECRET_KEY };
+  try {
+    delete process.env.COUPANG_PARTNERS_ACCESS_KEY;
+    delete process.env.COUPANG_PARTNERS_SECRET_KEY;
+    assert.equal(await best.refreshCoupangBestIfStale(now, fetchImpl), "no-keys");
+    process.env.COUPANG_PARTNERS_ACCESS_KEY = "a";
+    process.env.COUPANG_PARTNERS_SECRET_KEY = "b";
+    calls = 0;
+    assert.equal(await best.refreshCoupangBestIfStale(now, fetchImpl), "updated");
+    assert.equal(await best.refreshCoupangBestIfStale(new Date("2026-12-03T10:00:00Z"), fetchImpl), "fresh", "same KST day");
+    assert.equal(calls, best.COUPANG_BEST_CATEGORIES.length, "fetched once");
+    assert.equal(await best.refreshCoupangBestIfStale(new Date("2026-12-03T16:00:00Z"), fetchImpl), "updated", "next KST day");
+  } finally {
+    if (saved.ak === undefined) delete process.env.COUPANG_PARTNERS_ACCESS_KEY; else process.env.COUPANG_PARTNERS_ACCESS_KEY = saved.ak;
+    if (saved.sk === undefined) delete process.env.COUPANG_PARTNERS_SECRET_KEY; else process.env.COUPANG_PARTNERS_SECRET_KEY = saved.sk;
+  }
+  const route = fs.readFileSync(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
+  assert.match(route, /if \(affiliateEnabled\(\) && process\.env\.NODE_ENV !== "test"\) \{\s*await refreshCoupangBestIfStale\(\)/, "refreshed only for accounts that use products");
+});
+
+test("revenue report ties clicks and orders back to our posts by the linked product number", async () => {
+  const { summarizeCoupangReport } = await import("../src/lib/coupang-report");
+  const linked = new Map([
+    ["11", { account: "A", draftId: 1, title: "세탁세제 고르는 기준", category: "리빙 정보", productName: "세제", backup: false }],
+    ["22", { account: "B", draftId: 2, title: "검은콩가루 먹는 법", category: "건강 식단", productName: "콩가루", backup: false }],
+  ]);
+  const s = summarizeCoupangReport(
+    [{ date: "20261126", ctag: "11", click: 3 }, { date: "20261127", ctag: "22", click: 1 }, { date: "20261127", ctag: "99", click: 2 }],
+    [{ date: "20261126", ctag: "11", productId: 500, productName: "보리차", quantity: 1, gmv: 25800, commission: 774 },
+     { date: "20261127", ctag: "22", productId: 22, productName: "콩가루", quantity: 1, gmv: 9000, commission: 270 }],
+    [],
+    linked,
+  );
+  assert.equal(s.clicks, 6);
+  assert.equal(s.unknownClicks, 2);
+  assert.equal(s.commission, 1044);
+  assert.deepEqual(s.byAccount, { A: { clicks: 3, orders: 1, commission: 774 }, B: { clicks: 1, orders: 1, commission: 270 } });
+  assert.deepEqual(s.orderLines.map((line) => line.sameProduct), [false, true], "the 24-hour rule: most orders are other products");
+  assert.equal(s.topPosts[0].post.title, "세탁세제 고르는 기준");
+});

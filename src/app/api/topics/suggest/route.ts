@@ -73,6 +73,7 @@ import { homefeedRatio, homefeedTrackReady, recentTopicCountsByCategoryForTrack,
 import { runHomefeedSuggest } from "@/lib/homefeed-suggest-run";
 import { unavailableSuggestCategories } from "@/lib/suggest-categories";
 import { affiliateEnabled } from "@/lib/affiliate-setting";
+import { coupangBestPromptSection, refreshCoupangBestIfStale } from "@/lib/coupang-best";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
 
@@ -801,7 +802,7 @@ function suggestionSystem(): string {
 4. **시의성·계절성**: 인기검색어에 제철 식품·계절 이슈가 보이면 우선 반영.
 5. **검색 수요 중심**: 막연한 주제("건강하게 사는 법") ❌. 구체적("아침 공복 사과 먹으면?") ⭕. 자동완성 키워드가 좋은 힌트.
 
-${affiliateEnabled() ? PURCHASE_TOPIC_SECTION : ""}## 중복은 허용하되 각도를 바꾼다 (중요)
+${affiliateEnabled() ? PURCHASE_TOPIC_SECTION + coupangBestPromptSection() : ""}## 중복은 허용하되 각도를 바꾼다 (중요)
 최근 다룬 소재와 **겹쳐도 됩니다.** 단 똑같은 글은 ❌ — 관점/대상/질문을 바꿉니다.
    - "수박 효능" 최근에 다룸 → "당뇨 있어도 수박 먹어도 될까", "수박 제철 고르는 법"은 ⭕
    - 같은 소재라도 대상(중장년/갱년기/당뇨인)·각도(효능/부작용/먹는법/주의)를 달리하면 새 글.
@@ -1144,6 +1145,12 @@ function searchRequest(req: Request, body: Record<string, unknown>): Request {
 }
 
 async function handleTrackedPOST(req: Request) {
+  // 쿠팡 카테고리 베스트(살 물건 글의 씨앗)를 하루 한 번 받아 둔다 — 상품을 쓰는 계정만, 실패는 추천을 막지 않는다.
+  if (affiliateEnabled() && process.env.NODE_ENV !== "test") {
+    await refreshCoupangBestIfStale().catch((error) => {
+      console.warn(`[topics/suggest] 쿠팡 베스트 갱신 실패(추천은 계속): ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
   const raw: unknown = await req.clone().json().catch(() => null);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return handlePOST(req);
   const body = raw as TrackedBody;
