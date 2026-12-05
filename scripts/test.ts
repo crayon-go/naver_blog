@@ -4057,6 +4057,7 @@ function testTopicDedupe() {
   // 키워드 없이도 사실상 같은 제목(소재 토큰 3개+)은 차단
   const dup2 = findNearDuplicate({ title: "새벽에 자꾸 깨는 이유와 수면 습관 관리법", keyword: null }, existing);
   assert.ok(dup2, "near-identical title must be blocked");
+  assert.match(dup2!.reason, /^소재 토큰 겹침 \d+\([^)]+·[^)]+·[^)]+\)$/, "the overlapping words are named in the reason");
   // 소재 토큰 2개 겹침(같은 소재, 다른 각도)은 허용 — 사용자 판정(2026-07-03)
   const angle = findNearDuplicate({ title: "새벽에 깨는 이유와 다시 잠드는 법", keyword: null }, existing);
   assert.equal(angle, null, "different-angle topic must pass");

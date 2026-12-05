@@ -1218,8 +1218,9 @@ async function runSuggest(
       demandPolicy: data.demandPolicy ?? null,
       sources: data.sources ?? null,
       excludeCategories,
+      // 후보 제목도 남긴다(12-05) — 예전엔 키워드만 남겨 중복 판정이 오탐인지 확인할 수 없었다.
       rejected: (data.dedupeRejected ?? []).map(({ keyword, title, category, against, reason, monthlyVolume }) =>
-        ({ keyword: keyword || title, category, against, reason, monthlyVolume })),
+        ({ keyword: keyword || title, title, category, against, reason, monthlyVolume })),
     },
   });
   return {

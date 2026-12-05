@@ -64,13 +64,9 @@ export function dedupeTokens(title: string): string[] {
 // 소재(강) 토큰 겹침 수 — 패턴어(WEAK_TOKENS)는 세지 않는다.
 // "감자 효능 먹어도 될까" vs "수박 효능 먹어도 될까"처럼 패턴만 같은 글이
 // 서로 중복 판정되는 오탐을 막고, 소재가 실제로 겹칠 때만 차단한다.
-function strongOverlap(a: string[], b: string[]): number {
+function strongOverlap(a: string[], b: string[]): string[] {
   const setB = new Set(b);
-  let count = 0;
-  for (const token of new Set(a)) {
-    if (setB.has(token) && !WEAK_TOKENS.has(token)) count++;
-  }
-  return count;
+  return [...new Set(a)].filter((token) => setB.has(token) && !WEAK_TOKENS.has(token));
 }
 
 // candidate가 existing 중 하나와 근접 중복이면 해당 매치를 반환, 아니면 null.
@@ -89,8 +85,9 @@ export function findNearDuplicate(candidate: DedupeCandidate, existing: DedupeCa
     if (candTokens.length === 0 || exTokens.length === 0) continue;
     const strong = strongOverlap(candTokens, exTokens);
     // 소재 토큰 3개 이상 겹침 = 사실상 같은 제목("새벽+5시+깨는+숙면" 류)만 차단.
-    if (strong >= 3) {
-      return { existingTitle: ex.title, reason: `소재 토큰 겹침 ${strong}` };
+    // 겹친 낱말을 사유에 남긴다(12-05) — "어느 쪽이 나을까"처럼 제목 표현만 겹친 오탐인지 기록으로 가려내려고.
+    if (strong.length >= 3) {
+      return { existingTitle: ex.title, reason: `소재 토큰 겹침 ${strong.length}(${strong.join("·")})` };
     }
   }
   return null;
