@@ -224,12 +224,12 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       }
     }
 
-    // 모든 이미지 삽입 후, 각 이미지에 "AI 활용 설정"을 ON.
+    // 모든 이미지 삽입 후, 각 이미지 크기를 맞추고 "AI 활용" 표시를 AI_MARK_IMAGES대로 맞춘다(12-05부터 끔).
     // 대가성 문구 배너(맨 앞 이미지)는 AI 사진이 아니고 크기도 그대로 둔다 — 원본을 사진 폭보다 좁게 만들어 두면 에디터가
     // '보통' 크기로 잡는다(disclosure-banner.ts, 2026-11-23 실측: 640px 배너 normal(640px), 900px 배너는 문서 너비).
     const bannerUsed = Boolean(input.bodyBlocks?.some((block) => block.after?.some((ins) => ins.type === "image" && ins.role === "disclosure")));
-    step("enable-ai-mark");
-    await enableAiMarkOnAllImages(page, bannerUsed ? 1 : 0);
+    step("prepare-images");
+    await prepareBodyImages(page, bannerUsed ? 1 : 0);
     // 네이버는 첫 이미지를 대표(목록·피드 썸네일)로 잡는다 — 배너가 맨 앞이면 표지(둘째 이미지)를 대표로 다시 지정한다.
     // 못 하면 여기서 멈춘다: worker가 글자 문구 방식으로 다시 입력한다(배너가 썸네일인 글이 올라가면 안 된다).
     if (bannerUsed) {
@@ -957,13 +957,16 @@ export function pickStickerIndex(count: number, used: ReadonlySet<number> = new 
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
-// 본문의 모든 이미지에 "AI 활용 설정"을 ON 한다.
-// 각 이미지를 클릭(선택)해야 토글 버튼이 보이고, se-is-selected가 없으면(=OFF) 클릭해 켠다.
-async function enableAiMarkOnAllImages(page: Page, skipFirst = 0) {
+// 사진의 "AI 활용" 표시. 2026-12-05 사용자 결정: 전부 뺀다(그 전엔 모든 사진에 켰다). 다시 켜려면 true.
+export const AI_MARK_IMAGES = false;
+
+// 본문 사진마다: 선택해 크기를 '작게'로 맞추고, "AI 활용" 표시를 AI_MARK_IMAGES와 같게 맞춘다
+// (에디터가 미리 켜 둔 사진이 있으면 끈다). 사진을 클릭(선택)해야 토글 버튼이 보이고, 켜짐 = se-is-selected.
+async function prepareBodyImages(page: Page, skipFirst = 0) {
   const images = page.locator(".se-main-container .se-image, .se-component.se-image");
   const count = await images.count();
-  let turnedOn = 0;
-  let already = 0;
+  let changed = 0;
+  let unchanged = 0;
   for (let i = skipFirst; i < count; i++) {
     const img = images.nth(i);
     try {
@@ -973,22 +976,19 @@ async function enableAiMarkOnAllImages(page: Page, skipFirst = 0) {
       await setActiveImageSizeSmall(page, i);
       const toggle = img.locator("button.se-set-ai-mark-button-toggle").first();
       if (!(await toggle.isVisible().catch(() => false))) continue;
-      // 이미 켜져 있으면(se-is-selected) 건너뛴다.
-      const isOn = await toggle.evaluate((el) =>
-        el.classList.contains("se-is-selected")
-      );
-      if (isOn) {
-        already++;
+      const isOn = await toggle.evaluate((el) => el.classList.contains("se-is-selected"));
+      if (isOn === AI_MARK_IMAGES) {
+        unchanged++;
       } else {
         await toggle.click();
         await page.waitForTimeout(300);
-        turnedOn++;
+        changed++;
       }
     } catch (e) {
-      console.warn(`[publisher] AI 활용 설정 실패(이미지 ${i}):`, e instanceof Error ? e.message : e);
+      console.warn(`[publisher] 사진 정리 실패(이미지 ${i}):`, e instanceof Error ? e.message : e);
     }
   }
-  console.log(`[publisher] AI 활용 설정: 이미지 ${count}개 중 새로 ON ${turnedOn}개, 기존 ON ${already}개`);
+  console.log(`[publisher] 사진 정리: 이미지 ${count}개 · AI 표시 ${AI_MARK_IMAGES ? "켜기" : "끄기"} — 바꿈 ${changed}개, 그대로 ${unchanged}개`);
 }
 
 // index번째 이미지를 대표 이미지로 지정한다(2026-11-19 probe: 이미지마다 button.se-set-rep-image-button "대표",

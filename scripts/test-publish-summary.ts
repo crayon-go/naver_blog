@@ -305,3 +305,16 @@ test("stopSignal already aborted reads nothing", { timeout: 2_000 }, async () =>
   assert.deepEqual(events, []);
   assert.equal(cancelled(), true);
 });
+
+// 2026-12-05 사용자 결정: 사진의 'AI 활용' 표시는 전부 뺀다. 사진 크기 맞추기는 같은 단계에서 계속한다.
+test("photos are published without the AI-usage mark, and are still resized", async () => {
+  const fs = await import("node:fs");
+  const { AI_MARK_IMAGES } = await import("../src/lib/naver-publisher");
+  assert.equal(AI_MARK_IMAGES, false);
+  const source = fs.readFileSync("src/lib/naver-publisher.ts", "utf8");
+  assert.match(source, /step\("prepare-images"\);\s*await prepareBodyImages\(page, bannerUsed \? 1 : 0\);/);
+  assert.match(source, /await setActiveImageSizeSmall\(page, i\);[\s\S]{0,400}if \(isOn === AI_MARK_IMAGES\)/, "turns an editor-set mark off instead of skipping it");
+  const progress = fs.readFileSync("src/app/home/publish-progress.ts", "utf8");
+  assert.match(progress, /"prepare-images": "사진 정리"/);
+  assert.doesNotMatch(progress, /enable-ai-mark/);
+});
