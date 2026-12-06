@@ -4066,6 +4066,23 @@ function testTopicDedupe() {
   assert.equal(ok1, null, "adjacent topic must pass");
   const ok2 = findNearDuplicate({ title: "수면 영양제 마그네슘 복용 시간", keyword: "마그네슘 수면" }, existing);
   assert.equal(ok2, null, "different angle topic must pass");
+  // 12-06 실제 오탐 — 제목 문형·카테고리 공통어만 겹친 다른 소재는 통과해야 한다.
+  const falsePositives: [string, string][] = [
+    ["겨울 비트 먹고 소변이 빨갛다면, 놀라기 전에 확인할 것", "건강검진 재검 연락 받았다면, 놀라기 전에 확인할 3가지"],
+    ["김장하고 남은 배추로 배추전, 질기지 않게 부치는 4단계", "김장 끝나고 남은 굵은소금, 눅눅하게 뭉치지 않게 보관하는 법"],
+    ["겨울 딸기 한 알, 강아지에게 줘도 될까? 꼭지와 양 기준", "겨울 군고구마, 강아지에게 한 입 줘도 될까? 껍질과 양 기준"],
+    ["강아지가 바닥에 엉덩이를 끌고 다닌다면, 병원 가야 할 때", "강아지 노란 토, 공복 때문일까 병원 가야 할까"],
+    ["세탁기 동파 막는 법, 한파 오기 전 물 빼는 순서", "수도계량기 동파 예방, 한파 오기 전 해둘 것"],
+    ["부모님 올해 검진 못 받았다면, 연말 전 확인할 것", "부모님 녹내장검사 비용, 연말 검진 때 같이 받을까"],
+  ];
+  for (const [candidate, existingTitle] of falsePositives) {
+    assert.equal(findNearDuplicate({ title: candidate, keyword: null }, [{ title: existingTitle, keyword: null }]), null, `${candidate} ↔ ${existingTitle}`);
+  }
+  // 소재가 정말 같은 제목은 계속 막는다.
+  assert.ok(findNearDuplicate({ title: "수도계량기 동파 예방법, 한파 전 보온재 감싸는 순서", keyword: null }, [{ title: "수도계량기 동파 예방, 보온재 감싸기 전 해둘 것", keyword: null }]),
+    "same object + same fix (수도계량기·동파·보온재) is still a duplicate");
+  assert.ok(findNearDuplicate({ title: "김장 양념 남은 것 냉동 보관, 소분 용기 고르기", keyword: null }, [{ title: "김장 양념 냉동 보관법, 소분해서 얼리는 요령", keyword: null }]),
+    "same 소재(김장·양념·냉동·보관) is still a duplicate");
 }
 
 // 키워드 뒤에 긴 문장을 이어 붙인 제목은 감점(11-19) — 쉼표로 끊은 제목·짧은 제목·질문 부호가 있는 제목은 통과.
