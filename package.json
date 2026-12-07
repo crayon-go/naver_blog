@@ -34,7 +34,8 @@
     "naver:categories": "tsx --env-file=.env.local scripts/naver-collect-categories.ts",
     "naver:publish": "tsx --env-file=.env.local scripts/naver-publish.ts",
     "naver:incident": "tsx --env-file=.env.local scripts/naver-incident-report.ts",
-    "coupang:report": "tsx --env-file=.env.local scripts/coupang-report.ts"
+    "coupang:report": "tsx --env-file=.env.local scripts/coupang-report.ts",
+    "check:categories": "tsx --env-file=.env.local scripts/check-published-categories.ts"
   },
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^0.29.1",
