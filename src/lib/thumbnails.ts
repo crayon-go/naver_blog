@@ -191,6 +191,31 @@ export async function generateOneImage(
   }
 }
 
+// 새 카테고리(2026-12-07) 전용 이미지 규칙 — '시각 방향' 한 줄만으로는 지켜지지 않았다(12-07 소담이 첫 글:
+// IT/AI 표지에 흰 로봇 장난감, 본문에 "어떤 이름으로 불러드릴까요? 피클" 가짜 앱 화면, 경제/재테크에 만 원권 다발).
+// 표지·본문·안전 대체 지시문 모두의 요구사항에 넣는다. 다른 카테고리는 빈 배열이라 예전 지시문 그대로다.
+export function categoryImageRules(category: string): string[] {
+  if (category === "IT/AI") {
+    return [
+      "- AI·AI 에이전트를 로봇·안드로이드·로봇 장난감·마스코트 캐릭터·홀로그램·빛나는 뇌·회로판으로 그리지 마. AI는 사람이 손에 든 스마트폰·태블릿과 대화 말풍선 같은 일상 사용 장면으로만 표현한다.",
+      "- 휴대폰·태블릿·노트북 화면 속은 글자 없는 추상적인 말풍선·카드·버튼 모양만. 실제 앱 화면처럼 읽히는 문구·버튼 글자·이름·캐릭터 얼굴·로고를 넣지 않고, 특정 서비스(피클·카카오톡 등)의 실제 화면이나 캐릭터를 흉내 내지 않는다.",
+      "- 화면을 크게 클로즈업하기보다 화면을 보는 사람·손·생활 공간(거실·식탁·책상·출근길)이 함께 보이게 한다.",
+    ];
+  }
+  if (category === "경제/재테크") {
+    return [
+      "- 지폐 뭉치·돈다발·금괴·동전 더미·상승 그래프·주식 차트·달러 기호를 그리지 마. 실제 지폐 도안도 넣지 않는다.",
+      "- 돈은 통장·가계부·영수증·계산기·글자 없는 카드, 휴대폰으로 숫자를 확인하는 손처럼 차분한 정리 장면으로만 암시한다. 통장·카드·영수증·화면에 읽히는 숫자·은행 이름·로고를 넣지 않는다.",
+    ];
+  }
+  return [];
+}
+
+// 블로그 이름표(지시문 첫 줄) — 건강 밖 카테고리에서 '생활건강'이라고 하면 건강 소품이 끼어든다.
+function blogKindLabel(category: string): string {
+  return category === "IT/AI" ? "한국어 생활 정보 블로그(IT·AI 사용법)" : category === "경제/재테크" ? "한국어 생활 정보 블로그(생활 재테크)" : "한국어 생활건강 블로그";
+}
+
 // Azure 이미지 안전 필터 거절 판정. 400 + 문구로 본다(정책 위반 코드 문자열은 배포마다 달라 문구 매칭).
 function isSafetyRejection(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e);
@@ -202,15 +227,19 @@ function isSafetyRejection(e: unknown): boolean {
 export function buildSafeFallbackPrompt(ctx: ImageContext, heading?: string): string {
   const field = ctx.category.split("::").pop() ?? ctx.category;
   return [
-    `한국어 생활건강 블로그에 들어갈 사진형 이미지를 만들어줘.`,
+    `${blogKindLabel(ctx.category)}에 들어갈 사진형 이미지를 만들어줘.`,
     `분야: ${field}${heading ? ` (소제목 분위기: 일상 속 ${compactPromptText(heading, 40)})` : ""}`,
     ``,
     `시각 방향: ${categoryVisualGuide(ctx.category)}`,
     ``,
-    `장면: 건강한 성인이 집이나 동네에서 편안히 지내는 밝은 일상 한 컷 — 정돈된 식탁을 치우는 손, 따뜻한 차 한 잔,`,
-    `창가에서 쉬는 모습, 가벼운 산책 중 하나를 고른다.`,
+    ctx.category === "IT/AI"
+      ? `장면: 밝은 거실이나 카페에서 스마트폰을 들고 화면을 보는 사람의 손과 상반신 한 컷.`
+      : ctx.category === "경제/재테크"
+        ? `장면: 정돈된 책상에서 가계부와 계산기를 옆에 두고 휴대폰을 확인하는 손 한 컷.`
+        : `장면: 건강한 성인이 집이나 동네에서 편안히 지내는 밝은 일상 한 컷 — 정돈된 식탁을 치우는 손, 따뜻한 차 한 잔,\n창가에서 쉬는 모습, 가벼운 산책 중 하나를 고른다.`,
     ``,
     `요구사항:`,
+    ...categoryImageRules(ctx.category),
     `- 실제 촬영한 블로그 사진 느낌, 따뜻하고 정돈된 분위기.`,
     `- 의료 장면, 약, 통증 표현, 신체 부위 클로즈업, 음식 과식 묘사는 넣지 않는다.`,
     `- 글자·로고·워터마크·도표는 절대 넣지 마.`,
@@ -346,7 +375,7 @@ function categoryVisualGuide(category: string): string {
 export function buildRepresentativePrompt(ctx: ImageContext): string {
   const summary = compactPromptText(ctx.bodySummary, 320);
   return [
-    `한국어 생활건강 블로그의 대표 이미지(썸네일 배경)로 쓸 후킹 있는 사진형 이미지를 만들어줘.`,
+    `${blogKindLabel(ctx.category)}의 대표 이미지(썸네일 배경)로 쓸 후킹 있는 사진형 이미지를 만들어줘.`,
     `글 주제: ${ctx.title}`,
     `카테고리: ${ctx.category}`,
     summary ? `본문 요약: ${summary}` : "",
@@ -354,6 +383,7 @@ export function buildRepresentativePrompt(ctx: ImageContext): string {
     `시각 방향: ${categoryVisualGuide(ctx.category)}`,
     ``,
     `요구사항:`,
+    ...categoryImageRules(ctx.category),
     `- 주제를 한눈에 보여주는 선명한 사진 느낌. 일러스트보다 실제 촬영한 블로그 사진처럼.`,
     `- 너무 평범한 정물컷만 만들지 말고, 손·사람·생활 공간·행동이 들어간 장면을 적절히 활용해 시선을 끌어줘.`,
     `- 의료 공포, 아픈 표정, 과장된 전후 비교, 선정적인 신체 묘사는 피한다.`,
@@ -369,7 +399,7 @@ export function buildBodyImagePrompt(ctx: ImageContext, heading: string, section
   const summary = compactPromptText(ctx.bodySummary, 260);
   const section = compactPromptText(sectionSummary ?? "", 260);
   return [
-    `한국어 생활건강 블로그 본문에 들어갈 사진형 이미지를 만들어줘.`,
+    `${blogKindLabel(ctx.category)} 본문에 들어갈 사진형 이미지를 만들어줘.`,
     `글 주제: ${ctx.title}`,
     `카테고리: ${ctx.category}`,
     `이 이미지가 들어갈 소제목(섹션): ${heading}`,
@@ -380,6 +410,7 @@ export function buildBodyImagePrompt(ctx: ImageContext, heading: string, section
     `이번 장면 구도: ${["대상 물건의 재질과 상태를 보여주는 근접 컷", "도구를 사용하는 과정이 보이는 손과 중간 거리 컷", "대상이 놓인 실제 공간과 동선이 보이는 넓은 컷", "비교 기준이 보이도록 두 대상을 같은 거리에서 촬영한 컷"][Math.abs(sectionIndex) % 4]}. 섹션 내용과 무관한 소품은 추가하지 않는다.`,
     ``,
     `요구사항:`,
+    ...categoryImageRules(ctx.category),
     `- 해당 소제목의 핵심 상황을 자연스럽게 보여주는 실제 사진 느낌.`,
     `- 대표 이미지와 똑같은 구도를 반복하지 말고, 섹션마다 다른 장면/거리감/소품을 사용해줘.`,
     `- 손, 사람, 생활 공간, 음식, 제품, 산책 장면 등을 맥락에 맞게 적절히 활용한다.`,

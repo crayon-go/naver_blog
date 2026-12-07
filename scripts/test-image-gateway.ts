@@ -231,3 +231,21 @@ test("health transport errors cannot echo the key", async () => {
   assert.equal(health.status, "down");
   assert.ok(!health.detail.includes(key));
 });
+
+// 2026-12-07 새 카테고리 이미지 규칙 — IT/AI는 로봇·가짜 앱 화면 금지, 경제/재테크는 지폐 뭉치·차트 금지.
+test("new categories get their own image rules on cover, body, and fallback prompts; old categories are unchanged", async () => {
+  const { buildRepresentativePrompt, buildBodyImagePrompt, buildSafeFallbackPrompt, categoryImageRules } = await import("../src/lib/thumbnails");
+  const ctx = (category: string) => ({ title: "피클 AI 사용법, 처음 설정하는 순서", category, bodySummary: "피클 설정 순서" }) as Parameters<typeof buildRepresentativePrompt>[0];
+  for (const prompt of [buildRepresentativePrompt(ctx("IT/AI")), buildBodyImagePrompt(ctx("IT/AI"), "이름부터 정하기"), buildSafeFallbackPrompt(ctx("IT/AI"), "이름")]) {
+    assert.match(prompt, /로봇·안드로이드·로봇 장난감/);
+    assert.match(prompt, /실제 앱 화면처럼 읽히는 문구/);
+    assert.match(prompt, /^한국어 생활 정보 블로그\(IT·AI 사용법\)/);
+  }
+  for (const prompt of [buildRepresentativePrompt(ctx("경제/재테크")), buildBodyImagePrompt(ctx("경제/재테크"), "금리 비교")]) {
+    assert.match(prompt, /지폐 뭉치·돈다발·금괴/);
+    assert.match(prompt, /은행 이름·로고를 넣지 않는다/);
+  }
+  assert.deepEqual(categoryImageRules("생활건강::몸 건강정보"), []);
+  assert.match(buildRepresentativePrompt(ctx("생활건강::몸 건강정보")), /^한국어 생활건강 블로그의 대표 이미지/);
+  assert.doesNotMatch(buildBodyImagePrompt(ctx("리빙::리빙 정보"), "정리"), /로봇|지폐/);
+});
