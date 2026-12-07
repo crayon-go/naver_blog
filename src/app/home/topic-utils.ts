@@ -20,6 +20,7 @@ export const SUGGEST_CATEGORIES = [
   "생활건강::피부 두피 관리",
   "리빙::노후 준비",
   "리빙::반려동물",
+  "리빙::IT/재테크",
 ];
 
 const ACTIVE_STATUSES = new Set<Status>([

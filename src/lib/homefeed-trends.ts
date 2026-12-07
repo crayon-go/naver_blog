@@ -131,7 +131,7 @@ export function buildHomefeedSnapshot(cards: readonly HomefeedCard[], fetchedBy:
 // ── 주제 추천 프롬프트 ───────────────────────────────────────────────────────
 
 // 우리가 쓸 수 없는 소재(연예·패션·실구매·여행·투자 종목)의 제목은 재료에서 뺀다 — 제목 결만 보라고 해도 소재를 끌어온다.
-const OFF_TOPIC_RE = /코스트코|트레이더스|다이소|유니클로|샤넬|루이비통|프라다|몽클|패딩|코디|공항룩|사복|아이돌|여배우|배우 |걸그룹|드라마|결말|시즌\d|넷플릭스|영화|주가|주식|ETF|관련주|코스피|아파트|청약|분양|경매|여행|맛집|카페|호텔|갤럭시|아이폰|맥북|출시|시승|마운자로|위고비|4기|항암|투병/;
+const OFF_TOPIC_RE = /코스트코|트레이더스|다이소|유니클로|샤넬|루이비통|프라다|몽클|패딩|코디|공항룩|사복|아이돌|여배우|배우 |걸그룹|드라마|결말|시즌\d|넷플릭스|영화|주가|주식|ETF|관련주|코스피|아파트|청약|분양|경매|여행|맛집|카페|호텔|맥북|출시|시승|마운자로|위고비|4기|항암|투병/;
 
 function pick(items: readonly HomefeedTrendItem[], source: string, limit: number): HomefeedTrendItem[] {
   return items.filter((item) => item.source === source && !OFF_TOPIC_RE.test(item.title)).slice(0, limit);
@@ -146,7 +146,7 @@ export function homefeedPromptLines(snapshot: HomefeedTrendSnapshot | null): str
   const home = pick(snapshot.items, "home", 16);
   // 경제판은 노후·연금·건보료·지원 제도 글만 추린다(주식·부동산은 pick이 이미 뺀다).
   const economy = pick(snapshot.items, "DATA", 60)
-    .filter((item) => /연금|건보료|건강보험|피부양자|퇴직|정년|은퇴|노후|실업급여|장려금|생활비|가계부|절약|저축|수급/.test(item.title))
+    .filter((item) => /연금|건보료|건강보험|피부양자|퇴직|정년|은퇴|노후|실업급여|장려금|생활비|가계부|절약|저축|수급|금리|예금|적금|통장|카드|포인트|통신비|알뜰폰|공과금|연말정산|환급|앱테크|짠테크/.test(item.title))
     .slice(0, 10);
   if (health.length + knowledge.length + living.length + home.length + economy.length === 0) return [];
   const lines: string[] = [
@@ -168,7 +168,7 @@ export function homefeedPromptLines(snapshot: HomefeedTrendSnapshot | null): str
     for (const item of living) lines.push(`- ${item.title}`);
   }
   if (economy.length) {
-    lines.push("", "### 경제판 (노후·연금·건강보험료 글만 — '노후 준비' 카테고리 참고용. 공포·분노를 부추기는 제목 결은 따라 하지 않음)");
+    lines.push("", "### 경제판 (노후·연금·건강보험료·생활 재테크 글만 — '노후 준비'·'IT/재테크' 카테고리 참고용. 공포·분노를 부추기는 제목 결은 따라 하지 않음)");
     for (const item of economy) lines.push(`- ${item.title}`);
   }
   if (home.length) {

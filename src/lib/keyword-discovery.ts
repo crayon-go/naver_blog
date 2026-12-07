@@ -19,7 +19,7 @@
 //   우선하므로(theme-coverage) 매 호출 탐색 지점이 옮겨간다.
 
 import { db } from "./db";
-import { REFERENCE_CATEGORIES, categoryTheme } from "./anthropic";
+import { LATIN_KEYWORD_CATEGORIES, REFERENCE_CATEGORIES, categoryTheme } from "./anthropic";
 import { getThemeCoverage } from "./theme-coverage";
 import { expandSeedsBySeed, sampleRandom } from "./naver-autocomplete";
 import { discoverRelatedKeywords, searchAdConfigured, type KeywordVolume } from "./naver-searchad";
@@ -185,12 +185,13 @@ function fromSearchAd(
   rows: readonly KeywordVolume[],
   hintByKeyword: ReadonlyMap<string, string>,
   vocabulary: readonly string[],
-  allowFinance = false
+  allowFinance = false,
+  allowLatin = false
 ): DiscoveredKeyword[] {
   const out: DiscoveredKeyword[] = [];
   for (const row of rows) {
     const keyword = normalizeKeyword(row.keyword);
-    if (!isUsableKeyword(keyword) || looksLikeProduct(keyword) || isOffTopicKeyword(keyword, { allowFinance })) continue;
+    if (!isUsableKeyword(keyword) || looksLikeProduct(keyword, { allowLatin }) || isOffTopicKeyword(keyword, { allowFinance })) continue;
     if (row.monthlyTotal < MIN_VOLUME || row.monthlyTotal > MAX_VOLUME) continue;
     const relevant = isRelevant(keyword, vocabulary);
     out.push({
@@ -214,12 +215,13 @@ function fromAutocomplete(
   keywords: string[],
   hintOf: (keyword: string) => string,
   vocabulary: readonly string[],
-  allowFinance = false
+  allowFinance = false,
+  allowLatin = false
 ): DiscoveredKeyword[] {
   const out: DiscoveredKeyword[] = [];
   for (const raw of keywords) {
     const keyword = normalizeKeyword(raw);
-    if (!isUsableKeyword(keyword) || looksLikeProduct(keyword) || isOffTopicKeyword(keyword, { allowFinance })) continue;
+    if (!isUsableKeyword(keyword) || looksLikeProduct(keyword, { allowLatin }) || isOffTopicKeyword(keyword, { allowFinance })) continue;
     const hint = hintOf(keyword);
     // 자동완성은 접두사 매칭이라 시드를 벗어난 결과가 섞인다
     // (시드 "바다 꿈" → "바다 꾸미기 놀이": '바다 꾸'까지만 일치). 시드를 온전히 포함하지 않으면 버린다.
@@ -296,15 +298,18 @@ export function rankDiscoveredKeywords(
     for (const keyword of keywords) autocompleteHint.set(normalizeKeyword(keyword), seed);
   }
 
-  // 노후 준비 카테고리에서는 보험·예금 같은 금융 일반어가 중심 소재다(keyword-filters.ts).
+  // 노후 준비·IT/재테크 카테고리에서는 보험·예금 같은 금융 일반어가 중심 소재다(keyword-filters.ts).
   const allowFinance = REFERENCE_CATEGORIES.includes(category);
+  // IT/재테크는 CMA·ISA·USB 같은 영문 약어가 정상 검색어다.
+  const allowLatin = LATIN_KEYWORD_CATEGORIES.includes(category);
   const candidates = [
-    ...fromSearchAd(searchAdRows, hintByKeyword, vocabulary, allowFinance),
+    ...fromSearchAd(searchAdRows, hintByKeyword, vocabulary, allowFinance, allowLatin),
     ...fromAutocomplete(
       [...autocompleteBySeed.values()].flat(),
       (keyword) => autocompleteHint.get(keyword) ?? "",
       vocabulary,
-      allowFinance
+      allowFinance,
+      allowLatin
     ),
   ];
 

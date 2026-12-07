@@ -122,6 +122,17 @@ export const CATEGORY_STYLES: { match: (c: string) => boolean; style: CategorySt
     },
   },
   {
+    match: (c) => c.startsWith("리빙::IT/재테크"),
+    style: {
+      label: "IT/재테크",
+      bar: "bg-indigo-500",
+      badge: "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200",
+      bg: "bg-indigo-50 dark:bg-indigo-950/30",
+      text: "text-indigo-900 dark:text-indigo-200",
+      cardBorder: "border-l-indigo-400 dark:border-l-indigo-700",
+    },
+  },
+  {
     match: (c) => c.startsWith("리빙::반려동물"),
     style: {
       label: "반려동물",
