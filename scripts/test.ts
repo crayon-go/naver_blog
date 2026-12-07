@@ -1875,7 +1875,7 @@ async function testOperationCopy() {
   const readme = await fs.readFile(path.join(process.cwd(), "README.md"), "utf8");
   const categories = readme.split("\n").find((line) => line.startsWith("주제 자동 추천 대상"));
   assert.ok(categories);
-  for (const category of UI_SUGGEST_CATEGORIES) assert.ok(categories.includes(category.split("::")[1]));
+  for (const category of UI_SUGGEST_CATEGORIES) assert.ok(categories.includes(category.split("::").pop()!), category);
   assert.ok(categories.includes(`${UI_SUGGEST_CATEGORIES.length}개`));
   assert.doesNotMatch(readme, /Haiku 후보 생성|이웃 하트 부스트를 실행|세션 ~9일/);
   assert.match(readme, /draft.*실제 임시저장/);

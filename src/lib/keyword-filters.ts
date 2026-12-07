@@ -182,7 +182,7 @@ export function looksLikeProduct(keyword: string, options: { allowLatin?: boolea
   // 어절이 나뉜 정보성 조합("사과 효능")은 tokens.length > 1이라 여기 오지 않는다.
   if (tokens.length === 1 && [...SINGLE_TOKEN_PRODUCT_WORDS].some((word) => compact.endsWith(word))) return true;
   // 알파벳만으로 된 토큰이 섞인 것("건강 in") — 정보성 한글 키워드가 아님.
-  // 단 IT/재테크(LATIN_KEYWORD_CATEGORIES)에서는 CMA·ISA·USB·PC 같은 약어가 정상 검색어라 통과시킨다.
+  // 단 IT/AI·경제/재테크(LATIN_KEYWORD_CATEGORIES)에서는 AI·USB·PC·CMA·ISA 같은 약어가 정상 검색어라 통과시킨다.
   if (!options.allowLatin && tokens.some((t) => /^[a-z]+$/i.test(t))) return true;
   // 상품 어근이 부분 문자열로 든 것(스마트금고·필터없는비데·차량용방향제).
   if (PRODUCT_SUBSTR.some((s) => keyword.includes(s))) return true;

@@ -178,7 +178,8 @@ const SCOPED_TREND_GROUPS = [
   { groupName: "피부 건조·탈모", keywords: ["피부 건조", "탈모", "두피", "새치"], scope: "생활건강::피부 두피 관리" },
   { groupName: "국민연금·건강보험료", keywords: ["국민연금", "기초연금", "건강보험료", "퇴직연금"], scope: "리빙::노후 준비" },
   { groupName: "강아지·고양이", keywords: ["강아지", "고양이", "반려동물", "노령견"], scope: "리빙::반려동물" },
-  { groupName: "스마트폰·재테크", keywords: ["스마트폰 설정", "카카오톡", "예금 금리", "파킹통장"], scope: "리빙::IT/재테크" },
+  { groupName: "스마트폰·AI", keywords: ["스마트폰 설정", "카카오톡", "챗GPT", "스미싱"], scope: "IT/AI" },
+  { groupName: "금리·재테크", keywords: ["예금 금리", "파킹통장", "연말정산", "신용점수"], scope: "경제/재테크" },
 ];
 
 async function fetchTrendGroups(
@@ -243,7 +244,8 @@ const SCOPED_GOOGLE_SEEDS: { seed: string; scope: string }[] = [
   { seed: "피부 관리", scope: "생활건강::피부 두피 관리" },
   { seed: "국민연금", scope: "리빙::노후 준비" },
   { seed: "강아지", scope: "리빙::반려동물" },
-  { seed: "스마트폰", scope: "리빙::IT/재테크" },
+  { seed: "스마트폰", scope: "IT/AI" },
+  { seed: "재테크", scope: "경제/재테크" },
 ];
 
 async function fetchGoogleRelated(): Promise<TrendItem[]> {

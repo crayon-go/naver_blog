@@ -298,9 +298,9 @@ export function rankDiscoveredKeywords(
     for (const keyword of keywords) autocompleteHint.set(normalizeKeyword(keyword), seed);
   }
 
-  // 노후 준비·IT/재테크 카테고리에서는 보험·예금 같은 금융 일반어가 중심 소재다(keyword-filters.ts).
+  // 노후 준비·경제/재테크 카테고리에서는 보험·예금 같은 금융 일반어가 중심 소재다(keyword-filters.ts).
   const allowFinance = REFERENCE_CATEGORIES.includes(category);
-  // IT/재테크는 CMA·ISA·USB 같은 영문 약어가 정상 검색어다.
+  // IT/AI·경제/재테크는 AI·USB·CMA·ISA 같은 영문 약어가 정상 검색어다.
   const allowLatin = LATIN_KEYWORD_CATEGORIES.includes(category);
   const candidates = [
     ...fromSearchAd(searchAdRows, hintByKeyword, vocabulary, allowFinance, allowLatin),

@@ -122,14 +122,25 @@ export const CATEGORY_STYLES: { match: (c: string) => boolean; style: CategorySt
     },
   },
   {
-    match: (c) => c.startsWith("리빙::IT/재테크"),
+    match: (c) => c === "IT/AI",
     style: {
-      label: "IT/재테크",
-      bar: "bg-indigo-500",
-      badge: "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200",
-      bg: "bg-indigo-50 dark:bg-indigo-950/30",
-      text: "text-indigo-900 dark:text-indigo-200",
-      cardBorder: "border-l-indigo-400 dark:border-l-indigo-700",
+      label: "IT/AI",
+      bar: "bg-blue-500",
+      badge: "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200",
+      bg: "bg-blue-50 dark:bg-blue-950/30",
+      text: "text-blue-900 dark:text-blue-200",
+      cardBorder: "border-l-blue-400 dark:border-l-blue-700",
+    },
+  },
+  {
+    match: (c) => c === "경제/재테크",
+    style: {
+      label: "경제/재테크",
+      bar: "bg-yellow-500",
+      badge: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-200",
+      bg: "bg-yellow-50 dark:bg-yellow-950/30",
+      text: "text-yellow-900 dark:text-yellow-200",
+      cardBorder: "border-l-yellow-400 dark:border-l-yellow-700",
     },
   },
   {

@@ -168,7 +168,7 @@ export function homefeedPromptLines(snapshot: HomefeedTrendSnapshot | null): str
     for (const item of living) lines.push(`- ${item.title}`);
   }
   if (economy.length) {
-    lines.push("", "### 경제판 (노후·연금·건강보험료·생활 재테크 글만 — '노후 준비'·'IT/재테크' 카테고리 참고용. 공포·분노를 부추기는 제목 결은 따라 하지 않음)");
+    lines.push("", "### 경제판 (노후·연금·건강보험료·생활 재테크 글만 — '노후 준비'·'경제/재테크' 카테고리 참고용. 공포·분노를 부추기는 제목 결은 따라 하지 않음)");
     for (const item of economy) lines.push(`- ${item.title}`);
   }
   if (home.length) {

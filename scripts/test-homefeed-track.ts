@@ -163,7 +163,7 @@ test("home feed title devices, rejection and scoring", () => {
   assert.deepEqual(homefeedTitleDevices("뒤꿈치 들고 양치하기, 한 달 후 생기는 일"), ["숫자", "결과"]);
   assert.deepEqual(homefeedTitleDevices("건강식인 줄 알았는데 당뇨에는 조심할 음식"), ["반전"]);
   assert.deepEqual(homefeedTitleDevices("정전기 없애는 법"), []);
-  assert.equal(homefeedRejection("\"12월부터 건보료 내라고?\" 피부양자 자격상실 이유", "피부양자 자격상실"), "금액·기준이 바뀌는 제도 글(노후 준비·IT/재테크 카테고리 몫)");
+  assert.equal(homefeedRejection("\"12월부터 건보료 내라고?\" 피부양자 자격상실 이유", "피부양자 자격상실"), "금액·기준이 바뀌는 제도 글(노후 준비·경제/재테크 카테고리 몫)");
   assert.match(homefeedRejection("코스트코에서 이건 꼭 사야 하는 겨울 먹거리 3가지", "코스트코 추천") ?? "", /직접 겪거나/);
   assert.match(homefeedRejection("모르면 손해 보는 충격적인 아침 습관 세 가지 이야기", "아침 습관") ?? "", /낚시/);
   assert.equal(homefeedRejection("짧은 제목", "제목"), "제목 길이 5자(14~44자)");
@@ -387,10 +387,11 @@ test("suggest route: track parameter is validated and a 0% ratio is the legacy p
 // ── 2026-11-27 카테고리 확장 ─────────────────────────────────────────────────
 
 const RETIRE = "리빙::노후 준비";
-const IT_FINANCE = "리빙::IT/재테크";
+const IT_AI = "IT/AI";
+const FINANCE = "경제/재테크";
 
 test("new categories are fully defined: guide, themes, weights, home feed angle, style, product fallback", () => {
-  assert.deepEqual([...OPTIONAL_CATEGORIES], ["생활건강::운동 스트레칭", "생활건강::건강 식단", "생활건강::피부 두피 관리", RETIRE, "리빙::반려동물", IT_FINANCE]);
+  assert.deepEqual([...OPTIONAL_CATEGORIES], ["생활건강::운동 스트레칭", "생활건강::건강 식단", "생활건강::피부 두피 관리", RETIRE, "리빙::반려동물", IT_AI, FINANCE]);
   for (const category of OPTIONAL_CATEGORIES) {
     assert.ok((CATEGORY_OPTIONS as readonly string[]).includes(category), category);
     assert.ok(SUGGEST_CATEGORIES.includes(category), category);
@@ -402,13 +403,15 @@ test("new categories are fully defined: guide, themes, weights, home feed angle,
     assert.ok(categorySuggestWeight(category) >= 0.7);
     assert.ok(HOMEFEED_CATEGORY_WEIGHTS[category] > 0);
     assert.ok(homefeedCategoryAngle(category).length > 20);
-    assert.equal(categoryStyle(category).label, category.split("::")[1], "no fallback to the parent colour");
+    assert.equal(categoryStyle(category).label, category.split("::").pop(), "no fallback to the parent colour");
     assert.notDeepEqual(fallbackCandidates(category, [0])[0].keyword, fallbackCandidates("리빙::리빙 정보", [0])[0].keyword);
   }
-  assert.deepEqual([...REFERENCE_CATEGORIES], [RETIRE, IT_FINANCE]);
-  assert.match(CATEGORY_GUIDES[IT_FINANCE], /두 편 이상이 같은 내용/);
-  assert.match(CATEGORY_GUIDES[IT_FINANCE], /연금·건강보험료·퇴직은 '노후 준비' 카테고리 몫/);
-  assert.match(CATEGORY_GUIDES[IT_FINANCE], /주식·코인·부동산·특정 종목 추천/);
+  assert.deepEqual([...REFERENCE_CATEGORIES], [RETIRE, FINANCE]);
+  assert.match(CATEGORY_GUIDES[FINANCE], /두 편 이상이 같은 내용/);
+  assert.match(CATEGORY_GUIDES[FINANCE], /연금·건강보험료·퇴직은 '노후 준비' 카테고리 몫/);
+  assert.match(CATEGORY_GUIDES[FINANCE], /주식·코인·부동산·특정 종목 추천/);
+  assert.match(CATEGORY_GUIDES[IT_AI], /AI 답이 틀릴 수 있어/);
+  assert.match(CATEGORY_GUIDES[IT_AI], /개인정보는 AI에 넣지 말라/);
   assert.match(CATEGORY_GUIDES[RETIRE], /두 편 이상이 같은 내용/);
   assert.match(CATEGORY_GUIDES["생활건강::운동 스트레칭"], /통증이 생기면 멈춘다/);
 });
@@ -423,7 +426,7 @@ test("new categories are suggested only for accounts whose blog has them", () =>
     blogId: "offline-test", fetchedAt: "2026-11-27T00:00:00Z", defaultCategoryNo: 2,
     categories: [category(2, "생활건강", -1), category(4, "몸 건강정보", 2), category(20, "운동스트레칭", 2), category(8, "리빙", -1), category(21, "반려동물", 8)],
   }));
-  assert.deepEqual(unavailableSuggestCategories(), ["생활건강::건강 식단", "생활건강::피부 두피 관리", RETIRE, IT_FINANCE]);
+  assert.deepEqual(unavailableSuggestCategories(), ["생활건강::건강 식단", "생활건강::피부 두피 관리", RETIRE, IT_AI, FINANCE]);
   const available = availableSuggestCategories();
   assert.ok(available.includes("생활건강::운동 스트레칭"), "spacing differences in the blog category name are fine");
   assert.ok(available.includes("리빙::반려동물") && !available.includes(RETIRE));
@@ -434,10 +437,11 @@ test("new categories are suggested only for accounts whose blog has them", () =>
 test("retirement topics: system-rule titles are accepted only in that category, without fear wording", () => {
   const title = "피부양자 자격상실 안내문을 받았다면 먼저 확인할 3가지";
   assert.equal(homefeedRejection(title, "피부양자 자격상실", RETIRE), null);
-  assert.match(homefeedRejection(title, "피부양자 자격상실", GUIDE) ?? "", /노후 준비·IT\/재테크 카테고리 몫/);
-  // 연말정산·환급 같은 제도 글은 IT/재테크에서도 받는다(참고 자료를 붙이는 카테고리).
-  assert.equal(homefeedRejection("연말정산 의료비 공제, 부모님 병원비 넣기 전에 볼 것", "연말정산 의료비 공제", IT_FINANCE), null);
-  assert.match(homefeedRejection("월배당 ETF 하나로 노후 월급 만드는 법 정리했어요", "월배당 ETF", IT_FINANCE) ?? "", /직접 겪거나/, "no investment picks");
+  assert.match(homefeedRejection(title, "피부양자 자격상실", GUIDE) ?? "", /노후 준비·경제\/재테크 카테고리 몫/);
+  // 연말정산·환급 같은 제도 글은 경제/재테크에서도 받는다(참고 자료를 붙이는 카테고리). IT/AI에서는 받지 않는다.
+  assert.equal(homefeedRejection("연말정산 의료비 공제, 부모님 병원비 넣기 전에 볼 것", "연말정산 의료비 공제", FINANCE), null);
+  assert.match(homefeedRejection("연말정산 의료비 공제, 부모님 병원비 넣기 전에 볼 것", "연말정산 의료비 공제", IT_AI) ?? "", /제도 글/);
+  assert.match(homefeedRejection("월배당 ETF 하나로 노후 월급 만드는 법 정리했어요", "월배당 ETF", FINANCE) ?? "", /직접 겪거나/, "no investment picks");
   assert.equal(homefeedRejection("\"전국민이 사기당했나\" 국민연금 조기수령의 함정 3가지", "국민연금 조기수령", RETIRE), "공포·분노를 부추기는 제목");
   assert.match(homefeedRejection("노후 대비 배당주 주식 3가지 고르는 법 정리했어요", "배당주", RETIRE) ?? "", /직접 겪거나/);
   // 금융 일반어는 노후 준비 카테고리의 키워드 발굴에서만 풀린다. 대출·보험사 상호는 늘 막는다.
@@ -605,27 +609,31 @@ test("products switched off: the draft and suggestion prompts drop the shopping 
   assert.match(draft, /draftSystemPrompt\(\{ shopping: affiliateEnabled\(\) \}\)/);
 });
 
-// 2026-12-07 IT/재테크 — 영문 약어 검색어, '/'가 든 카테고리 이름 매핑.
-test("IT/재테크: latin abbreviations pass only there, and the slash name maps to the blog category", async () => {
+// 2026-12-07 IT/AI·경제/재테크 — 영문 약어 검색어, 그룹 없는 최상위 카테고리('/'가 든 이름) 매핑.
+test("IT/AI and 경제/재테크: latin abbreviations pass only there, and top-level slash names map to the blog", async () => {
   const { looksLikeProduct } = await import("../src/lib/keyword-filters");
   assert.equal(looksLikeProduct("CMA 통장"), true, "other categories still treat latin tokens as product queries");
   assert.equal(looksLikeProduct("CMA 통장", { allowLatin: true }), false);
   assert.equal(looksLikeProduct("USB 메모리 포맷", { allowLatin: true }), false);
   const { LATIN_KEYWORD_CATEGORIES } = await import("../src/lib/anthropic");
-  assert.deepEqual([...LATIN_KEYWORD_CATEGORIES], [IT_FINANCE]);
+  assert.deepEqual([...LATIN_KEYWORD_CATEGORIES], [IT_AI, FINANCE]);
 
   const mapPath = path.join(root, "naver-category-map.json");
   const category = (categoryNo: number, name: string, parentCategoryNo: number) => ({ categoryNo, name, parentCategoryNo, open: true });
   fs.writeFileSync(mapPath, JSON.stringify({
     blogId: "offline-test", fetchedAt: "2026-12-07T00:00:00Z", defaultCategoryNo: 2,
-    categories: [category(2, "생활건강", -1), category(8, "리빙", -1), category(24, "IT/재테크", 8), category(9, "리빙 정보", 8)],
+    categories: [category(2, "생활건강", -1), category(8, "리빙", -1), category(9, "리빙 정보", 8), category(25, "IT/AI", -1), category(26, "경제/재테크", -1)],
   }));
   try {
     const { resolveNaverCategoryNo } = await import("../src/lib/naver-categories");
-    const resolved = resolveNaverCategoryNo(IT_FINANCE);
-    assert.equal(resolved.matched, true, resolved.reason);
-    assert.equal(resolved.categoryNo, 24);
-    assert.ok(availableSuggestCategories().includes(IT_FINANCE));
+    for (const [key, no] of [[IT_AI, 25], [FINANCE, 26]] as const) {
+      const resolved = resolveNaverCategoryNo(key);
+      assert.equal(resolved.matched, true, resolved.reason);
+      assert.equal(resolved.categoryNo, no);
+      assert.ok(availableSuggestCategories().includes(key));
+      assert.equal(categoryStyle(key).label, key, "own colour, not the fallback");
+      assert.notDeepEqual(fallbackCandidates(key, [0])[0].keyword, fallbackCandidates("리빙::리빙 정보", [0])[0].keyword);
+    }
   } finally {
     fs.rmSync(mapPath, { force: true });
   }
