@@ -38,20 +38,24 @@ test("prompts: focus lines only in the focus categories and period; drafts get f
   assert.match(focusSuggestLines("경제/재테크", IN).join("\n"), /피클 × 재테크/);
   assert.deepEqual(focusSuggestLines("리빙::리빙 정보", IN), []);
   assert.deepEqual(focusSuggestLines("IT/AI", OUT), []);
-  assert.match(focusHomefeedLines("IT/AI", IN).join("\n"), /결과를 지어내지 않습니다/);
+  assert.match(focusHomefeedLines("IT/AI", IN).join("\n"), /월 00만 원 번다\?!/);
+  assert.match(focusSuggestLines("IT/AI", IN).join("\n"), /금액을 00으로 비워 두고/);
   const draft = focusDraftLines({ title: "피클에게 병원 예약 맡기는 법", keyword: "피클 병원 예약" }, IN).join("\n");
   assert.match(draft, /공식 도움말/);
   assert.match(draft, /5,900원/);
-  assert.match(draft, /수익 약속/);
+  assert.match(draft, /몇 번 써 보니/, "light first-hand use is allowed (12-07)");
+  assert.match(draft, /월 00만 원 번다\?!/, "vague money hook titles are allowed (12-07)");
+  assert.match(draft, /본문에 확정 금액/, "but the body does not state a fixed amount");
   assert.match(draft, /초대 링크·초대 코드는 본문에 쓰지 않습니다/);
   assert.deepEqual(focusDraftLines({ title: "겨울 결로 막는 법" }, IN), []);
 });
 
-test("Pickle posts end with both invite links and the interest notice, once", () => {
+test("Pickle posts end with both invite links and a short note, once", () => {
   const body = "## 마무리\n\n오늘은 여기까지예요.";
   const withInvite = appendPickleInvite(body, { title: "피클 처음 설정하는 법", keyword: "피클 설정" }, IN);
   for (const link of PICKLE_INVITE_LINKS) assert.ok(withInvite.includes(`[${link}](${link})`), link);
-  assert.match(withInvite, /초대 링크로 가입하시면 저에게도/);
+  assert.doesNotMatch(withInvite, /저에게도|혜택/, "no inviter-benefit sentence (12-07 user decision)");
+  assert.match(withInvite, /아래 초대 링크로 시작하시면 돼요/);
   assert.match(withInvite, /만 18세 이상/);
   assert.ok(withInvite.trimEnd().endsWith("않을 수 있어요."), "the notice is the last line");
   assert.equal(appendPickleInvite(withInvite, { title: "피클 처음 설정하는 법" }, IN), withInvite, "not appended twice");
