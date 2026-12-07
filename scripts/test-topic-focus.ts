@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import {
+  AI_AGENT_FOCUS, PICKLE_INVITE_LINKS, activeTopicFocus, appendPickleInvite, focusDraftLines, focusHomefeedLines,
+  focusSuggestLines, focusWeight, isAiAgentTopic, isPickleTopic,
+} from "../src/lib/topic-focus";
+import { mdToHtml } from "../src/lib/markdown";
+import { findNearDuplicate } from "../src/lib/topic-dedupe";
+
+// 2026-12-07 사용자 요청: 12월은 AI 에이전트(피클 중심) 집중, 피클 글 끝에 초대 링크.
+const IN = new Date("2026-12-10T09:00:00+09:00");
+const OUT = new Date("2027-01-01T00:00:01+09:00");
+
+test("the focus runs until the end date, and is off in tests unless a date is given", () => {
+  assert.equal(activeTopicFocus(), null, "date-less calls are off under NODE_ENV=test");
+  assert.equal(activeTopicFocus(IN)?.id, AI_AGENT_FOCUS.id);
+  assert.equal(activeTopicFocus(new Date("2026-12-31T23:59:00+09:00"))?.id, AI_AGENT_FOCUS.id);
+  assert.equal(activeTopicFocus(OUT), null);
+  assert.equal(focusWeight("IT/AI", 0.8, IN), 3.5);
+  assert.equal(focusWeight("경제/재테크", 0.8, IN), 1.2);
+  assert.equal(focusWeight("리빙::리빙 정보", 1, IN), 1, "other categories keep their weight");
+  assert.equal(focusWeight("IT/AI", 0.8, OUT), 0.8);
+});
+
+test("agent and Pickle topics are recognised", () => {
+  for (const title of ["피클 AI 초대장 받는 법", "Pickle 사용량 한도", "키링 AI 비서 쓰는 법", "부이 vooy 가입", "메타 뮤즈 한국 출시", "Cue 초대 코드 없이 쓰는 법", "AI 에이전트 고르는 기준"]) {
+    assert.ok(isAiAgentTopic({ title }), title);
+  }
+  assert.ok(!isAiAgentTopic({ title: "오이 장아찌 담그는 법" }));
+  assert.ok(isPickleTopic({ title: "피클로 정기 결제 해지하기" }));
+  assert.ok(!isPickleTopic({ title: "키링 AI 비서 쓰는 법" }));
+});
+
+test("prompts: focus lines only in the focus categories and period; drafts get facts and truth rules", () => {
+  assert.match(focusSuggestLines("IT/AI", IN).join("\n"), /피클\(Pickle\)/);
+  assert.match(focusSuggestLines("경제/재테크", IN).join("\n"), /피클 × 재테크/);
+  assert.deepEqual(focusSuggestLines("리빙::리빙 정보", IN), []);
+  assert.deepEqual(focusSuggestLines("IT/AI", OUT), []);
+  assert.match(focusHomefeedLines("IT/AI", IN).join("\n"), /결과를 지어내지 않습니다/);
+  const draft = focusDraftLines({ title: "피클에게 병원 예약 맡기는 법", keyword: "피클 병원 예약" }, IN).join("\n");
+  assert.match(draft, /공식 도움말/);
+  assert.match(draft, /5,900원/);
+  assert.match(draft, /수익 약속/);
+  assert.match(draft, /초대 링크·초대 코드는 본문에 쓰지 않습니다/);
+  assert.deepEqual(focusDraftLines({ title: "겨울 결로 막는 법" }, IN), []);
+});
+
+test("Pickle posts end with both invite links and the interest notice, once", () => {
+  const body = "## 마무리\n\n오늘은 여기까지예요.";
+  const withInvite = appendPickleInvite(body, { title: "피클 처음 설정하는 법", keyword: "피클 설정" }, IN);
+  for (const link of PICKLE_INVITE_LINKS) assert.ok(withInvite.includes(`[${link}](${link})`), link);
+  assert.match(withInvite, /초대 링크로 가입하시면 저에게도/);
+  assert.match(withInvite, /만 18세 이상/);
+  assert.ok(withInvite.trimEnd().endsWith("않을 수 있어요."), "the notice is the last line");
+  assert.equal(appendPickleInvite(withInvite, { title: "피클 처음 설정하는 법" }, IN), withInvite, "not appended twice");
+  assert.equal(appendPickleInvite(body, { title: "키링 AI 비서 쓰는 법" }, IN), body, "only Pickle posts");
+  assert.equal(appendPickleInvite(body, { title: "피클 처음 설정하는 법" }, OUT), body, "not after the focus");
+  const html = mdToHtml(withInvite);
+  for (const link of PICKLE_INVITE_LINKS) assert.ok(html.includes(`<a href="${link}">${link}</a>`), "rendered as a real link");
+});
+
+test("a Pickle series is not blocked as duplicates, but the same sub-topic still is", () => {
+  const existing = [{ title: "피클 AI 에이전트, 정기 결제 해지 맡기는 법", keyword: "피클 정기결제 해지" }];
+  assert.equal(findNearDuplicate({ title: "피클 AI 에이전트, 반품 신청 맡기는 법", keyword: "피클 반품" }, existing), null);
+  assert.ok(findNearDuplicate({ title: "피클 AI 에이전트 정기 결제 해지 맡기는 방법", keyword: null }, existing), "same sub-topic");
+});
+
+test("the focus is wired into weights, both suggestion prompts, and drafts", () => {
+  const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "utf8");
+  assert.match(read("src/lib/anthropic.ts"), /return focusWeight\(category, /);
+  assert.match(read("src/lib/content-track.ts"), /return focusWeight\(category, /);
+  assert.match(read("src/app/api/topics/suggest/route.ts"), /lines\.push\(\.\.\.focusSuggestLines\(cat\)\);/);
+  assert.match(read("src/lib/homefeed-suggest.ts"), /lines\.push\(\.\.\.focusHomefeedLines\(category\)\);/);
+  const draft = read("src/lib/draft-generation.ts");
+  assert.match(draft, /REFERENCE_CATEGORIES\.includes\(topic\.category\) \|\| agentFocus/);
+  assert.match(draft, /appendPickleInvite\(headingRepair\.bodyMd, \{ title: finalTitle, keyword: topic\.keyword \}\)/);
+});

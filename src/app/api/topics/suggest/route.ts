@@ -74,6 +74,7 @@ import { runHomefeedSuggest } from "@/lib/homefeed-suggest-run";
 import { unavailableSuggestCategories } from "@/lib/suggest-categories";
 import { affiliateEnabled } from "@/lib/affiliate-setting";
 import { coupangBestPromptSection, refreshCoupangBestIfStale } from "@/lib/coupang-best";
+import { focusSuggestLines } from "@/lib/topic-focus";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
 
@@ -955,6 +956,8 @@ function buildPrompt(input: PromptInput): string {
       lines.push(`**강조 축:** ${theme.axes}`);
       lines.push(`**제목 패턴 힌트:** ${theme.autocompleteHint}`);
     }
+    // 주제 집중(topic-focus.ts, 12월 AI 에이전트) — 기간 밖이면 아무것도 붙지 않는다.
+    lines.push(...focusSuggestLines(cat));
     const priorityGroups = input.priorityGroupsByCategory[cat] ?? [];
     if (priorityGroups.length) {
       lines.push(

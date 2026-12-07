@@ -23,6 +23,7 @@
     "test:autopilot-ui": "NODE_ENV=test tsx --test scripts/test-autopilot-ui.ts",
     "test:generation-timing": "NODE_ENV=test tsx --test scripts/test-generation-timing.ts",
     "test:homefeed": "NODE_ENV=test tsx --test scripts/test-homefeed-track.ts",
+    "test:focus": "NODE_ENV=test tsx --test scripts/test-topic-focus.ts",
     "check": "npm run lint && npm run typecheck && npm run test",
     "seed": "tsx scripts/seed.ts",
     "backup": "tsx --env-file-if-exists=.env.local scripts/backup.ts",

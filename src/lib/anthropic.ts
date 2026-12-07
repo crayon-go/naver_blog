@@ -1,3 +1,4 @@
+import { focusWeight } from "./topic-focus";
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
 import type { Message, MessageCreateParamsNonStreaming, ThinkingConfigParam } from "@anthropic-ai/sdk/resources/messages";
 import { blogName, greeting } from "./blog-identity";
@@ -829,7 +830,8 @@ export const CATEGORY_BALANCE_SINCE = "2026-12-07 03:30:00"; // 12-07 IT/AI·경
 
 export function categorySuggestWeight(category: string): number {
   const weight = CATEGORY_SUGGEST_WEIGHTS[category];
-  return Number.isFinite(weight) && weight > 0 ? weight : 1;
+  // 주제 집중 기간(topic-focus.ts)에는 그 카테고리의 집중 비중을 쓴다.
+  return focusWeight(category, Number.isFinite(weight) && weight > 0 ? weight : 1);
 }
 
 // 카테고리별 주간 발행 상한 — 검색 의도가 어긋나 성과가 낮은 카테고리가 발행량을 잠식하는 것을 막는다.

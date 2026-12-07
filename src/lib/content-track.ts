@@ -6,6 +6,8 @@
 //
 // 이 파일은 화면(클라이언트)도 쓰는 순수 함수만 둔다. DB를 읽는 쪽은 content-track-store.ts.
 
+import { focusWeight } from "./topic-focus";
+
 export type ContentTrack = "search" | "homefeed";
 
 export const HOMEFEED_SOURCE = "homefeed";
@@ -135,7 +137,8 @@ export const HOMEFEED_CATEGORY_WEIGHTS: Readonly<Record<string, number>> = {
 
 function homefeedWeight(category: string): number {
   const weight = HOMEFEED_CATEGORY_WEIGHTS[category];
-  return Number.isFinite(weight) && weight > 0 ? weight : 1;
+  // 주제 집중 기간(topic-focus.ts)에는 그 카테고리의 집중 비중을 쓴다.
+  return focusWeight(category, Number.isFinite(weight) && weight > 0 ? weight : 1);
 }
 
 /**

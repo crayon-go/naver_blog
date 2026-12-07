@@ -16,6 +16,7 @@ import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
 import { imageGenerationEnabled } from "./image-mode";
 import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
+import { activeTopicFocus, appendPickleInvite, focusDraftLines, isAiAgentTopic } from "./topic-focus";
 import { affiliateEnabled } from "./affiliate-setting";
 import { fetchReferencePosts, referencePromptLines } from "./reference-posts";
 import { fetchRelatedQueries } from "./related-queries";
@@ -325,8 +326,13 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
 
     // 금액·기준이 자주 바뀌는 카테고리(노후 준비)는 같은 주제의 최근 블로그 글을 참고 자료로 붙인다(reference-posts.ts).
     // 못 가져오면 '숫자를 쓰지 말라'는 지시만 붙는다 — 글 생성은 막지 않는다.
-    const referenceLines = REFERENCE_CATEGORIES.includes(topic.category)
-      ? referencePromptLines(await fetchReferencePosts(topic.keyword?.trim() || topic.title, [...ourBlogIds()]).catch(() => []))
+    // AI 에이전트 집중 주제(topic-focus.ts)도 최신 블로그 글을 참고 자료로 붙이고, 공식 도움말 사실·작성 계약을 앞에 둔다.
+    const agentFocus = Boolean(activeTopicFocus()) && isAiAgentTopic(topic);
+    const referenceLines = REFERENCE_CATEGORIES.includes(topic.category) || agentFocus
+      ? [
+          ...focusDraftLines(topic),
+          ...referencePromptLines(await fetchReferencePosts(topic.keyword?.trim() || topic.title, [...ourBlogIds()]).catch(() => [])),
+        ]
       : [];
     const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries, track, referenceLines);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
@@ -418,7 +424,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     const headingRepair = sectionPlan
       ? repairSectionHeadings(introBodyMd, sectionPlan, sectionTopicWords(topic), { requireTopical: track !== "homefeed" })
       : { bodyMd: introBodyMd, repaired: [] };
-    const bodyMd = headingRepair.bodyMd;
+    // 피클 글은 끝에 사용자 초대 링크와 이해관계 안내를 붙인다(topic-focus.ts, 집중 기간에만).
+    const bodyMd = appendPickleInvite(headingRepair.bodyMd, { title: finalTitle, keyword: topic.keyword });
     const quality = analyzeDraftQuality({
       title: finalTitle,
       keyword: topic.keyword,

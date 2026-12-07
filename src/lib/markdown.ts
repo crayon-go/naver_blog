@@ -129,7 +129,19 @@ function packWords(piece: string): string[] {
   return lines;
 }
 
-function splitForNaver(text: string): string[] {
+function splitForNaver(input: string): string[] {
+  // 링크(마크다운 [글자](주소)·맨 주소)는 쪼개지 않는다 — 주소 안의 '.'에서 줄이 바뀌면 링크가 깨진다(2026-12-07 피클 초대 링크).
+  // 자리표시(공백·마침표 없음)로 바꿔 나눈 뒤 되돌린다.
+  const links: string[] = [];
+  const text = input.replace(/\[[^\]]+\]\([^)\s]+\)|https?:\/\/[^\s<>"')\]]+/g, (link) => {
+    links.push(link);
+    return `\u0000${links.length - 1}\u0000`;
+  });
+  const restore = (piece: string) => piece.replace(/\u0000(\d+)\u0000/g, (_, i: string) => links[Number(i)]);
+  return splitSentencesForNaver(text).map(restore);
+}
+
+function splitSentencesForNaver(text: string): string[] {
   // 1) 문장 단위 분할 — 종결부호/한국어 종결어미 뒤 공백에서 자른다.
   //    닫는 따옴표/괄호까지 포함해서 끊는다.
   const sentences: string[] = [];
