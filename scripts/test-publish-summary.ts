@@ -318,3 +318,16 @@ test("photos are published without the AI-usage mark, and are still resized", as
   assert.match(progress, /"prepare-images": "사진 정리"/);
   assert.doesNotMatch(progress, /enable-ai-mark/);
 });
+
+// 2026-12-07: 카테고리 목록이 스크롤 상자라 위쪽 3개 밖의 카테고리는 좌표 클릭이 엇나가 기본 카테고리로 조용히 발행됐다.
+test("category selection scrolls the item into view, checks the click target, verifies, and never falls back silently", async () => {
+  const fs = await import("node:fs");
+  const source = fs.readFileSync("src/lib/naver-publisher.ts", "utf8");
+  const body = source.slice(source.indexOf("export async function setCategory"), source.indexOf("async function setVisibility"));
+  assert.match(body, /scrollIntoView\(\{ block: "center"/);
+  assert.match(body, /document\.elementFromPoint\(x, y\)/);
+  assert.match(body, /if \(hit && target\.contains\(hit\)\) return \{ x, y \};/);
+  assert.match(body, /await ensurePublishPanelOpen\(page\);/);
+  assert.match(body, /throw new Error\(`카테고리 \$\{categoryNo\}가 선택되지 않았습니다/);
+  assert.match(source, /async function setVisibility\([\s\S]{0,160}await ensurePublishPanelOpen\(page\);\s*await selectRadioByText/);
+});

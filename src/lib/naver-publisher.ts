@@ -1150,7 +1150,13 @@ async function ensurePublishPanelOpen(page: Page) {
   await openPublishPanel(page);
 }
 
-async function setCategory(page: Page, categoryNo: number) {
+// 2026-12-07 수정: 예전엔 항목 좌표를 스크롤 없이 잡아 마우스로 눌렀다. 카테고리 목록은 스크롤되는 상자라 목록 위쪽 3개
+// (생활건강 가이드·몸 건강정보·부모님 건강)만 보이고, 나머지(리빙 정보·마음건강 심리·꿈 심리·11-27 확장 5개)는 좌표가
+// 목록 밖(태그 입력칸 등)을 눌러 **기본 카테고리 '생활건강'으로 조용히 발행**됐다(9월 말~12-07 세 블로그 전부, 실측).
+// 최상위 새 카테고리(IT/AI·경제/재테크)는 엇나간 클릭이 패널을 닫아 '전체공개'를 못 찾고 실패했다.
+// 이제: 항목을 목록 안에서 보이게 스크롤 → 그 좌표가 정말 그 항목이면 마우스, 아니면 DOM click → 선택됐는지 확인,
+// 안 됐으면 실패로 멈춘다(엉뚱한 카테고리로 올리지 않는다).
+export async function setCategory(page: Page, categoryNo: number) {
   // 1) 카테고리 드롭다운 펼치기 — selectbox 버튼
   const expandBtn = "[class*='option_category__'] button[class*='selectbox_button__']";
   await safeClick(page, expandBtn, 5_000);
@@ -1172,8 +1178,12 @@ async function setCategory(page: Page, categoryNo: number) {
     const span = document.querySelector(sel) as HTMLElement | null;
     if (!span) return false;
     const target = (span.closest('label[class*="radio_label__"]') as HTMLElement | null) ?? span;
+    target.scrollIntoView({ block: "center", inline: "nearest" });
     const r = target.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const hit = r.width > 0 && r.height > 0 ? document.elementFromPoint(x, y) : null;
+    if (hit && target.contains(hit)) return { x, y };
     target.click();
     return true;
   }, itemSel);
@@ -1185,12 +1195,41 @@ async function setCategory(page: Page, categoryNo: number) {
     );
   }
   await page.waitForTimeout(400);
+  // 엇나간 클릭이 발행 패널을 닫았으면 다시 연다(카테고리 선택은 패널을 다시 열어도 남는다).
+  await ensurePublishPanelOpen(page);
+  if (!(await categorySelected(page, itemSel))) {
+    // 마우스가 먹지 않았으면 DOM click으로 한 번 더.
+    await page.evaluate((sel: string) => {
+      const span = document.querySelector(sel) as HTMLElement | null;
+      ((span?.closest('label[class*="radio_label__"]') as HTMLElement | null) ?? span)?.click();
+    }, itemSel);
+    await page.waitForTimeout(400);
+    await ensurePublishPanelOpen(page);
+  }
+  if (!(await categorySelected(page, itemSel))) {
+    throw new Error(`카테고리 ${categoryNo}가 선택되지 않았습니다 — 기본 카테고리로 올리지 않고 멈춥니다.`);
+  }
+}
+
+// 그 카테고리가 선택됐는지 — 라디오가 체크됐거나, 드롭다운 버튼 글자가 그 이름으로 끝나면(하위면 '하위 카테고리○○').
+async function categorySelected(page: Page, itemSel: string): Promise<boolean> {
+  return page.evaluate((sel: string) => {
+    const span = document.querySelector(sel) as HTMLElement | null;
+    if (!span) return false;
+    const label = span.closest('label[class*="radio_label__"]');
+    const input = label?.querySelector<HTMLInputElement>("input[type='radio']");
+    if (input?.checked) return true;
+    const want = (span.textContent ?? "").replace(/\s+/g, "");
+    const shown = (document.querySelector("[class*='option_category__'] button[class*='selectbox_button__']")?.textContent ?? "").replace(/\s+/g, "");
+    return Boolean(want) && shown.endsWith(want);
+  }, itemSel).catch(() => false);
 }
 
 async function setVisibility(
   page: Page,
   v: "전체공개" | "이웃공개" | "서로이웃공개" | "비공개"
 ) {
+  await ensurePublishPanelOpen(page);
   await selectRadioByText(page, v);
 }
 
