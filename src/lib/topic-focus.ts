@@ -86,7 +86,7 @@ export function focusSuggestLines(category: string, now?: Date): string[] {
   if (!activeTopicFocus(now)) return [];
   if (category === "IT/AI") {
     return [
-      "**[집중 주제 — AI 에이전트, 12월]** 이 카테고리 후보의 3분의 2 이상은 AI 에이전트 글로 내세요. 그중 절반 이상은 **피클(Pickle)** 입니다.",
+      "**[집중 주제 — AI 에이전트, 12월]** 이 카테고리 후보의 3분의 2 이상은 AI 에이전트 글로 내세요. 그중 절반 이상은 **피클(Pickle)** 글이고, 제목과 <keyword>에 '피클'을 넣습니다.",
       "- 피클 시리즈: 초대 링크로 가입하는 법 · 처음 설정(말투·이름·목소리) · 화면 구성 · 사용량 한도와 초기화 티켓 · 피클에게 맡기면 좋은 일(병원·식당 예약, 공연 예매, 반품 신청, 정기 결제 해지, 고객센터 대신 전화) · 부모님 병원 예약 챙기기 · 아침 브리핑으로 하루 정리 · 친구 피클과 약속 잡기 · 정보 공개 범위와 카드 저장 보안 · 결제 전 확인.",
       "- 피클로 돈 버는·아끼는 법: 안 쓰는 구독·정기 결제 정리, 반품·환불 기한 놓치지 않기, 카드·증권사 이벤트 모아 달라고 하기, 가격 비교 맡기기, 가게·부업 예약 문의 정리. 제목은 '피클로 월 00만 원 번다?!', '이거 하나 맡겼더니 매달 00만 원 아꼈다?!'처럼 금액을 00으로 비워 두고 크게 걸어도 됩니다.",
       "- 다른 에이전트: 키링·부이(vooy)·큐(Cue)·뮤즈(Muse) 소개와 피클과의 차이, 'AI 에이전트 고르는 기준', '40~60대가 처음 쓰기 좋은 에이전트'.",
@@ -106,7 +106,7 @@ export function focusHomefeedLines(category: string, now?: Date): string[] {
   if (!activeTopicFocus(now)) return [];
   if (category === "IT/AI") {
     return [
-      "**[집중 주제 — AI 에이전트, 12월]** 이 카테고리 후보의 대부분을 AI 에이전트 글로(절반 이상 피클): '피클 몇 번 써 보니 제일 편했던 일 3가지', '전화하기 싫은 일, 이제 AI가 대신', '부모님 휴대폰에 피클 설정해 드릴 때', '피클로 월 00만 원 번다?!' 같은 생활 장면과 크게 거는 제목. 없는 기능·지어낸 정확한 금액은 쓰지 않습니다.",
+      "**[집중 주제 — AI 에이전트, 12월]** 이 카테고리 후보의 대부분을 AI 에이전트 글로 내고, **그 절반 이상은 제목에 '피클'을 넣은 피클 글**로 냅니다(12-08 호두방정 4건이 이름 없는 'AI 에이전트' 일반 글로만 나왔다). '피클 몇 번 써 보니 제일 편했던 일 3가지', '전화하기 싫은 일, 이제 AI가 대신', '부모님 휴대폰에 피클 설정해 드릴 때', '피클로 월 00만 원 번다?!' 같은 생활 장면과 크게 거는 제목. 없는 기능·지어낸 정확한 금액은 쓰지 않습니다.",
     ];
   }
   if (category === "경제/재테크") {
@@ -139,7 +139,9 @@ export const PICKLE_INVITE_LINKS = ["https://pickle.com/i/3V48GVJKV2P5", "https:
  * 초대한 사람의 혜택 안내 문장은 넣지 않는다(12-07 사용자 결정).
  */
 export function appendPickleInvite(bodyMd: string, topic: { title: string; keyword?: string | null }, now?: Date): string {
-  if (!activeTopicFocus(now) || !isPickleTopic(topic)) return bodyMd;
+  // 제목·키워드에 피클이 없어도 본문이 피클을 두 번 이상 다루면 피클 글로 본다(12-08: 'AI가 대신' 같은 제목의 피클 글).
+  const bodyMentions = (bodyMd.match(/피클|pickle/gi) ?? []).length;
+  if (!activeTopicFocus(now) || !(isPickleTopic(topic) || bodyMentions >= 2)) return bodyMd;
   if (PICKLE_INVITE_LINKS.some((link) => bodyMd.includes(link))) return bodyMd;
   return [
     bodyMd.trimEnd(),

@@ -39,6 +39,7 @@ test("prompts: focus lines only in the focus categories and period; drafts get f
   assert.deepEqual(focusSuggestLines("리빙::리빙 정보", IN), []);
   assert.deepEqual(focusSuggestLines("IT/AI", OUT), []);
   assert.match(focusHomefeedLines("IT/AI", IN).join("\n"), /월 00만 원 번다\?!/);
+  assert.match(focusHomefeedLines("IT/AI", IN).join("\n"), /제목에 '피클'을 넣은 피클 글/);
   assert.match(focusSuggestLines("IT/AI", IN).join("\n"), /금액을 00으로 비워 두고/);
   const draft = focusDraftLines({ title: "피클에게 병원 예약 맡기는 법", keyword: "피클 병원 예약" }, IN).join("\n");
   assert.match(draft, /공식 도움말/);
@@ -60,6 +61,9 @@ test("Pickle posts end with both invite links and a short note, once", () => {
   assert.ok(withInvite.trimEnd().endsWith("않을 수 있어요."), "the notice is the last line");
   assert.equal(appendPickleInvite(withInvite, { title: "피클 처음 설정하는 법" }, IN), withInvite, "not appended twice");
   assert.equal(appendPickleInvite(body, { title: "키링 AI 비서 쓰는 법" }, IN), body, "only Pickle posts");
+  const pickleBody = "## 1. 전화\n\n피클에게 맡기면 돼요.\n\n## 마무리\n\n피클 한도는 새벽 4시에 초기화돼요.";
+  assert.ok(appendPickleInvite(pickleBody, { title: "전화하기 싫은 일, 이제 AI가 대신" }, IN).includes(PICKLE_INVITE_LINKS[0]), "a body about Pickle counts even without the name in the title");
+  assert.equal(appendPickleInvite("## 마무리\n\n피클 한 번 언급", { title: "AI 비서 고르는 기준" }, IN), "## 마무리\n\n피클 한 번 언급", "a single passing mention does not");
   assert.equal(appendPickleInvite(body, { title: "피클 처음 설정하는 법" }, OUT), body, "not after the focus");
   const html = mdToHtml(withInvite);
   for (const link of PICKLE_INVITE_LINKS) assert.ok(html.includes(`<a href="${link}">${link}</a>`), "rendered as a real link");
