@@ -74,7 +74,7 @@ import { runHomefeedSuggest } from "@/lib/homefeed-suggest-run";
 import { unavailableSuggestCategories } from "@/lib/suggest-categories";
 import { affiliateEnabled } from "@/lib/affiliate-setting";
 import { coupangBestPromptSection, refreshCoupangBestIfStale } from "@/lib/coupang-best";
-import { focusSuggestLines } from "@/lib/topic-focus";
+import { activeTopicFocus, focusSuggestLines, isAiAgentTopic } from "@/lib/topic-focus";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
 
@@ -315,7 +315,10 @@ async function handlePOST(req: Request) {
       stopReason: message.stop_reason,
     };
     const text = message.content.find((b) => b.type === "text");
-    if (!text || text.type !== "text") throw new Error("응답 텍스트 없음");
+    // 12-07 차곡이 8회 연속 '응답 텍스트 없음' — 원인(한도 소진·거절)을 알 수 있게 종료 이유와 토큰을 싣는다.
+    if (!text || text.type !== "text") {
+      throw new Error(`응답 텍스트 없음(stop=${message.stop_reason}, 출력 ${message.usage.output_tokens}토큰, 블록 ${message.content.map((b) => b.type).join("+") || "없음"})`);
+    }
 
     const suggestions = parseSuggestions(text.text);
     if (suggestions.length === 0) {
@@ -386,14 +389,17 @@ async function handlePOST(req: Request) {
       const isTrend =
         hasMatchedTrendSignal(s, targetCategories, strategySignals, longtailByCategory, existing) || season !== null;
       const tier = topicDemandTier({ monthlyVolume: volume?.monthlyTotal, opportunityScore: competition?.opportunityScore, timely: isTrend });
-      if (tier === "reject") {
+      // AI 에이전트 집중(topic-focus.ts, 12월): 11월 말에 뜬 소재라 검색광고 월평균 검색량이 실제 수요를 못 따라간다
+      // (12-08 '피클 정기결제 해지' 10·'피클 사용량 한도' 60으로 탈락). 집중 기간에는 이 주제만 게이트를 건너뛴다.
+      const focusTopic = Boolean(activeTopicFocus()) && isAiAgentTopic(s);
+      if (tier === "reject" && !focusTopic) {
         rejected.push({ title: s.title, keyword: s.keyword, category: resolveSuggestionCategory(s.category, targetCategories) ?? s.category,
           against: volume && volume.monthlyTotal < 100 ? "(검색량)" : "(경쟁도)",
           reason: `보충 하한 미달: 검색량 ${volume?.monthlyTotal ?? "미확인"}, 경쟁 기회 ${competition?.opportunityScore ?? "미확인"}`,
           monthlyVolume: volume?.monthlyTotal });
         continue;
       }
-      if (tier === "reserve") { reserve.push(s); continue; }
+      if (tier === "reserve" && !focusTopic) { reserve.push(s); continue; }
       gated.push(s);
     }
 

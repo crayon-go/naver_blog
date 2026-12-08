@@ -80,6 +80,7 @@ test("the focus is wired into weights, both suggestion prompts, and drafts", () 
   assert.match(read("src/lib/anthropic.ts"), /return focusWeight\(category, /);
   assert.match(read("src/lib/content-track.ts"), /return focusWeight\(category, /);
   assert.match(read("src/app/api/topics/suggest/route.ts"), /lines\.push\(\.\.\.focusSuggestLines\(cat\)\);/);
+  assert.match(read("src/app/api/topics/suggest/route.ts"), /const focusTopic = Boolean\(activeTopicFocus\(\)\) && isAiAgentTopic\(s\);\s*if \(tier === "reject" && !focusTopic\)/, "agent topics skip the search-volume gate during the focus");
   assert.match(read("src/lib/homefeed-suggest.ts"), /lines\.push\(\.\.\.focusHomefeedLines\(category\)\);/);
   const draft = read("src/lib/draft-generation.ts");
   assert.match(draft, /REFERENCE_CATEGORIES\.includes\(topic\.category\) \|\| agentFocus/);

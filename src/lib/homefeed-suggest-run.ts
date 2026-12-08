@@ -61,7 +61,9 @@ async function defaultGenerate(request: { system: string; prompt: string }) {
   });
   const message = await stream.finalMessage();
   const text = message.content.find((block) => block.type === "text");
-  if (!text || text.type !== "text") throw new Error("응답 텍스트 없음");
+  if (!text || text.type !== "text") {
+    throw new Error(`응답 텍스트 없음(stop=${message.stop_reason}, 출력 ${message.usage.output_tokens}토큰, 블록 ${message.content.map((block) => block.type).join("+") || "없음"})`);
+  }
   return {
     text: text.text,
     usage: {
