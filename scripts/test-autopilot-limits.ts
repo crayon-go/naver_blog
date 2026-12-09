@@ -19,7 +19,7 @@ import {
 import { currentNaverOperation, releaseNaverOperation, runNaverOperation, tryAcquireNaverOperation } from "../src/lib/naver-operation-lock";
 import { startImageGeneration } from "../src/lib/image-generation";
 import { logOperation } from "../src/lib/operation-log";
-import { backfillPostUrls } from "../src/lib/post-url-backfill";
+import { backfillPostUrls, truncatedTitleMatch } from "../src/lib/post-url-backfill";
 import { getRestartSafety } from "../src/lib/restart-safety";
 import type { BlogPostListItem } from "../src/lib/blog-post-list";
 import { MAX_GOAL_ATTEMPTS, beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPublishingGoals } from "../src/lib/publishing-goals";
@@ -1625,3 +1625,13 @@ test("unexpected recovery errors leave a delayed goal rather than a one-minute l
   await assert.rejects(tickAutopilot(async () => { throw new Error("before goal checkpoint"); }), /before goal checkpoint/);
   assert.equal(duePublishingGoal(), null, "failure before beginPublishingGoal must also move the due time forward");
 });
+
+test("URL backfill: a listed title that lost 1-3 leading characters matches only when unique", () => {
+  const listed: [string, string][] = [["트레스영양제효과,마그네슘테아닌홍삼차이", "111"], ["0대,마음이편해지려면내려놓을생각4가지", "222"]];
+  assert.equal(truncatedTitleMatch("스트레스영양제효과,마그네슘테아닌홍삼차이", listed), "111");
+  assert.equal(truncatedTitleMatch("50대,마음이편해지려면내려놓을생각4가지", listed), "222");
+  assert.equal(truncatedTitleMatch("아주긴다른접두어스트레스영양제효과,마그네슘테아닌홍삼차이", listed), undefined, "more than 3 chars cut is a different post");
+  assert.equal(truncatedTitleMatch("스트레스영양제효과,마그네슘테아닌홍삼차이", [...listed, ["레스영양제효과,마그네슘테아닌홍삼차이", "333"]]), undefined, "ambiguous");
+  assert.equal(truncatedTitleMatch("짧은제목", [["은제목", "9"]]), undefined, "short remainder");
+});
+

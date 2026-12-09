@@ -85,6 +85,16 @@ function normalizeTitle(s: string): string {
     .trim();
 }
 
+// 발행기가 제목 첫 글자를 잃은 글(11-14~12-09 약 8%, 0381889에서 수정)은 목록 제목이 우리 제목의 뒷부분이다.
+// 앞에서 1~3글자만 빠지고 남은 부분이 10글자 이상이며, 그런 글이 목록에 하나뿐일 때만 같은 글로 본다.
+export function truncatedTitleMatch(wanted: string, listed: [string, string][]): string | undefined {
+  const hits = listed.filter(([title]) => {
+    const cut = wanted.length - title.length;
+    return cut >= 1 && cut <= 3 && title.length >= 10 && wanted.endsWith(title);
+  });
+  return hits.length === 1 ? hits[0][1] : undefined;
+}
+
 // schedule.naver_post_url 갱신.
 function updateUrl(scheduleId: number, url: string, publishedOnly: boolean, cutoff: string): number {
   return db()
@@ -154,8 +164,9 @@ async function runBackfill(opts: BackfillOptions, services: { collectPosts: type
 
   let filled = 0;
   let unmatched = 0;
+  const unclaimed = [...foundByTitle.entries()].filter(([title]) => !wanted.has(title));
   for (const [key, row] of wanted) {
-    const logNo = foundByTitle.get(key);
+    const logNo = foundByTitle.get(key) ?? truncatedTitleMatch(key, unclaimed);
     if (!logNo) {
       unmatched++;
       continue;
