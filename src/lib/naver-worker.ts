@@ -211,7 +211,8 @@ export async function runScheduledRegistrations(
   // 홈판 갈래 글은 상품 카드·대가성 배너 없이 올린다(content-track.ts HOMEFEED_AFFILIATE) — 준비 대상에서 뺀다.
   // 쇼핑 상품을 끈 계정(affiliate-setting.ts)은 글 전부를 뺀다 — 쿠팡 브라우저를 열지도 않는다.
   const affiliateOn = affiliateEnabled();
-  const productDrafts = registrable.filter((it) => usesProductSlots(trackOfSource(it.topic_source), affiliateOn));
+  // IT/AI·경제/재테크 글도 뺀다(content-track.ts NO_AFFILIATE_CATEGORIES).
+  const productDrafts = registrable.filter((it) => usesProductSlots(trackOfSource(it.topic_source), affiliateOn, it.topic_category));
   const affiliate = services.prepareAffiliateLinks && productDrafts.length > 0 && !options.signal?.aborted
     ? await services.prepareAffiliateLinks(productDrafts.map((it) => ({
       draftId: it.draft_id,
@@ -271,7 +272,7 @@ export async function runScheduledRegistrations(
       const bodyMd = it.draft_body_md ?? "";
       const html = mdToHtml(bodyMd);
       const tags = parseNaverTags(it.draft_tags);
-      const productSlots = usesProductSlots(trackOfSource(it.topic_source), affiliateOn);
+      const productSlots = usesProductSlots(trackOfSource(it.topic_source), affiliateOn, it.topic_category);
       const prepared = productSlots ? affiliate?.get(it.draft_id) : undefined;
       // 검색만 되면 상품은 늘 넣는다(affiliate-links.ts). 여기 오는 건 쇼핑몰(쿠팡파트너스) 쪽 문제(접속
       // 불가·차단·검색 실패)로 상품을 못 가져온 경우 — 그때는 상품 없이 글을 예정대로 올린다(2026-10-25 사용자 결정).

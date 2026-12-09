@@ -45,8 +45,16 @@ export function sourceWithTrack(source: string, track: ContentTrack): string {
  * 이 글에 쇼핑 상품 자리(상품 카드가 붙고 AI 사진을 만들지 않는 소제목)를 두는지.
  * affiliate는 계정 스위치(affiliate-setting.ts affiliateEnabled) — 꺼진 계정은 갈래와 무관하게 상품 자리가 없다.
  */
-export function usesProductSlots(track: ContentTrack, affiliate = true): boolean {
-  return affiliate && (track !== "homefeed" || HOMEFEED_AFFILIATE);
+export function usesProductSlots(track: ContentTrack, affiliate = true, category?: string | null): boolean {
+  return affiliate && categoryAllowsAffiliate(category) && (track !== "homefeed" || HOMEFEED_AFFILIATE);
+}
+
+// 쇼핑 상품(쿠팡파트너스 카드·대가성 문구·'있으면 편한 물건' 소제목)을 넣지 않는 카테고리 — 2026-12-09 사용자 지시.
+// 계정 스위치가 켜져 있어도 이 카테고리 글은 상품 없이 쓰고 올린다.
+export const NO_AFFILIATE_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
+
+export function categoryAllowsAffiliate(category?: string | null): boolean {
+  return !category || !NO_AFFILIATE_CATEGORIES.includes(category);
 }
 
 export function clampRatio(value: unknown): number {

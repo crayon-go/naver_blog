@@ -602,11 +602,15 @@ test("products switched off: the draft and suggestion prompts drop the shopping 
   assert.match(off, /① 쇼핑 상품 체험/, "the no-fake-review rule stays");
   assert.equal(usesProductSlots("search", false), false);
   assert.equal(usesProductSlots("search"), true);
+  // 12-09 사용자 지시: IT/AI·경제/재테크 글은 계정 스위치가 켜져 있어도 상품 없음.
+  assert.equal(usesProductSlots("search", true, "IT/AI"), false);
+  assert.equal(usesProductSlots("search", true, "경제/재테크"), false);
+  assert.equal(usesProductSlots("search", true, "생활건강::건강 식단"), true);
   const route = fs.readFileSync(path.join(process.cwd(), "src/app/api/topics/suggest/route.ts"), "utf8");
   assert.match(route, /\$\{affiliateEnabled\(\) \? PURCHASE_TOPIC_SECTION \+ coupangBestPromptSection\(\) : ""\}/);
   assert.match(route, /const PURCHASE_TOPIC_SECTION = `## 살 물건을 고르는 글/);
   const draft = fs.readFileSync(path.join(process.cwd(), "src/lib/draft-generation.ts"), "utf8");
-  assert.match(draft, /draftSystemPrompt\(\{ shopping: affiliateEnabled\(\) \}\)/);
+  assert.match(draft, /draftSystemPrompt\(\{ shopping: affiliateEnabled\(\) && categoryAllowsAffiliate\(topic\.category\) \}\)/);
 });
 
 // 2026-12-07 IT/AI·경제/재테크 — 영문 약어 검색어, 그룹 없는 최상위 카테고리('/'가 든 이름) 매핑.

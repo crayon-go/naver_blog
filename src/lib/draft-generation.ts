@@ -10,7 +10,7 @@ import {
   type ContentStudioContext,
   type ContentStudioSelection,
 } from "./content-studio";
-import { homefeedCategoryAngle, trackOfSource, type ContentTrack } from "./content-track";
+import { categoryAllowsAffiliate, homefeedCategoryAngle, trackOfSource, type ContentTrack } from "./content-track";
 import { dataPath } from "./data-path";
 import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
@@ -345,7 +345,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
       {
         model: DRAFT_MODEL_ID,
         max_tokens: maxTokens,
-        system: [{ type: "text", text: draftSystemPrompt({ shopping: affiliateEnabled() }), cache_control: { type: "ephemeral" } }],
+        system: [{ type: "text", text: draftSystemPrompt({ shopping: affiliateEnabled() && categoryAllowsAffiliate(topic.category) }), cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: userPrompt }],
       },
       { signal: abortController.signal }

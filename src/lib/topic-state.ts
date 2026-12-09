@@ -40,7 +40,7 @@ export function canTransitionTopicStatus(from: TopicStatus, to: TopicStatus): bo
 export function reviewCompletionIssues(topicId: number): string[] {
   const row = db()
     .prepare(
-      `SELECT d.id AS draft_id, d.title, d.body_md, dbi.payload AS images_payload, t.topic_source
+      `SELECT d.id AS draft_id, d.title, d.body_md, dbi.payload AS images_payload, t.topic_source, t.category
        FROM drafts d
        JOIN topics t ON t.id = d.topic_id
        LEFT JOIN draft_body_images dbi ON dbi.draft_id = d.id
@@ -55,6 +55,7 @@ export function reviewCompletionIssues(topicId: number): string[] {
         body_md: string | null;
         images_payload: string | null;
         topic_source: string | null;
+        category: string | null;
       }
     | undefined;
 
@@ -75,7 +76,7 @@ export function reviewCompletionIssues(topicId: number): string[] {
   if (!representative || representative.status !== "done" || !representative.imageUrl || !imageFileExists(representative.imageUrl, row.draft_id)) {
     issues.push("대표 이미지가 없습니다.");
   }
-  const expectedBodyImages = bodyImageHeadings(row.body_md ?? "", { productSlots: usesProductSlots(trackOfSource(row.topic_source), affiliateEnabled()) });
+  const expectedBodyImages = bodyImageHeadings(row.body_md ?? "", { productSlots: usesProductSlots(trackOfSource(row.topic_source), affiliateEnabled(), row.category) });
   const missingBodyImages = expectedBodyImages.filter((heading) => {
     const image = images.find((item) => item.sectionIndex === heading.sectionIndex);
     return !image || image.status !== "done" || !image.imageUrl ||
