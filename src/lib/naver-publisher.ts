@@ -266,6 +266,9 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       await verifyEditorBody(page, input.verifyBody, input.closingNote?.trim());
     }
 
+    step("verify-title");
+    await verifyTitle(page, input.title);
+
     if (input.mode === "draft") {
       step("save-draft");
       // 도움말 패널이 다시 떴을 수 있으니 한 번 더 정리하고 click
@@ -498,11 +501,50 @@ async function safeClick(page: Page, selector: string, timeoutMs = 5000) {
   }
 }
 
+const TITLE_SELECTOR = ".se-section-documentTitle .se-text-paragraph";
+
+const titleKey = (s: string) => s.replace(/[​﻿]/g, "").replace(/\s+/g, " ").trim();
+
+export async function readEditorTitle(page: Page): Promise<string> {
+  return page.evaluate((sel) => document.querySelector(sel)?.textContent ?? "", TITLE_SELECTOR).catch(() => "");
+}
+
+// 제목 입력 — 클릭 직후 바로 치면 첫 글자가 사라질 때가 있었다(11-14~12-09 공개 글 630건 중 49건:
+// '스트레스'→'트레스', '50대,'→'0대,'). 클릭 뒤 포커스를 기다리고, 친 뒤 실제 제목을 다시 읽어 다르면
+// 제목 문단만 선택해 지우고 다시 친다. 제목은 본문보다 먼저 채우므로 지워도 본문에 영향이 없다.
 async function fillTitle(page: Page, title: string) {
-  const sel = ".se-section-documentTitle .se-text-paragraph";
-  await safeClick(page, sel, 8000);
-  // contenteditable이라 keyboard.type 사용 (paste보다 안전)
-  await page.keyboard.type(title, { delay: 8 });
+  let got = "";
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await safeClick(page, TITLE_SELECTOR, 8000);
+    await page.waitForTimeout(350 + Math.floor(Math.random() * 250));
+    if (attempt > 1) {
+      // 제목 문단 내용만 선택 → 진짜 Backspace로 지운다(SE3는 DOM 직접 수정을 모델에 반영하지 않는다).
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }, TITLE_SELECTOR);
+      await page.keyboard.press("Backspace");
+      await page.waitForTimeout(250);
+    }
+    // contenteditable이라 keyboard.type 사용 (paste보다 안전)
+    await page.keyboard.type(title, { delay: 8 });
+    await page.waitForTimeout(300);
+    got = await readEditorTitle(page);
+    if (titleKey(got) === titleKey(title)) return;
+  }
+  throw new Error(`제목이 그대로 들어가지 않았습니다: "${titleKey(got).slice(0, 40)}"`);
+}
+
+async function verifyTitle(page: Page, title: string) {
+  const got = await readEditorTitle(page);
+  if (titleKey(got) !== titleKey(title)) {
+    throw new Error(`발행 직전 제목이 다릅니다: "${titleKey(got).slice(0, 40)}"`);
+  }
 }
 
 async function fillBodyHtml(page: Page, bodyHtml: string) {

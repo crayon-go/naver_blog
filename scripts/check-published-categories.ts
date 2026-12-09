@@ -7,6 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { listAccounts, runWithAccount } from "../src/lib/account-context";
 import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
+import { backfillPostUrls } from "../src/lib/post-url-backfill";
+import { runWithTrigger } from "../src/lib/run-trigger";
 
 const daysArg = process.argv.indexOf("--days");
 const days = daysArg > 0 ? Math.max(1, Math.min(120, Number(process.argv[daysArg + 1]) || 7)) : 7;
@@ -32,16 +34,31 @@ async function actualCategoryNo(url: string): Promise<number | null> {
 async function main() {
   let mismatches = 0;
   let checked = 0;
+  let unverified = 0;
   for (const account of listAccounts()) {
     const dbFile = path.join(account.dataDir, "studio.db");
     if (!fs.existsSync(dbFile)) continue;
+    // 예약 발행 글은 주소가 비어 있다 — 먼저 공개 목록으로 채운다. 12-09까지는 주소 없는 글을 조용히 건너뛰어
+    // 최근 2일 발행 글의 절반(23/40)을 대조하지 못했다. 못 채우면 그 수를 그대로 보고한다.
+    const backfillNote = await runWithAccount(account, () =>
+      runWithTrigger("cli", () => backfillPostUrls({ publishedOnly: true }))
+    ).then(
+      (r) => (r.unmatched ? ` · 목록에서 못 찾은 글 ${r.unmatched}` : ""),
+      (e) => ` · 주소 확인 실패(${e instanceof Error ? e.message.slice(0, 60) : e})`
+    );
     const db = new Database(dbFile, { readonly: true });
+    // scheduled_at은 ISO('…T…Z') 문자열이라 datetime('now')와 문자열로 비교하면 오늘 글이 빠진다 — julianday로 비교.
+    const window = `julianday(ps.scheduled_at) >= julianday('now', ?) AND julianday(ps.scheduled_at) <= julianday('now')`;
     const rows = db.prepare(
       `SELECT t.category, d.title, ps.naver_post_url AS url, datetime(ps.scheduled_at, '+9 hours') AS at
        FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id JOIN topics t ON t.id = d.topic_id
-       WHERE ps.naver_post_url LIKE 'http%' AND ps.scheduled_at >= datetime('now', ?) AND ps.scheduled_at <= datetime('now')
+       WHERE ps.naver_post_url LIKE 'http%' AND ${window}
        ORDER BY ps.scheduled_at DESC`
     ).all(`-${days} days`) as { category: string; title: string; url: string; at: string }[];
+    const noUrl = (db.prepare(
+      `SELECT count(*) AS n FROM publish_schedules ps
+       WHERE ps.status IN ('submitted','submitted_unverified') AND coalesce(ps.naver_post_url,'') NOT LIKE 'http%' AND ${window}`
+    ).get(`-${days} days`) as { n: number }).n;
     db.close();
     const bad: string[] = [];
     let ok = 0;
@@ -58,12 +75,14 @@ async function main() {
       }
     });
     mismatches += bad.length;
-    console.log(`${account.label}: 최근 ${days}일 공개 글 ${rows.length}건 — 맞음 ${ok} · 틀림 ${bad.length}${unreadable ? ` · 못 읽음 ${unreadable}` : ""}`);
+    console.log(`${account.label}: 최근 ${days}일 공개 글 ${rows.length}건 — 맞음 ${ok} · 틀림 ${bad.length}${unreadable ? ` · 못 읽음 ${unreadable}` : ""}${noUrl ? ` · 주소 없어 대조 못 함 ${noUrl}` : ""}${backfillNote}`);
+    if (noUrl || unreadable) unverified += noUrl + unreadable;
     for (const line of bad.slice(0, 15)) console.log(line);
     if (bad.length > 15) console.log(`  … 외 ${bad.length - 15}건`);
   }
   console.log(mismatches ? `\n카테고리가 다른 글 ${mismatches}건` : `\n확인한 ${checked}건 모두 맞는 카테고리`);
-  if (mismatches) process.exitCode = 1;
+  if (unverified) console.log(`⚠ 대조하지 못한 글 ${unverified}건 — '모두 맞음'이 전체를 뜻하지 않음`);
+  if (mismatches || unverified) process.exitCode = 1;
 }
 
 main().catch((error) => { console.error(error); process.exit(1); });
