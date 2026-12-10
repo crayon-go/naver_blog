@@ -26,7 +26,7 @@ import {
   selectTopicPortfolio,
   type TopicStrategyResult,
 } from "@/lib/topic-strategy";
-import { fetchBlogCompetition } from "@/lib/naver-blog-competition";
+import { BlogSearchBlockedError, fetchBlogCompetition } from "@/lib/naver-blog-competition";
 import { explorationSeeds, underexploredGroups } from "@/lib/theme-coverage";
 import { findNearDuplicate, normalizeForDedupe } from "@/lib/topic-dedupe";
 import { recentTopicCountsByCategory } from "@/lib/topic-state";
@@ -298,9 +298,10 @@ async function handlePOST(req: Request) {
 
     const stream = anthropic().messages.stream({
       model: SUGGEST_MODEL_ID,
-      // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+응답 합계 상한 →
-      // 추천 목록이 잘리면 파싱 실패로 전량 폐기되므로 thinking 몫을 얹어둔다.
-      max_tokens: 32000,
+      // thinking이 기본 on이고 max_tokens는 thinking+응답 합계 상한이다. 32000이던 12-09 22시 차곡이 추천이
+      // 생각에만 32000토큰을 다 써 7회 연속 '응답 텍스트 없음'·한 회차는 목록이 잘린 채 3건(성공 회차는 보통 7천~1만6천).
+      // 스트리밍이라 시간 초과 걱정이 없어 한도만 넉넉히 올린다(추천 품질을 바꾸는 effort는 그대로).
+      max_tokens: 64000,
       system: suggestionSystem(),
       messages: [{ role: "user", content: userPrompt }],
     });
@@ -362,17 +363,31 @@ async function handlePOST(req: Request) {
     // 시의성 예외에도 월 30 하한은 적용한다. 조회 실패는 중립 취급한다.
     const competitionByTitle = new Map<string, Awaited<ReturnType<typeof fetchBlogCompetition>>>();
     const volumes = await fetchKeywordVolumes(deduped.map((s) => s.keyword || s.title));
-    // 후보 18~36개의 블로그 검색이 같은 IP에서 한꺼번에 나가지 않게 3개씩만 동시에 보낸다.
+    // 후보 18~36개의 블로그 검색 — 3개씩 동시에 보내면 10번째쯤부터 네이버가 403으로 막았다(12-10 실측,
+    // 회차마다 절반 넘게 실패해 경쟁도 거르기가 꺼져 있었다). 한 번에 하나씩 1.2~2초 간격으로 보내고,
+    // 막히면 40초 쉬고 그 키워드부터 다시, 두 번째로 막히면 남은 후보는 조회 없이(중립) 넘어간다.
     let competitionFailures = 0;
-    let competitionCursor = 0;
-    await Promise.all(Array.from({ length: Math.min(3, deduped.length) }, async () => {
-      while (competitionCursor < deduped.length) {
-        const s = deduped[competitionCursor++];
+    let blockedPauses = 0;
+    for (let index = 0; index < deduped.length; index++) {
+      const s = deduped[index];
+      if (index > 0 && process.env.NODE_ENV !== "test") await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 800)));
+      try {
         const competition = await fetchBlogCompetition(s.keyword || s.title, s.title, s.keyword || null);
         if (!competition) competitionFailures++;
         competitionByTitle.set(s.title, competition);
+      } catch (error) {
+        if (!(error instanceof BlogSearchBlockedError)) throw error;
+        if (blockedPauses++ === 0 && process.env.NODE_ENV !== "test") {
+          console.warn(`[topics/suggest] ${error.message} — 40초 쉬고 이어서 조회합니다(${index}/${deduped.length}).`);
+          await new Promise((r) => setTimeout(r, 40_000));
+          index--;
+          continue;
+        }
+        competitionFailures += deduped.length - index;
+        for (const rest of deduped.slice(index)) competitionByTitle.set(rest.title, null);
+        break;
       }
-    }));
+    }
     if (deduped.length > 0 && competitionFailures * 2 >= deduped.length) {
       // 실패는 중립 통과라 절반 넘게 실패하면 이번 회차는 경쟁도 거르기가 사실상 꺼진 것이다.
       console.warn(`[topics/suggest] 블로그 경쟁도 조회 ${competitionFailures}/${deduped.length}건 실패 — 이번 추천은 경쟁도 판정 없이 진행됩니다.`);

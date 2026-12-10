@@ -97,18 +97,32 @@ export function scoreBlogCompetition(input: {
   };
 }
 
+// 네이버 검색이 연달아 받은 요청을 막을 때(403·429) — 호출자가 쉬었다 다시 보낼 수 있게 null과 구분한다.
+// 12-10 실측: 3개씩 동시에 보내면 10번째쯤부터 403이 20ms 만에 온다(추천 회차마다 경쟁도 조회 절반 이상 실패).
+export class BlogSearchBlockedError extends Error {
+  constructor(public status: number) {
+    super(`네이버 블로그 검색 차단(HTTP ${status})`);
+  }
+}
+
 export async function fetchBlogCompetition(query: string, title: string, keyword: string | null): Promise<BlogCompetitionResult | null> {
   const q = query.trim();
   if (!q) return null;
+  let res: Response;
   try {
     const url = `https://search.naver.com/search.naver?where=blog&sm=tab_jum&query=${encodeURIComponent(q)}`;
-    const res = await fetch(url, {
+    res = await fetch(url, {
       headers: {
         "User-Agent": DESKTOP_UA_FALLBACK,
         Referer: "https://www.naver.com/",
       },
       signal: AbortSignal.timeout(SEARCH_TIMEOUT),
     });
+  } catch {
+    return null;
+  }
+  if (res.status === 403 || res.status === 429) throw new BlogSearchBlockedError(res.status);
+  try {
     if (!res.ok) return null;
     const html = await res.text();
     const titles = extractBlogSearchTitles(html);

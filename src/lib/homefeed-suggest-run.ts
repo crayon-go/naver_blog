@@ -54,8 +54,10 @@ const MAX_GENERATION_PER_CATEGORY = 10;
 async function defaultGenerate(request: { system: string; prompt: string }) {
   const stream = anthropic().messages.stream({
     model: SUGGEST_MODEL_ID,
-    // thinking이 기본 on이고 max_tokens는 thinking+응답 합계 상한 — 목록이 잘리면 전량 폐기되므로 넉넉히 둔다.
-    max_tokens: 32000,
+    // thinking이 기본 on이고 max_tokens는 thinking+응답 합계 상한이다. 32000이던 12-09 22시 차곡이 추천이
+    // 생각에만 32000토큰을 다 써 7회 연속 '응답 텍스트 없음'·한 회차는 목록이 잘린 채 3건(성공 회차는 보통 7천~1만6천).
+    // 스트리밍이라 시간 초과 걱정이 없어 한도만 넉넉히 올린다(추천 품질을 바꾸는 effort는 그대로).
+    max_tokens: 64000,
     system: request.system,
     messages: [{ role: "user", content: request.prompt }],
   });
