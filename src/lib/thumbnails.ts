@@ -10,7 +10,7 @@ import sharp from "sharp";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { applyThumbnailCopyOverlay, thumbnailTheme } from "./thumbnail-overlay";
-import { generateThumbnailCopy } from "./thumbnail-copy";
+import { fallbackThumbnailCopy, generateThumbnailCopy } from "./thumbnail-copy";
 import { draftTrack } from "./content-track-store";
 import { currentAccountKeyOrNull } from "./account-context";
 import OpenAI from "openai";
@@ -144,8 +144,13 @@ export async function generateOneImage(
 ): Promise<ImageSlotResult> {
   try {
     const isRepresentative = sectionIndex < 0;
+    const infographic = isInfographicCategory(ctx.category);
+    // 인포그래픽 표지는 두 줄 제목을 모델이 그림 안에 그린다 — 자막을 먼저 만들어 지시문에 넣고, 위에 덧씌우지 않는다.
+    const coverCopy = isRepresentative
+      ? await generateThumbnailCopy(ctx.title, ctx.keyword, null, undefined, { track: draftTrack(ctx.draftId) })
+      : null;
     const prompt = isRepresentative
-      ? buildRepresentativePrompt(ctx)
+      ? buildRepresentativePrompt(ctx, coverCopy ?? undefined)
       : buildBodyImagePrompt(ctx, heading, sectionSummary, sectionIndex);
     let generated: Awaited<ReturnType<typeof generateRawWithFallback>>;
     try {
@@ -156,7 +161,7 @@ export async function generateOneImage(
       // 뺀 중립 장면 프롬프트로 1회 더 시도한다. 대표 이미지 제목은 코드 오버레이라 프롬프트에 없어도 된다.
       if (!isSafetyRejection(e)) throw e;
       console.warn("[thumbnails] 안전 필터 거절 → 중립 프롬프트로 재시도:", e instanceof Error ? e.message.slice(0, 120) : e);
-      generated = await generateRawWithFallback(buildSafeFallbackPrompt(ctx, isRepresentative ? undefined : heading));
+      generated = await generateRawWithFallback(buildSafeFallbackPrompt(ctx, isRepresentative ? undefined : heading, coverCopy ?? undefined));
       if (generated) generated = { ...generated, fallbackFrom: [generated.fallbackFrom, "safety-prompt"].filter(Boolean).join("+") };
     }
     if (!generated) {
@@ -165,10 +170,9 @@ export async function generateOneImage(
     // 파일 형식 정규화. 임의 블러·색상 변경·중복 압축으로 품질을 떨어뜨리지 않는다.
     let processed = await prepareImage(generated.buffer);
     // 대표 이미지는 두 줄 자막(키워드 줄 + 끌리는 줄)을 계정별 디자인으로 합성
-    if (isRepresentative) {
+    if (isRepresentative && coverCopy && !infographic) {
       // 홈판 갈래 글은 검색어 줄 대신 제목의 상황·결과를 두 줄로 얹는다(thumbnail-copy.ts).
-      const copy = await generateThumbnailCopy(ctx.title, ctx.keyword, null, undefined, { track: draftTrack(ctx.draftId) });
-      processed = await applyThumbnailCopyOverlay(processed, copy, thumbnailTheme(currentAccountKeyOrNull()));
+      processed = await applyThumbnailCopyOverlay(processed, coverCopy, thumbnailTheme(currentAccountKeyOrNull()));
     }
     const prefix = isRepresentative ? "cover" : `body-${sectionIndex}`;
     const id = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
@@ -191,29 +195,113 @@ export async function generateOneImage(
   }
 }
 
-// 새 카테고리(2026-12-07) 전용 이미지 규칙 — '시각 방향' 한 줄만으로는 지켜지지 않았다(12-07 소담이 첫 글:
-// IT/AI 표지에 흰 로봇 장난감, 본문에 "어떤 이름으로 불러드릴까요? 피클" 가짜 앱 화면, 경제/재테크에 만 원권 다발).
-// 표지·본문·안전 대체 지시문 모두의 요구사항에 넣는다. 다른 카테고리는 빈 배열이라 예전 지시문 그대로다.
-export function categoryImageRules(category: string): string[] {
-  if (category === "IT/AI") {
-    return [
-      "- AI·AI 에이전트를 로봇·안드로이드·로봇 장난감·마스코트 캐릭터·홀로그램·빛나는 뇌·회로판으로 그리지 마. AI는 사람이 손에 든 스마트폰·태블릿과 대화 말풍선 같은 일상 사용 장면으로만 표현한다.",
-      "- 휴대폰·태블릿·노트북 화면 속은 글자 없는 추상적인 말풍선·카드·버튼 모양만. 실제 앱 화면처럼 읽히는 문구·버튼 글자·이름·캐릭터 얼굴·로고를 넣지 않고, 특정 서비스(피클·카카오톡 등)의 실제 화면이나 캐릭터를 흉내 내지 않는다.",
-      "- 화면을 크게 클로즈업하기보다 화면을 보는 사람·손·생활 공간(거실·식탁·책상·출근길)이 함께 보이게 한다.",
-    ];
-  }
-  if (category === "경제/재테크") {
-    return [
-      "- 지폐 뭉치·돈다발·금괴·동전 더미·상승 그래프·주식 차트·달러 기호를 그리지 마. 실제 지폐 도안도 넣지 않는다.",
-      "- 돈은 통장·가계부·영수증·계산기·글자 없는 카드, 휴대폰으로 숫자를 확인하는 손처럼 차분한 정리 장면으로만 암시한다. 통장·카드·영수증·화면에 읽히는 숫자·은행 이름·로고를 넣지 않는다.",
-    ];
-  }
-  return [];
+// ── IT/AI·경제/재테크 — 인포그래픽 일러스트(2026-12-10 사용자 지시) ──────────────────────────────
+// 사용자: "IT/AI에 실사 사람 얼굴은 매우 어색하다. 그림에 별도로 글씨를 입력하는 것도 없애라. 첨부한 이미지 같은 느낌이
+// 훨씬 낫다." 첨부 5장은 평면 인포그래픽 썸네일(큰 한글 제목·흰 둥근 카드·선 아이콘·번호 원·점선 화살표·만화 캐릭터).
+// 사용자 결정(12-10): 대표 이미지는 AI가 제목 글씨까지 그린다(코드 자막 띠 없음), 본문 그림도 같은 일러스트.
+// 이 두 카테고리는 사진 지시문(categoryVisualGuide 등)을 쓰지 않고 아래 지시문만 쓴다.
+export const INFOGRAPHIC_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
+
+export function isInfographicCategory(category: string): boolean {
+  return INFOGRAPHIC_CATEGORIES.includes(category);
 }
 
-// 블로그 이름표(지시문 첫 줄) — 건강 밖 카테고리에서 '생활건강'이라고 하면 건강 소품이 끼어든다.
-function blogKindLabel(category: string): string {
-  return category === "IT/AI" ? "한국어 생활 정보 블로그(IT·AI 사용법)" : category === "경제/재테크" ? "한국어 생활 정보 블로그(생활 재테크)" : "한국어 생활건강 블로그";
+// 블로그마다 색만 다르게(구성은 같다) — 같은 날 세 블로그 표지가 똑같아 보이지 않게.
+function infographicPalette(accountKey: string | null): string {
+  if (accountKey === "ai_daily") return "연한 라벤더·흰색 바탕에 진한 남색 글씨, 강조는 보라색, 작은 포인트는 노랑";
+  if (accountKey === "moscato21") return "짙은 남색과 밝은 하늘색이 나뉜 바탕에 흰색·남색 글씨, 강조는 민트색, 작은 포인트는 노랑";
+  return "따뜻한 크림색 바탕에 진한 갈색·검정 글씨, 강조는 주황색, 작은 포인트는 연두";
+}
+
+function infographicSubject(category: string): string[] {
+  return category === "IT/AI"
+    ? [
+        "- 소재: 스마트폰·노트북 화면 카드, 채팅 말풍선, 설정 스위치, 체크 표시, 돋보기, 전구, 톱니바퀴, 시계 같은 선 아이콘.",
+        "- AI·AI 에이전트는 둥근 말풍선 아이콘이나 작고 귀여운 평면 로봇 아이콘으로 나타낸다(장면의 보조 요소로만, 크게 그리지 않는다).",
+      ]
+    : [
+        "- 소재: 가계부·영수증·통장·카드 모양의 흰 카드, 계산기, 달력, 저금통, 동전 몇 개, 돋보기, 체크 표시 같은 선 아이콘. 비교는 길이가 다른 막대나 도넛 모양으로만.",
+        "- 돈다발·금괴·실제 지폐 도안·주식 캔들 차트·달러 기호처럼 투자·큰돈을 떠올리게 하는 그림은 그리지 않는다.",
+      ];
+}
+
+// 글씨 규칙 — 정해 준 문구만, 한 글자도 바꾸지 않고. 나머지 내용은 글자 대신 회색 줄·막대·아이콘으로.
+function infographicTextRules(quoted: string[]): string[] {
+  return quoted.length
+    ? [
+        `- 그림 안에 넣는 글자는 위에 따옴표로 준 한글 문구${quoted.length > 1 ? "들" : ""}뿐이다. 맞춤법·띄어쓰기·문장부호를 한 글자도 바꾸지 말고 정확히 쓴다. 굵고 둥근 고딕체, 크고 또렷하게.`,
+        "- 그 밖의 글자·영어·숫자 문구·가짜 메뉴 글씨는 넣지 않는다. 화면 카드와 표 안의 내용은 글자 대신 회색 줄·짧은 막대·아이콘으로 표현한다. 단계 번호(1·2·3)가 든 동그라미만 예외로 쓸 수 있다.",
+      ]
+    : ["- 그림에 글자를 넣지 않는다. 화면 카드와 표 안의 내용은 회색 줄·짧은 막대·아이콘으로만 표현한다. 단계 번호(1·2·3)가 든 동그라미만 쓸 수 있다."];
+}
+
+const INFOGRAPHIC_COMMON = [
+  "- 스타일: 깔끔한 평면 벡터 인포그래픽 일러스트. 흰 둥근 카드와 옅은 그림자, 얇은 선 아이콘, 번호 동그라미, 점선 화살표, 손글씨풍 밑줄·반짝이 같은 작은 장식.",
+  "- 사람이 필요하면 단순한 평면 만화 캐릭터(둥근 얼굴, 점 같은 눈, 단순한 머리 모양)로만 그린다. 실사 사람·사진·3D 실사 얼굴·사진 합성은 절대 넣지 않는다.",
+  "- 실제 서비스·회사 로고와 이름(피클·ChatGPT·Claude·카카오톡·은행·카드사 등), 실제 앱 화면 복제, 워터마크·서명·블로그 이름은 넣지 않는다. 앱 아이콘은 단순한 기호가 든 둥근 사각형으로만.",
+  "- 정사각형 화면을 꽉 채우고, 요소는 4~6개로 정돈해 모바일에서 한눈에 보이게 한다.",
+];
+
+/** 대표 이미지 — 큰 두 줄 제목(AI가 그림) + 아래 일러스트. copy는 thumbnail-copy.ts의 두 줄. */
+export function buildInfographicCoverPrompt(ctx: ImageContext, copy: { lines: readonly string[]; accent: string }, accountKey: string | null = currentAccountKeyOrNull()): string {
+  const [first = "", second = ""] = copy.lines.map((line) => line.trim());
+  const lines = [first, second].filter(Boolean);
+  const accent = copy.accent.trim();
+  return [
+    `한국어 블로그의 대표 썸네일로 쓸 정사각형 인포그래픽 일러스트를 만들어줘. 분야: ${ctx.category === "IT/AI" ? "IT·AI 사용법" : "생활 재테크"}.`,
+    `글 주제(그림 내용 참고용, 이 문장은 그림에 쓰지 않는다): ${ctx.title}`,
+    ctx.bodySummary ? `본문 요약(참고용): ${compactPromptText(ctx.bodySummary, 260)}` : "",
+    ``,
+    `구성:`,
+    `- 위쪽 절반: 왼쪽 정렬의 아주 큰 제목 ${lines.length}줄 — ${lines.map((line) => `"${line}"`).join(" / ")}.${accent && lines.some((line) => line.includes(accent)) ? ` 그중 "${accent}"만 강조색으로 칠하고 나머지는 진한 색.` : " 둘째 줄을 강조색으로."}`,
+    `- 아래쪽 절반: 글 주제를 보여 주는 장면 — 화면 카드나 정리 카드 1~2개, 그 둘레의 선 아이콘 3~4개, 카드 사이를 잇는 점선 화살표.`,
+    `- 색: ${infographicPalette(accountKey)}.`,
+    ``,
+    `요구사항:`,
+    ...infographicSubject(ctx.category),
+    ...INFOGRAPHIC_COMMON,
+    ...infographicTextRules(lines),
+  ].filter(Boolean).join("\n");
+}
+
+// 본문 그림 제목은 짧을 때만 넣는다 — 긴 한글일수록 글자가 틀리게 그려진다.
+const BODY_LABEL_MAX = 14;
+
+function bodyLabel(heading: string): string {
+  const label = heading.replace(/^\s*(?:\d+[.)]|[①-⑳])\s*/, "").replace(/[*_`#]/g, "").replace(/\s+/g, " ").trim();
+  return [...label.replace(/\s/g, "")].length <= BODY_LABEL_MAX ? label : "";
+}
+
+/** 본문 그림 — 소제목 내용을 단계·비교·체크리스트 그림으로. */
+export function buildInfographicBodyPrompt(ctx: ImageContext, heading: string, sectionSummary?: string, sectionIndex = 0, accountKey: string | null = currentAccountKeyOrNull()): string {
+  const label = bodyLabel(heading);
+  const section = compactPromptText(sectionSummary ?? "", 260);
+  const layouts = [
+    "왼쪽에서 오른쪽으로 이어지는 3단계 흐름(번호 동그라미 + 아이콘 카드 + 점선 화살표)",
+    "가운데 큰 화면 카드 하나와 그 둘레의 체크 표시 아이콘들",
+    "두 카드를 나란히 두고 비교하는 구성(왼쪽 X 표시, 오른쪽 체크 표시)",
+    "체크리스트 메모장 카드와 옆의 만화 캐릭터 한 명",
+  ];
+  return [
+    `한국어 블로그 본문에 들어갈 정사각형 인포그래픽 일러스트를 만들어줘. 분야: ${ctx.category === "IT/AI" ? "IT·AI 사용법" : "생활 재테크"}.`,
+    `글 주제(참고용, 그림에 쓰지 않는다): ${ctx.title}`,
+    `이 그림이 들어갈 소제목(참고용): ${heading}`,
+    section ? `소제목 내용 요약(참고용): ${section}` : "",
+    ``,
+    `구성: ${layouts[Math.abs(sectionIndex) % layouts.length]}.${label ? ` 맨 위에 작은 제목 "${label}"을 둔다.` : ""}`,
+    `색: ${infographicPalette(accountKey)}.`,
+    ``,
+    `요구사항:`,
+    `- 소제목 내용을 한눈에 보여 주는 그림. 대표 썸네일처럼 큰 제목을 넣지 않는다.`,
+    ...infographicSubject(ctx.category),
+    ...INFOGRAPHIC_COMMON,
+    ...infographicTextRules(label ? [label] : []),
+  ].filter(Boolean).join("\n");
+}
+
+// 블로그 이름표(지시문 첫 줄).
+function blogKindLabel(): string {
+  return "한국어 생활건강 블로그";
 }
 
 // Azure 이미지 안전 필터 거절 판정. 400 + 문구로 본다(정책 위반 코드 문자열은 배포마다 달라 문구 매칭).
@@ -224,22 +312,22 @@ function isSafetyRejection(e: unknown): boolean {
 
 // 안전 필터에 걸렸을 때 쓰는 중립 프롬프트 — 제목·본문 요약·증상 어휘를 전부 빼고 카테고리 시각 방향과
 // 편안한 생활 장면만 남긴다. 소제목은 증상어가 들어 있을 수 있어 "분야" 힌트로만 짧게 언급한다.
-export function buildSafeFallbackPrompt(ctx: ImageContext, heading?: string): string {
+export function buildSafeFallbackPrompt(ctx: ImageContext, heading?: string, copy?: { lines: readonly string[]; accent: string }): string {
+  // 인포그래픽 카테고리는 제목·요약을 뺀 같은 일러스트 지시문으로(대표 이미지는 두 줄 제목만 남긴다).
+  if (isInfographicCategory(ctx.category)) {
+    const neutral = { ...ctx, title: ctx.category === "IT/AI" ? "스마트폰 앱 사용법" : "생활비 정리", bodySummary: "" };
+    return heading === undefined && copy ? buildInfographicCoverPrompt(neutral, copy) : buildInfographicBodyPrompt(neutral, heading ?? "");
+  }
   const field = ctx.category.split("::").pop() ?? ctx.category;
   return [
-    `${blogKindLabel(ctx.category)}에 들어갈 사진형 이미지를 만들어줘.`,
+    `${blogKindLabel()}에 들어갈 사진형 이미지를 만들어줘.`,
     `분야: ${field}${heading ? ` (소제목 분위기: 일상 속 ${compactPromptText(heading, 40)})` : ""}`,
     ``,
     `시각 방향: ${categoryVisualGuide(ctx.category)}`,
     ``,
-    ctx.category === "IT/AI"
-      ? `장면: 밝은 거실이나 카페에서 스마트폰을 들고 화면을 보는 사람의 손과 상반신 한 컷.`
-      : ctx.category === "경제/재테크"
-        ? `장면: 정돈된 책상에서 가계부와 계산기를 옆에 두고 휴대폰을 확인하는 손 한 컷.`
-        : `장면: 건강한 성인이 집이나 동네에서 편안히 지내는 밝은 일상 한 컷 — 정돈된 식탁을 치우는 손, 따뜻한 차 한 잔,\n창가에서 쉬는 모습, 가벼운 산책 중 하나를 고른다.`,
+    `장면: 건강한 성인이 집이나 동네에서 편안히 지내는 밝은 일상 한 컷 — 정돈된 식탁을 치우는 손, 따뜻한 차 한 잔,\n창가에서 쉬는 모습, 가벼운 산책 중 하나를 고른다.`,
     ``,
     `요구사항:`,
-    ...categoryImageRules(ctx.category),
     `- 실제 촬영한 블로그 사진 느낌, 따뜻하고 정돈된 분위기.`,
     `- 의료 장면, 약, 통증 표현, 신체 부위 클로즈업, 음식 과식 묘사는 넣지 않는다.`,
     `- 글자·로고·워터마크·도표는 절대 넣지 마.`,
@@ -352,12 +440,6 @@ function categoryVisualGuide(category: string): string {
   if (category.includes("노후 준비")) {
     return "식탁이나 책상에서 서류·가계부·계산기·통장을 살펴보는 장면, 부부가 함께 이야기하는 장면처럼 차분하게 계획을 세우는 모습을 쓴다. 지폐 뭉치나 금괴 같은 과장된 돈 이미지는 피한다.";
   }
-  if (category === "IT/AI") {
-    return "거실·식탁·책상에서 스마트폰·태블릿·노트북 화면을 살펴보거나 손가락으로 누르는 장면을 쓴다. 화면 속 실제 앱 로고·상표·글자는 넣지 않고, 로봇·홀로그램 같은 공상과학 AI 이미지는 피한다.";
-  }
-  if (category === "경제/재테크") {
-    return "식탁이나 책상에서 통장·가계부·영수증·계산기를 정리하거나 휴대폰으로 금리를 비교해 보는 차분한 장면을 쓴다. 은행 상표·숫자는 넣지 않고, 지폐 뭉치·금괴·차트 같은 과장된 돈 이미지는 피한다.";
-  }
   if (category.includes("반려동물")) {
     return "집 안이나 산책길에서 강아지·고양이가 보호자와 함께 있는 따뜻한 장면을 쓴다. 동물은 건강하고 편안한 모습으로, 아프거나 다친 모습은 묘사하지 않는다.";
   }
@@ -372,10 +454,11 @@ function categoryVisualGuide(category: string): string {
 
 // 대표 이미지 프롬프트 — 글 주제를 대표하는 깨끗한 사진.
 // (제목 텍스트는 코드에서 오버레이로 합성하므로 이미지엔 글자 ❌)
-export function buildRepresentativePrompt(ctx: ImageContext): string {
+export function buildRepresentativePrompt(ctx: ImageContext, copy?: { lines: readonly string[]; accent: string }): string {
+  if (isInfographicCategory(ctx.category)) return buildInfographicCoverPrompt(ctx, copy ?? fallbackThumbnailCopy(ctx.title, ctx.keyword));
   const summary = compactPromptText(ctx.bodySummary, 320);
   return [
-    `${blogKindLabel(ctx.category)}의 대표 이미지(썸네일 배경)로 쓸 후킹 있는 사진형 이미지를 만들어줘.`,
+    `${blogKindLabel()}의 대표 이미지(썸네일 배경)로 쓸 후킹 있는 사진형 이미지를 만들어줘.`,
     `글 주제: ${ctx.title}`,
     `카테고리: ${ctx.category}`,
     summary ? `본문 요약: ${summary}` : "",
@@ -383,7 +466,6 @@ export function buildRepresentativePrompt(ctx: ImageContext): string {
     `시각 방향: ${categoryVisualGuide(ctx.category)}`,
     ``,
     `요구사항:`,
-    ...categoryImageRules(ctx.category),
     `- 주제를 한눈에 보여주는 선명한 사진 느낌. 일러스트보다 실제 촬영한 블로그 사진처럼.`,
     `- 너무 평범한 정물컷만 만들지 말고, 손·사람·생활 공간·행동이 들어간 장면을 적절히 활용해 시선을 끌어줘.`,
     `- 의료 공포, 아픈 표정, 과장된 전후 비교, 선정적인 신체 묘사는 피한다.`,
@@ -396,10 +478,11 @@ export function buildRepresentativePrompt(ctx: ImageContext): string {
 
 // 본문 섹션 이미지 프롬프트 — 글·소제목 맥락에 맞는 자연스러운 사진형 이미지.
 export function buildBodyImagePrompt(ctx: ImageContext, heading: string, sectionSummary?: string, sectionIndex = 0): string {
+  if (isInfographicCategory(ctx.category)) return buildInfographicBodyPrompt(ctx, heading, sectionSummary, sectionIndex);
   const summary = compactPromptText(ctx.bodySummary, 260);
   const section = compactPromptText(sectionSummary ?? "", 260);
   return [
-    `${blogKindLabel(ctx.category)} 본문에 들어갈 사진형 이미지를 만들어줘.`,
+    `${blogKindLabel()} 본문에 들어갈 사진형 이미지를 만들어줘.`,
     `글 주제: ${ctx.title}`,
     `카테고리: ${ctx.category}`,
     `이 이미지가 들어갈 소제목(섹션): ${heading}`,
@@ -410,7 +493,6 @@ export function buildBodyImagePrompt(ctx: ImageContext, heading: string, section
     `이번 장면 구도: ${["대상 물건의 재질과 상태를 보여주는 근접 컷", "도구를 사용하는 과정이 보이는 손과 중간 거리 컷", "대상이 놓인 실제 공간과 동선이 보이는 넓은 컷", "비교 기준이 보이도록 두 대상을 같은 거리에서 촬영한 컷"][Math.abs(sectionIndex) % 4]}. 섹션 내용과 무관한 소품은 추가하지 않는다.`,
     ``,
     `요구사항:`,
-    ...categoryImageRules(ctx.category),
     `- 해당 소제목의 핵심 상황을 자연스럽게 보여주는 실제 사진 느낌.`,
     `- 대표 이미지와 똑같은 구도를 반복하지 말고, 섹션마다 다른 장면/거리감/소품을 사용해줘.`,
     `- 손, 사람, 생활 공간, 음식, 제품, 산책 장면 등을 맥락에 맞게 적절히 활용한다.`,

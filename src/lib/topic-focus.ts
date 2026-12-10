@@ -49,6 +49,28 @@ export function isPickleTopic(input: { title?: string | null; keyword?: string |
   return PICKLE_RE.test(`${input.title ?? ""} ${input.keyword ?? ""}`);
 }
 
+// 피클 글 하루 할당 — 2026-12-10 사용자 지시: "피클 관련 글은 당분간 블로그별 매일 2개는 무조건 강제로".
+// 자동 운전이 대상 날짜 몫을 채우기 전에, 그날 예약·준비된 피클 글이 이 수에 못 미치면 피클 전용 추천을 먼저 돌린다
+// (autopilot.ts). 음식 '오이 피클' 글이 세어지지 않게 IT/AI·경제/재테크 글만 센다. 집중 기간이 끝나면 0.
+export const PICKLE_DAILY_QUOTA = 2;
+export const PICKLE_QUOTA_CATEGORY = "IT/AI";
+
+export function pickleDailyQuota(now?: Date): number {
+  return activeTopicFocus(now) ? PICKLE_DAILY_QUOTA : 0;
+}
+
+export function countsTowardPickleQuota(input: { title?: string | null; keyword?: string | null; category?: string | null }): boolean {
+  return (input.category === "IT/AI" || input.category === "경제/재테크") && isPickleTopic(input);
+}
+
+/** 피클 전용 추천 회차에서 카테고리 지시 대신 쓰는 줄 — 후보 전부가 피클 글이어야 한다. */
+export function pickleOnlyLines(): string[] {
+  return [
+    "**[이번 요청은 피클 전용 — 반드시 지킬 것]** 이 카테고리 후보는 **전부 피클(Pickle) AI 에이전트 글**입니다. 제목과 <keyword> 둘 다에 '피클'을 넣습니다. 다른 에이전트(키링·부이·큐·뮤즈)나 일반 AI 글은 내지 않습니다.",
+    "- 최근에 다룬 피클 글과 세부 주제가 겹치지 않게, 아직 안 쓴 장면을 고릅니다: 처음 설정·말투와 목소리 · 사용량 한도와 초기화 티켓 · 병원·식당 예약 · 공연 예매 · 반품·환불 신청 · 정기 결제 해지 · 고객센터 대신 전화 · 부모님 휴대폰에 설정해 드리기 · 아침 브리핑 · 친구 피클과 약속 잡기 · 정보 공개 범위·카드 저장 보안 · 결제 전 확인 · 피클로 고정비 아끼기('매달 00만 원 아꼈다?!') · 피클로 부업·가게 예약 문의 정리('월 00만 원 번다?!') · 피클과 다른 에이전트 차이.",
+  ];
+}
+
 // 공식 도움말(pickle.com/help, 2026-12-07)에서 정리한 사실. 이 밖의 기능·숫자는 참고 자료가 두 편 이상 같을 때만 쓴다.
 export const PICKLE_FACTS = [
   "피클(Pickle, Inc.)은 나만의 AI 캐릭터 '피클'과 대화하고 일을 맡기는 AI 에이전트 앱이다(앱스토어·플레이스토어). 만 18세 이상만 쓸 수 있다.",
@@ -82,8 +104,9 @@ const TRUTH_RULES = [
 ];
 
 /** 주제 추천 프롬프트의 카테고리 섹션에 덧붙일 줄(검색 갈래). */
-export function focusSuggestLines(category: string, now?: Date): string[] {
+export function focusSuggestLines(category: string, now?: Date, options: { pickleOnly?: boolean } = {}): string[] {
   if (!activeTopicFocus(now)) return [];
+  if (options.pickleOnly && category === PICKLE_QUOTA_CATEGORY) return pickleOnlyLines();
   if (category === "IT/AI") {
     return [
       "**[집중 주제 — AI 에이전트, 12월]** 이 카테고리 후보의 3분의 2 이상은 AI 에이전트 글로 내세요. 그중 절반 이상은 **피클(Pickle)** 글이고, 제목과 <keyword>에 '피클'을 넣습니다.",
@@ -102,8 +125,9 @@ export function focusSuggestLines(category: string, now?: Date): string[] {
 }
 
 /** 홈판 추천 프롬프트의 카테고리 섹션에 덧붙일 줄. */
-export function focusHomefeedLines(category: string, now?: Date): string[] {
+export function focusHomefeedLines(category: string, now?: Date, options: { pickleOnly?: boolean } = {}): string[] {
   if (!activeTopicFocus(now)) return [];
+  if (options.pickleOnly && category === PICKLE_QUOTA_CATEGORY) return pickleOnlyLines();
   if (category === "IT/AI") {
     return [
       "**[집중 주제 — AI 에이전트, 12월]** 이 카테고리 후보의 대부분을 AI 에이전트 글로 내고, **그 절반 이상은 제목에 '피클'을 넣은 피클 글**로 냅니다(12-08 호두방정 4건이 이름 없는 'AI 에이전트' 일반 글로만 나왔다). '피클 몇 번 써 보니 제일 편했던 일 3가지', '전화하기 싫은 일, 이제 AI가 대신', '부모님 휴대폰에 피클 설정해 드릴 때', '피클로 월 00만 원 번다?!' 같은 생활 장면과 크게 거는 제목. 없는 기능·지어낸 정확한 금액은 쓰지 않습니다.",

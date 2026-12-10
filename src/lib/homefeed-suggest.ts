@@ -105,6 +105,8 @@ export interface HomefeedPromptInput {
   activeSeasons: ActiveSeason[];
   homefeed: HomefeedTrendSnapshot | null;
   advisor: AdvisorTrendSnapshot | null;
+  /** 피클 전용 회차(topic-focus.ts PICKLE_DAILY_QUOTA). */
+  pickleOnly?: boolean;
   now: Date;
 }
 
@@ -132,7 +134,7 @@ export function buildHomefeedPrompt(input: HomefeedPromptInput): string {
     if (theme) lines.push(`**소재 분류(출발점 예시이며 허용 목록이 아님):** ${theme.themes.map((group) => group.label).join(" / ")}`);
     const angle = homefeedCategoryAngle(category);
     if (angle) lines.push(`**홈판 각도:** ${angle}`);
-    lines.push(...focusHomefeedLines(category));
+    lines.push(...focusHomefeedLines(category, undefined, { pickleOnly: input.pickleOnly }));
   }
 
   lines.push("", "---", "## 최근 다룬 글 (같은 글 ❌, 다른 각도 ⭕)");

@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   AI_AGENT_FOCUS, PICKLE_INVITE_LINKS, activeTopicFocus, appendPickleInvite, focusDraftLines, focusHomefeedLines,
-  focusSuggestLines, focusWeight, isAiAgentTopic, isPickleTopic,
+  countsTowardPickleQuota, focusSuggestLines, focusWeight, isAiAgentTopic, isPickleTopic, pickleDailyQuota,
 } from "../src/lib/topic-focus";
 import { mdToHtml } from "../src/lib/markdown";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
@@ -79,10 +79,29 @@ test("the focus is wired into weights, both suggestion prompts, and drafts", () 
   const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "utf8");
   assert.match(read("src/lib/anthropic.ts"), /return focusWeight\(category, /);
   assert.match(read("src/lib/content-track.ts"), /return focusWeight\(category, /);
-  assert.match(read("src/app/api/topics/suggest/route.ts"), /lines\.push\(\.\.\.focusSuggestLines\(cat\)\);/);
+  assert.match(read("src/app/api/topics/suggest/route.ts"), /lines\.push\(\.\.\.focusSuggestLines\(cat, undefined, \{ pickleOnly: input\.pickleOnly \}\)\);/);
   assert.match(read("src/app/api/topics/suggest/route.ts"), /const focusTopic = Boolean\(activeTopicFocus\(\)\) && isAiAgentTopic\(s\);\s*if \(tier === "reject" && !focusTopic\)/, "agent topics skip the search-volume gate during the focus");
-  assert.match(read("src/lib/homefeed-suggest.ts"), /lines\.push\(\.\.\.focusHomefeedLines\(category\)\);/);
+  assert.match(read("src/lib/homefeed-suggest.ts"), /lines\.push\(\.\.\.focusHomefeedLines\(category, undefined, \{ pickleOnly: input\.pickleOnly \}\)\);/);
   const draft = read("src/lib/draft-generation.ts");
   assert.match(draft, /REFERENCE_CATEGORIES\.includes\(topic\.category\) \|\| agentFocus/);
   assert.match(draft, /appendPickleInvite\(headingRepair\.bodyMd, \{ title: finalTitle, keyword: topic\.keyword \}\)/);
 });
+
+test("pickle quota: 2 a day during the focus, only agent categories count, pickle-only prompt replaces the IT/AI lines", () => {
+  const during = new Date("2026-12-15T00:00:00+09:00");
+  const after = new Date("2027-01-02T00:00:00+09:00");
+  assert.equal(pickleDailyQuota(during), 2);
+  assert.equal(pickleDailyQuota(after), 0);
+  assert.equal(countsTowardPickleQuota({ title: "피클 처음 쓰는 분께", category: "IT/AI" }), true);
+  assert.equal(countsTowardPickleQuota({ title: "피클한테 맡겼더니 매달 00만 원 아꼈다?!", category: "경제/재테크" }), true);
+  assert.equal(countsTowardPickleQuota({ title: "오이 피클 담그는 법", category: "생활건강::건강 식단" }), false, "food pickles do not count");
+  assert.equal(countsTowardPickleQuota({ title: "키링 AI 무료 한도", category: "IT/AI" }), false);
+  const only = focusSuggestLines("IT/AI", during, { pickleOnly: true }).join("\n");
+  assert.match(only, /전부 피클/);
+  assert.doesNotMatch(only, /3분의 2 이상/);
+  assert.match(focusHomefeedLines("IT/AI", during, { pickleOnly: true }).join("\n"), /전부 피클/);
+  assert.equal(focusSuggestLines("IT/AI", after, { pickleOnly: true }).length, 0);
+  const autopilot = fs.readFileSync(path.join(process.cwd(), "src/lib/autopilot.ts"), "utf8");
+  assert.ok(autopilot.indexOf("pickleDailyQuota()") > 0 && autopilot.indexOf("pickleDailyQuota()") < autopilot.indexOf("for (let attempt = 1; attempt <= 4; attempt++)"), "pickle quota runs before the regular suggestion loop");
+});
+
