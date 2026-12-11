@@ -21,6 +21,7 @@
 // 주제 추천은 아직 자기 HTTP API를 호출하지만, 초안·이미지는 공통 generation 서비스를
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
 
+import { Agent as UndiciAgent } from "undici";
 import { db, getSettings, setSetting } from "./db";
 import { AGENT_QUOTA_CATEGORY, agentDailyQuotas, agentKoName, countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
 import { listOperationsBetween, listRecentOperations, logOperation, type OperationLogRow } from "./operation-log";
@@ -1615,13 +1616,22 @@ function selfBaseUrl(): string {
 // 자동 운전이 멈추므로 상한을 둔다(추천 라우트는 데이터랩 브라우저까지 띄워 수 분 걸린다).
 const SELF_FETCH_TIMEOUT_MS = 6 * 60_000;
 
+// Node 내장 fetch는 응답 헤더를 300초까지만 기다린다(undici headersTimeout) — 6분 신호를 줘도 5분에 'fetch failed'로
+// 끊겼다(12-10 22시 차곡이 추천 3회: 검색 추천 ~4분 + 경쟁도 조회 간격 ~1분). 자기 호출만 신호와 같은 한도로 늘린다.
+const selfFetchDispatcher = new UndiciAgent({ headersTimeout: SELF_FETCH_TIMEOUT_MS, bodyTimeout: SELF_FETCH_TIMEOUT_MS });
+
 function selfFetch(pathname: string, init?: RequestInit): Promise<Response> {
   const url = new URL(pathname, selfBaseUrl());
   url.searchParams.set("account", currentAccountKey());
   const headers = new Headers(init?.headers);
   const trigger = currentRunTrigger();
   if (trigger) headers.set(RUN_TRIGGER_HEADER, trigger);
-  return fetch(url, { ...init, headers, signal: init?.signal ?? AbortSignal.timeout(SELF_FETCH_TIMEOUT_MS) });
+  return fetch(url, {
+    ...init,
+    headers,
+    signal: init?.signal ?? AbortSignal.timeout(SELF_FETCH_TIMEOUT_MS),
+    dispatcher: selfFetchDispatcher,
+  } as RequestInit & { dispatcher: UndiciAgent });
 }
 
 async function safeText(res: Response): Promise<string> {
