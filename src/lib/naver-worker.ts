@@ -19,7 +19,7 @@ import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-p
 import type { BodyImagesPayload } from "./db";
 import { selectRelatedPosts, recordRelatedLinkUsage } from "./related-posts";
 import { ensureDisclosureBanner } from "./disclosure-banner";
-import { trackOfSource, usesProductSlots } from "./content-track";
+import { categoryUsesChecklistCard, trackOfSource, usesProductSlots } from "./content-track";
 import { affiliateEnabled } from "./affiliate-setting";
 import { backfillPostUrls } from "./post-url-backfill";
 import { logOperation } from "./operation-log";
@@ -300,6 +300,7 @@ export async function runScheduledRegistrations(
       let result!: Awaited<ReturnType<typeof services.publishToNaver>>;
       const checklistCard = await prepareChecklistCard(it.draft_id, bodyMd, {
         title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(), productSlots,
+        checklistCard: categoryUsesChecklistCard(it.topic_category),
       });
       // 대가성 문구는 배너 이미지로(disclosure-banner.ts). 배너 때문에 실패하면 그 글은 글자 문구로 다시 넣는다 —
       // 문구 없이 올라가는 일은 없다(배너든 글자든 본문 검사가 확인한다).

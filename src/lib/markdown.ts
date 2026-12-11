@@ -248,10 +248,13 @@ export function productSectionIndexes(md: string): number[] {
 // 상품 자리를 두지 않는 글(홈판 갈래 — content-track.ts)은 productSlots:false로 부른다. 기본은 상품 자리 있음.
 export interface ProductSlotOptions {
   productSlots?: boolean;
+  // 코드로 그린 체크리스트 카드를 쓰는지 — false면 그 소제목도 AI 그림 대상이다(IT/AI·경제/재테크, 12-11 사용자 지시).
+  checklistCard?: boolean;
 }
 
 /** 마무리 직전 체크리스트 — 마지막 비마무리 섹션 끝의 연속 목록(3~6항목). 상품 자리면 카드를 겹치지 않게 null. */
 export function checklistSection(md: string, options: ProductSlotOptions = {}): { sectionIndex: number; items: string[] } | null {
+  if (options.checklistCard === false) return null;
   const body = extractBodyHeadings(md).filter((heading) => !heading.isClosing);
   const last = body[body.length - 1];
   if (!last || (options.productSlots !== false && productSectionIndexes(md).includes(last.sectionIndex))) return null;

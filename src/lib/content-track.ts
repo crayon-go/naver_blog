@@ -53,6 +53,14 @@ export function usesProductSlots(track: ContentTrack, affiliate = true, category
 // 계정 스위치가 켜져 있어도 이 카테고리 글은 상품 없이 쓰고 올린다.
 export const NO_AFFILIATE_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
 
+// 코드로 그린 '한눈에 보는 체크리스트' 카드를 넣지 않는 카테고리 — 12-11 사용자 지시("체크리스트 카드는 저 두 카테고리에서
+// 빼자"). 이 두 카테고리는 그림이 인포그래픽 일러스트라(thumbnails.ts) 주황 글자 카드가 따로 놀았다. 그 소제목에도 그림을 만든다.
+export const NO_CHECKLIST_CARD_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
+
+export function categoryUsesChecklistCard(category?: string | null): boolean {
+  return !category || !NO_CHECKLIST_CARD_CATEGORIES.includes(category);
+}
+
 export function categoryAllowsAffiliate(category?: string | null): boolean {
   return !category || !NO_AFFILIATE_CATEGORIES.includes(category);
 }

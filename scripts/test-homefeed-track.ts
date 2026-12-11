@@ -12,7 +12,7 @@ import { categoryStyle } from "../src/app/home/category-style";
 import { buildJudgePrompt, fallbackCandidates, isExcludedProduct } from "../src/lib/affiliate-links";
 import { advisorStrategySignals, type AdvisorTrendSnapshot } from "../src/lib/advisor-trends";
 import { generateThumbnailCopy } from "../src/lib/thumbnail-copy";
-import { HOMEFEED_CATEGORY_WEIGHTS, homefeedCategoryAngle } from "../src/lib/content-track";
+import { HOMEFEED_CATEGORY_WEIGHTS, categoryUsesChecklistCard, homefeedCategoryAngle } from "../src/lib/content-track";
 import { isOffTopicKeyword } from "../src/lib/keyword-filters";
 import { extractBlogPostRefs, extractPostText, referencePromptLines } from "../src/lib/reference-posts";
 import { availableSuggestCategories, unavailableSuggestCategories } from "../src/lib/suggest-categories";
@@ -157,6 +157,17 @@ test("home feed drafts have no product slots: every body heading gets a photo an
   assert.equal(checklistSection(FIVE_SECTIONS, { productSlots: false })?.sectionIndex, 3);
   // 기본 호출(검색 갈래)은 예전과 같다.
   assert.deepEqual(bodyImageHeadings(FIVE_SECTIONS, {}), bodyImageHeadings(FIVE_SECTIONS));
+});
+
+// 12-11 사용자 지시: IT/AI·경제/재테크는 체크리스트 카드 없음 — 그 소제목도 그림을 받는다.
+test("no checklist card in IT/AI and 경제/재테크: the checklist section becomes an image heading", () => {
+  assert.equal(categoryUsesChecklistCard("IT/AI"), false);
+  assert.equal(categoryUsesChecklistCard("경제/재테크"), false);
+  assert.equal(categoryUsesChecklistCard("생활건강::몸 건강정보"), true);
+  assert.equal(checklistSection(FIVE_SECTIONS, { productSlots: false, checklistCard: false }), null);
+  assert.deepEqual(bodyImageHeadings(FIVE_SECTIONS, { productSlots: false, checklistCard: false }).map((heading) => heading.sectionIndex), [0, 1, 2, 3]);
+  const worker = fs.readFileSync(path.join(process.cwd(), "src/lib/naver-worker.ts"), "utf8");
+  assert.match(worker, /checklistCard: categoryUsesChecklistCard\(it\.topic_category\)/);
 });
 
 test("home feed title devices, rejection and scoring", () => {

@@ -6,6 +6,7 @@ import {
   HOMEFEED_SOURCE,
   clampRatio,
   trackOfSource,
+  categoryUsesChecklistCard,
   usesProductSlots,
   type ContentTrack,
   type TrackCounts,
@@ -69,10 +70,18 @@ export function draftTrack(draftId: number): ContentTrack {
 
 /** 이 초안에 쇼핑 상품 자리를 두는지 — 이미지 대상 소제목·체크리스트 카드·상품 준비가 같은 답을 쓴다. */
 export function draftUsesProductSlots(draftId: number): boolean {
+  return draftImageSlots(draftId).productSlots !== false;
+}
+
+/** 이미지 대상 소제목을 정하는 옵션(상품 자리·체크리스트 카드) — 이미지 생성·검토 완료·발행 점검이 같은 답을 쓴다. */
+export function draftImageSlots(draftId: number): { productSlots: boolean; checklistCard: boolean } {
   const row = db()
     .prepare("SELECT t.topic_source, t.category FROM drafts d JOIN topics t ON t.id = d.topic_id WHERE d.id = ?")
     .get(draftId) as { topic_source: string | null; category: string | null } | undefined;
-  return usesProductSlots(trackOfSource(row?.topic_source), affiliateEnabled(), row?.category);
+  return {
+    productSlots: usesProductSlots(trackOfSource(row?.topic_source), affiliateEnabled(), row?.category),
+    checklistCard: categoryUsesChecklistCard(row?.category),
+  };
 }
 
 // ── 적용 시점 ────────────────────────────────────────────────────────────────
