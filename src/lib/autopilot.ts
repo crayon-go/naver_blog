@@ -22,7 +22,7 @@
 // 직접 시작하고 job final을 기다린다. 수동 UI와 자동 운전이 같은 생성 경로를 사용한다.
 
 import { db, getSettings, setSetting } from "./db";
-import { PICKLE_QUOTA_CATEGORY, countsTowardPickleQuota, pickleDailyQuota } from "./topic-focus";
+import { AGENT_QUOTA_CATEGORY, agentDailyQuotas, agentKoName, countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
 import { listOperationsBetween, listRecentOperations, logOperation, type OperationLogRow } from "./operation-log";
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
@@ -836,31 +836,34 @@ export async function runAutopilotOnce(services: AutopilotServices = {
           logOperation({ kind: "publish", status: "warn", message: `홈판 제목 수집 오류(추천은 계속): ${err instanceof Error ? err.message : String(err)}` });
         }
       }
-      // 피클 글 하루 할당(topic-focus.ts, 12-10 사용자 지시 "블로그별 매일 2개는 무조건") — 대상 날짜에 이미 예약됐거나
-      // 이번에 고른 피클 글이 모자라면 일반 추천보다 먼저 피클 전용 회차로 채운다(최대 2회). 못 채우면 경고만 남기고 계속한다.
-      const pickleQuota = dayPlan ? pickleDailyQuota() : 0;
-      if (dayPlan && pickleQuota > 0) {
-        const pickleHave = () => pickleScheduledOn(dayPlan.scope.targetDate) +
-          selected.filter((topic) => countsTowardPickleQuota({ title: topic.draft_title || topic.title, category: topic.category })).length;
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          const missingPickle = Math.min(pickleQuota - pickleHave(), shortCount(shortfall()));
-          if (missingPickle <= 0 || stopRequested() || !canLaunchGeneration(generation)) break;
-          const before = new Set(loadPendingTopics().map((topic) => topic.id));
-          try {
-            const result = await services.runSuggest({ [PICKLE_QUOTA_CATEGORY]: missingPickle }, [], [...avoided].slice(-200), { pickleOnly: true });
-            const ids = Array.isArray(result) ? result : result.ids;
-            const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
-              topic.status === "queued" && ids.includes(topic.id)).slice(0, missingPickle);
-            selected = [...selected, ...added];
-            counts.suggested += added.length;
-            if (!Array.isArray(result)) for (const keyword of result.rejectedKeywords ?? []) avoided.add(keyword);
-          } catch (err) {
-            logOperation({ kind: "publish", status: "warn", message: `피클 글 할당 추천 오류(${attempt}/2): ${err instanceof Error ? err.message : String(err)}` });
+      // 에이전트 글 하루 할당(topic-focus.ts — 12-10 "피클 매일 2개", 12-11 "뮤즈 1건, 피클 1건씩 강제로") — 대상 날짜에
+      // 이미 예약됐거나 이번에 고른 그 에이전트 글이 모자라면 일반 추천보다 먼저 전용 회차로 채운다(에이전트마다 최대 2회).
+      // 못 채우면 경고만 남기고 나머지는 일반 추천으로 채운다.
+      if (dayPlan) {
+        for (const { agent, perDay } of agentDailyQuotas()) {
+          const name = agentKoName(agent);
+          const have = () => agentScheduledOn(agent, dayPlan.scope.targetDate) +
+            selected.filter((topic) => countsTowardAgentQuota(agent, { title: topic.draft_title || topic.title, category: topic.category })).length;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            const missing = Math.min(perDay - have(), shortCount(shortfall()));
+            if (missing <= 0 || stopRequested() || !canLaunchGeneration(generation)) break;
+            const before = new Set(loadPendingTopics().map((topic) => topic.id));
+            try {
+              const result = await services.runSuggest({ [AGENT_QUOTA_CATEGORY]: missing }, [], [...avoided].slice(-200), { agentOnly: agent });
+              const ids = Array.isArray(result) ? result : result.ids;
+              const added = loadPendingTopics().filter((topic) => !before.has(topic.id) && !excludedIds.has(topic.id) &&
+                topic.status === "queued" && ids.includes(topic.id)).slice(0, missing);
+              selected = [...selected, ...added];
+              counts.suggested += added.length;
+              if (!Array.isArray(result)) for (const keyword of result.rejectedKeywords ?? []) avoided.add(keyword);
+            } catch (err) {
+              logOperation({ kind: "publish", status: "warn", message: `${name} 글 할당 추천 오류(${attempt}/2): ${err instanceof Error ? err.message : String(err)}` });
+            }
           }
-        }
-        const pickleFinal = pickleHave();
-        if (pickleFinal < pickleQuota) {
-          logOperation({ kind: "publish", status: "warn", message: `피클 글 할당 미달 — ${dayPlan.scope.targetDate} 피클 글 ${pickleFinal}/${pickleQuota}건(나머지는 일반 추천으로 채움)` });
+          const final = have();
+          if (final < perDay) {
+            logOperation({ kind: "publish", status: "warn", message: `${name} 글 할당 미달 — ${dayPlan.scope.targetDate} ${name} 글 ${final}/${perDay}건(나머지는 일반 추천으로 채움)` });
+          }
         }
       }
       for (let attempt = 1; attempt <= 4; attempt++) {
@@ -1163,14 +1166,14 @@ function computePrepareNeed() {
   };
 }
 
-// 대상 날짜(KST)에 이미 예약된 피클 글 수 — 하루 할당(topic-focus.ts)에서 뺀다.
-function pickleScheduledOn(targetDate: string): number {
+// 대상 날짜(KST)에 이미 예약된 그 에이전트 글 수 — 하루 할당(topic-focus.ts)에서 뺀다.
+function agentScheduledOn(agent: QuotaAgent, targetDate: string): number {
   const rows = db().prepare(
     `SELECT d.title AS title, t.keyword AS keyword, t.category AS category
      FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id JOIN topics t ON t.id = d.topic_id
      WHERE ps.status IN ('pending','processing','submitted','submitted_unverified') AND date(ps.scheduled_at, '+9 hours') = ?`
   ).all(targetDate) as { title: string; keyword: string | null; category: string }[];
-  return rows.filter((row) => countsTowardPickleQuota(row)).length;
+  return rows.filter((row) => countsTowardAgentQuota(agent, row)).length;
 }
 
 function loadPendingTopics() {
@@ -1213,7 +1216,7 @@ async function runSuggest(
   need: number | Record<string, number>,
   excludeCategories: string[] = [],
   avoidKeywords: string[] = [],
-  options: { pickleOnly?: boolean } = {}
+  options: { agentOnly?: QuotaAgent } = {}
 ): Promise<SuggestRunResult | number[]> {
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
@@ -1223,7 +1226,7 @@ async function runSuggest(
         ? { total: need, ...(excludeCategories.length ? { excludeCategories } : {}) }
         : { counts: need }),
       ...(avoidKeywords.length ? { avoidKeywords } : {}),
-      ...(options.pickleOnly ? { pickleOnly: true } : {}),
+      ...(options.agentOnly ? { agentOnly: options.agentOnly } : {}),
     }),
   });
   if (!res.ok) throw new Error(`suggest 실패: HTTP ${res.status} ${await safeText(res)}`);
@@ -1249,7 +1252,7 @@ async function runSuggest(
     kind: "publish",
     status: "progress",
     // 0개일 때 사유를 남긴다 — 종전엔 "0개 추가"만 남아 배분 교착이 며칠간 보이지 않았다(2026-09-02).
-    message: `자동 추천 완료${options.pickleOnly ? "(피클 할당)" : ""}: ${added}개 토픽 추가${trackNote}${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}${excludedNote}`,
+    message: `자동 추천 완료${options.agentOnly ? `(${agentKoName(options.agentOnly)} 할당)` : ""}: ${added}개 토픽 추가${trackNote}${added === 0 ? ` — ${suggestZeroReason(data)}` : ""}${excludedNote}`,
     // 탈락 후보의 키워드·사유·검색량 — 0건 회차를 건수만으로는 진단할 수 없었다(10-06은 캐시에서 거꾸로 복원).
     detail: {
       allocation: data.allocation ?? null,

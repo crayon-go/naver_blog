@@ -4,7 +4,7 @@
 // 대신 실제로 피드에 오르는 유형(한 가지 행동과 결과 · 오해와 반전 · 생활 장면의 질문 · 중년의 삶과 관계 ·
 // 살림의 발견 · 지금 철의 이야기)에서 고르고, 제목이 그 유형의 장치를 갖췄는지를 점수로 본다.
 
-import { focusHomefeedLines } from "./topic-focus";
+import { focusHomefeedLines, type QuotaAgent } from "./topic-focus";
 import { REFERENCE_CATEGORIES, categoryTheme } from "./anthropic";
 import type { AdvisorTrendItem, AdvisorTrendSnapshot } from "./advisor-trends";
 import { HOMEFEED_SOURCE, SEARCH_FORM_TITLE_RE, VAGUE_TITLE_RE, homefeedCategoryAngle, homefeedTitleDevices } from "./content-track";
@@ -105,8 +105,8 @@ export interface HomefeedPromptInput {
   activeSeasons: ActiveSeason[];
   homefeed: HomefeedTrendSnapshot | null;
   advisor: AdvisorTrendSnapshot | null;
-  /** 피클 전용 회차(topic-focus.ts PICKLE_DAILY_QUOTA). */
-  pickleOnly?: boolean;
+  /** 에이전트 전용 회차(topic-focus.ts 하루 할당). */
+  agentOnly?: QuotaAgent;
   now: Date;
 }
 
@@ -134,7 +134,7 @@ export function buildHomefeedPrompt(input: HomefeedPromptInput): string {
     if (theme) lines.push(`**소재 분류(출발점 예시이며 허용 목록이 아님):** ${theme.themes.map((group) => group.label).join(" / ")}`);
     const angle = homefeedCategoryAngle(category);
     if (angle) lines.push(`**홈판 각도:** ${angle}`);
-    lines.push(...focusHomefeedLines(category, undefined, { pickleOnly: input.pickleOnly }));
+    lines.push(...focusHomefeedLines(category, undefined, { agentOnly: input.agentOnly }));
   }
 
   lines.push("", "---", "## 최근 다룬 글 (같은 글 ❌, 다른 각도 ⭕)");

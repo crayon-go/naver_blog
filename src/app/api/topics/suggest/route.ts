@@ -74,7 +74,7 @@ import { runHomefeedSuggest } from "@/lib/homefeed-suggest-run";
 import { unavailableSuggestCategories } from "@/lib/suggest-categories";
 import { affiliateEnabled } from "@/lib/affiliate-setting";
 import { coupangBestPromptSection, refreshCoupangBestIfStale } from "@/lib/coupang-best";
-import { activeTopicFocus, countsTowardPickleQuota, focusSuggestLines, isAiAgentTopic } from "@/lib/topic-focus";
+import { activeTopicFocus, countsTowardAgentQuota, focusSuggestLines, isAiAgentTopic, isQuotaAgent, type QuotaAgent } from "@/lib/topic-focus";
 
 const MIN_GENERATION_PER_CATEGORY = 6;
 
@@ -98,8 +98,8 @@ interface SuggestRequest {
   // 같은 자동 운전 실행의 앞 회차에서 탈락한 키워드. 프롬프트에 알려 같은 후보를 다시 내지 않게 한다
   // (10-09 차곡이: 낮잠 시간·서큘레이터·백내장초기증상이 회차마다 다시 나와 다시 탈락).
   avoidKeywords?: string[];
-  // 피클 전용 회차(topic-focus.ts PICKLE_DAILY_QUOTA) — IT/AI 후보를 전부 피클 글로 내고 피클이 아닌 후보는 버린다.
-  pickleOnly?: boolean;
+  // 에이전트 전용 회차(topic-focus.ts 하루 할당: 피클·뮤즈) — IT/AI 후보를 전부 그 에이전트 글로 내고 아닌 후보는 버린다.
+  agentOnly?: QuotaAgent;
 }
 
 const MAX_AVOID_KEYWORDS = 200;
@@ -118,8 +118,8 @@ async function handlePOST(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "요청은 JSON 객체여야 합니다." }, { status: 400 });
   }
-  const { category, count, total, counts, excludeCategories, avoidKeywords, pickleOnly: pickleOnlyRaw } = body as SuggestRequest;
-  const pickleOnly = pickleOnlyRaw === true;
+  const { category, count, total, counts, excludeCategories, avoidKeywords, agentOnly: agentOnlyRaw } = body as SuggestRequest;
+  const agentOnly = isQuotaAgent(agentOnlyRaw) ? agentOnlyRaw : undefined;
   if ("avoidKeywords" in body) {
     const valid = Array.isArray(avoidKeywords) && avoidKeywords.length <= MAX_AVOID_KEYWORDS &&
       avoidKeywords.every((kw) => typeof kw === "string" && kw.trim().length > 0 && kw.length <= 60);
@@ -289,7 +289,7 @@ async function handlePOST(req: Request) {
       existing,
       usedKeywords: usedKeywordList([...existing, ...peerTopics]),
       avoidKeywords: avoidKeywords ?? [],
-      pickleOnly,
+      agentOnly,
       trends,
       longtailByCategory,
       discoveredByCategory,
@@ -326,9 +326,9 @@ async function handlePOST(req: Request) {
     }
 
     const parsed = parseSuggestions(text.text);
-    // 피클 전용 회차는 피클이 아닌 후보를 저장하지 않는다 — 하루 할당을 다른 글이 채우면 안 된다.
-    const suggestions = pickleOnly ? parsed.filter((s) => countsTowardPickleQuota(s)) : parsed;
-    if (suggestions.length === 0 && !(pickleOnly && parsed.length > 0)) {
+    // 에이전트 전용 회차는 그 에이전트가 아닌 후보를 저장하지 않는다 — 하루 할당을 다른 글이 채우면 안 된다.
+    const suggestions = agentOnly ? parsed.filter((s) => countsTowardAgentQuota(agentOnly, s)) : parsed;
+    if (suggestions.length === 0 && !(agentOnly && parsed.length > 0)) {
       throw new Error(`추천 결과 파싱 실패. raw: ${text.text.slice(0, 300)}`);
     }
 
@@ -873,7 +873,7 @@ interface PromptInput {
   // (10-03~09 차곡이 탈락 71건 중 37건이 다른 계정 글과 중복).
   usedKeywords: string[];
   avoidKeywords: string[];
-  pickleOnly?: boolean;
+  agentOnly?: QuotaAgent;
   trends: { items: TrendItem[] } | null;
   longtailByCategory: Record<string, string[]>;
   // 외부 검색 수요 발굴 결과(검색광고 연관키워드 + 자동완성) — 검색량·경쟁도가 붙어 있다.
@@ -985,7 +985,7 @@ function buildPrompt(input: PromptInput): string {
       lines.push(`**제목 패턴 힌트:** ${theme.autocompleteHint}`);
     }
     // 주제 집중(topic-focus.ts, 12월 AI 에이전트) — 기간 밖이면 아무것도 붙지 않는다.
-    lines.push(...focusSuggestLines(cat, undefined, { pickleOnly: input.pickleOnly }));
+    lines.push(...focusSuggestLines(cat, undefined, { agentOnly: input.agentOnly }));
     const priorityGroups = input.priorityGroupsByCategory[cat] ?? [];
     if (priorityGroups.length) {
       lines.push(
@@ -1236,7 +1236,7 @@ async function handleTrackedPOST(req: Request) {
     })(),
     (async (): Promise<{ result: HomefeedResult | null; error: string | null }> => {
       try {
-        return { result: await runHomefeedSuggest({ allocation: homefeedAllocation, avoidKeywords: body.avoidKeywords ?? [], pickleOnly: body.pickleOnly === true, now: new Date() }), error: null };
+        return { result: await runHomefeedSuggest({ allocation: homefeedAllocation, avoidKeywords: body.avoidKeywords ?? [], agentOnly: isQuotaAgent(body.agentOnly) ? body.agentOnly : undefined, now: new Date() }), error: null };
       } catch (err) {
         return { result: null, error: err instanceof Error ? err.message : String(err) };
       }

@@ -17,7 +17,7 @@ import { findNearDuplicate, normalizeForDedupe } from "./topic-dedupe";
 import { selectTopicPortfolio, type TopicStrategyResult } from "./topic-strategy";
 import { buildTopicBlueprint } from "./topic-universe";
 import { insertTopicBlueprint, loadRecentArchetypes } from "./topic-universe-store";
-import { countsTowardPickleQuota } from "./topic-focus";
+import { countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
 
 export interface HomefeedSuggestion {
   title: string;
@@ -132,8 +132,8 @@ export async function runHomefeedSuggest(input: {
   /** 카테고리별 저장할 수. 이 수를 넘겨 저장하지 않는다. */
   allocation: Readonly<Record<string, number>>;
   avoidKeywords?: readonly string[];
-  /** 피클 전용 회차 — 피클이 아닌 후보는 저장하지 않는다. */
-  pickleOnly?: boolean;
+  /** 에이전트 전용 회차 — 그 에이전트가 아닌 후보는 저장하지 않는다. */
+  agentOnly?: QuotaAgent;
   now?: Date;
   generate?: HomefeedCandidateGenerator;
 }): Promise<HomefeedPassResult> {
@@ -174,7 +174,7 @@ export async function runHomefeedSuggest(input: {
       activeSeasons,
       homefeed,
       advisor,
-      pickleOnly: input.pickleOnly,
+      agentOnly: input.agentOnly,
       now,
     }),
   });
@@ -195,8 +195,8 @@ export async function runHomefeedSuggest(input: {
       rejected.push({ title: suggestion.title, keyword: suggestion.keyword, category: suggestion.category, against: "(카테고리)", reason: `요청하지 않은 카테고리: ${suggestion.category}` });
       continue;
     }
-    if (input.pickleOnly && !countsTowardPickleQuota({ ...suggestion, category })) {
-      rejected.push({ title: suggestion.title, keyword: suggestion.keyword, category, against: "(피클 전용)", reason: "피클 전용 회차에 피클이 아닌 후보" });
+    if (input.agentOnly && !countsTowardAgentQuota(input.agentOnly, { ...suggestion, category })) {
+      rejected.push({ title: suggestion.title, keyword: suggestion.keyword, category, against: "(에이전트 전용)", reason: `${input.agentOnly} 전용 회차에 다른 후보` });
       continue;
     }
     const refusal = homefeedRejection(suggestion.title, suggestion.keyword, category);
