@@ -212,8 +212,8 @@ export function focusDraftLines(topic: { title: string; keyword?: string | null 
   ];
 }
 
-// 사용자 초대 링크(2026-12-07). 피클 글 끝에 붙인다.
-export const PICKLE_INVITE_LINKS = ["https://pickle.com/i/3V48GVJKV2P5", "https://pickle.com/i/5NWSFJW3D697"];
+// 사용자 초대 링크(2026-12-07 두 개, 12-11 세 번째 추가 — 사용자 요청). 피클 글 끝에 붙인다.
+export const PICKLE_INVITE_LINKS = ["https://pickle.com/i/3V48GVJKV2P5", "https://pickle.com/i/5NWSFJW3D697", "https://pickle.com/i/2P9DH6WZ4P4T"];
 
 /**
  * 피클 글이면 본문 끝에 초대 링크 안내를 붙인다(이미 있으면 그대로).
