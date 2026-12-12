@@ -109,5 +109,6 @@ test("agent quota: pickle 1 + muse 1 a day during the focus, one agent per post,
   assert.doesNotMatch(draft, /한국 출시는 아직/);
   assert.ok(MUSE_FACTS.some((fact) => fact.includes("주당 최대 1억 토큰")));
   const autopilot = fs.readFileSync(path.join(process.cwd(), "src/lib/autopilot.ts"), "utf8");
-  assert.ok(autopilot.indexOf("agentDailyQuotas()") > 0 && autopilot.indexOf("agentDailyQuotas()") < autopilot.indexOf("for (let attempt = 1; attempt <= 4; attempt++)"), "agent quotas run before the regular suggestion loop");
+  const quotaAt = autopilot.indexOf("(services.agentDailyQuotas ?? agentDailyQuotas)()");
+  assert.ok(quotaAt > 0 && quotaAt < autopilot.indexOf("for (let attempt = 1; attempt <= 4; attempt++)"), "agent quotas run before the regular suggestion loop");
 });

@@ -716,6 +716,8 @@ interface AutopilotServices {
   refreshAdvisorTrends?: () => Promise<{ status: string; message: string }>;
   /** 추천 직전 홈판 제목 갱신(비로그인) — 기본은 refreshHomefeedTrendsIfStale, 테스트는 생략(브라우저를 띄우지 않음). */
   refreshHomefeedTrends?: () => Promise<{ status: string; message: string }>;
+  /** 에이전트 글 하루 할당 — 기본은 topic-focus.ts(집중 기간에만, 테스트 환경에서는 꺼짐), 테스트가 주입한다. */
+  agentDailyQuotas?: () => { agent: QuotaAgent; perDay: number }[];
 }
 
 // 추천이 오류로 끝나면(Bedrock 503 등 일시 장애) 이만큼 쉬고 남은 재시도 횟수 안에서 다시 부른다.
@@ -841,10 +843,34 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       // 이미 예약됐거나 이번에 고른 그 에이전트 글이 모자라면 일반 추천보다 먼저 전용 회차로 채운다(에이전트마다 최대 2회).
       // 못 채우면 경고만 남기고 나머지는 일반 추천으로 채운다.
       if (dayPlan) {
-        for (const { agent, perDay } of agentDailyQuotas()) {
+        const quotas = (services.agentDailyQuotas ?? agentDailyQuotas)();
+        for (const { agent, perDay } of quotas) {
           const name = agentKoName(agent);
           const have = () => agentScheduledOn(agent, dayPlan.scope.targetDate) +
             selected.filter((topic) => countsTowardAgentQuota(agent, { title: topic.draft_title || topic.title, category: topic.category })).length;
+          const isQuotaPost = (topic: { title: string; draft_title?: string | null; category: string }) =>
+            quotas.some((quota) => countsTowardAgentQuota(quota.agent, { title: topic.draft_title || topic.title, category: topic.category }));
+          // ① 이미 만든 재고에 그 에이전트 글이 있으면 그것부터 쓴다.
+          // ② 재고만으로 그날 몫이 다 찼으면(12-11 22시 차곡이: 재고 10건, 할당 0/1) 할당이 아닌 재고 한 건을 이번 날에서
+          //    빼 자리를 만든다 — 뺀 글은 재고에 그대로 남아 다음 날 쓰인다.
+          while (have() < perDay && !stopRequested()) {
+            const stocked = rankedStock().find((topic) => !selected.some((picked) => picked.id === topic.id) && !excludedIds.has(topic.id) &&
+              countsTowardAgentQuota(agent, { title: topic.draft_title || topic.title, category: topic.category }));
+            if (!stocked) break;
+            if (shortCount(shortfall()) === 0) {
+              const drop = [...selected].reverse().find((topic) => !isQuotaPost(topic));
+              if (!drop) break;
+              selected = selected.filter((topic) => topic.id !== drop.id);
+            }
+            selected = [...selected, stocked];
+          }
+          if (have() < perDay && shortCount(shortfall()) === 0) {
+            const drop = [...selected].reverse().find((topic) => !isQuotaPost(topic));
+            if (drop) {
+              selected = selected.filter((topic) => topic.id !== drop.id);
+              logOperation({ kind: "publish", status: "progress", message: `${name} 글 할당 자리 — 재고 글 '${drop.draft_title || drop.title}'은 다음 날로 미룹니다` });
+            }
+          }
           for (let attempt = 1; attempt <= 2; attempt++) {
             const missing = Math.min(perDay - have(), shortCount(shortfall()));
             if (missing <= 0 || stopRequested() || !canLaunchGeneration(generation)) break;

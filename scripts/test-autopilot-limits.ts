@@ -1635,3 +1635,32 @@ test("URL backfill: a listed title that lost 1-3 leading characters matches only
   assert.equal(truncatedTitleMatch("짧은제목", [["은제목", "9"]]), undefined, "short remainder");
 });
 
+// 12-11 22시 차곡이: 재고 10건이 그날 몫을 다 채워 피클·뮤즈 할당 추천이 돌 자리가 없었다(0/1, 0/1).
+test("agent quotas still land when ordinary stock fills the day: stock agent post first, then a set-aside slot for a suggestion", async () => {
+  const ordinary = Array.from({ length: 6 }, () => ready("review_done"));
+  const muse = ready("review_done", "IT/AI");
+  db().prepare("UPDATE topics SET title = '메타 뮤즈 시작하는 법' WHERE id = ?").run(muse.id);
+  db().prepare("UPDATE drafts SET title = '메타 뮤즈 시작하는 법' WHERE id = ?").run(muse.draftId);
+  const fake = fakeAutopilot();
+  const agentCalls: unknown[] = [];
+  fake.services.agentDailyQuotas = () => [{ agent: "pickle", perDay: 1 }, { agent: "muse", perDay: 1 }];
+  const plainSuggest = fake.services.runSuggest;
+  fake.services.runSuggest = (async (need: number | Record<string, number>, exclude?: string[], avoid?: string[], options?: { agentOnly?: string }) => {
+    if (!options?.agentOnly) return plainSuggest(need, exclude, avoid);
+    agentCalls.push([need, options.agentOnly]);
+    const id = topic("queued", "IT/AI");
+    db().prepare("UPDATE topics SET title = '피클 처음 쓰는 분께' WHERE id = ?").run(id);
+    return [id];
+  }) as typeof fake.services.runSuggest;
+  await runAutopilotOnce(fake.services, now);
+  assert.deepEqual(agentCalls, [[{ "IT/AI": 1 }, "pickle"]], "muse came from stock; only pickle needed a suggestion");
+  const titles = (db().prepare(
+    "SELECT d.title FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id ORDER BY ps.id"
+  ).all() as { title: string }[]).map((row) => row.title);
+  assert.equal(titles.length, 6, "the day stays at its limit");
+  assert.ok(titles.includes("메타 뮤즈 시작하는 법"));
+  assert.equal(fake.drafts.length, 1, "the pickle topic was drafted");
+  assert.equal(statuses(ordinary.map((row) => row.id)).filter((status) => status === "review_done").length, 2, "two ordinary posts wait in stock for a later day");
+  assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '피클 글 할당 자리 — 재고 글 %'").get());
+});
+
