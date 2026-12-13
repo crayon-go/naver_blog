@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { anthropic, DRAFT_MODEL_ID, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
-import { ourBlogIds } from "./blog-identity";
+import { blogName, ourBlogIds } from "./blog-identity";
+import { formatOf, formatSystemPrompt, overhaulCategory, type ContentFormat } from "./content-formats";
+import { gatherNewsEvidence, newsEvidenceLines } from "./news-sources";
 import { analyzeDraftQuality } from "./content-quality";
 import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
 import {
@@ -67,7 +69,7 @@ interface DraftJSON {
 const WRITER_IDLE_MS = 5 * 60_000;
 
 class DraftResponseError extends Error {
-  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS" | "STREAM_IDLE", message: string) {
+  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS" | "STREAM_IDLE" | "NO_EVIDENCE", message: string) {
     super(message);
   }
 }
@@ -213,6 +215,9 @@ export function resolveDraftBlueprint(
 }
 
 async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"]): Promise<void> {
+  // 2026-12 개편 카테고리는 형식별 경로(content-formats.ts) — 생활건강용 경험 설계·제목 작업실·소제목 보정을 거치지 않는다.
+  const format = formatOf(topic.category);
+  if (format) return runFormatDraftJob(job, topic, failureStatus, format);
   const timings = {
     studioMs: null as number | null,
     writerMs: null as number | null,
@@ -525,6 +530,178 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
 }
 
 // 제목·인트로 후보 생성이 실패해 본문 작성 모델의 제목을 그대로 쓸 때도 주제를 벗어난 제목은 내보내지 않는다.
+// ── 개편 형식 초안(2026-12) ─────────────────────────────────────────────────────────────
+// 근거: 이슈·연예·스포츠·앱테크는 최신 기사(news-sources.ts), 돈·제도·사용법은 기사 + 최근 블로그 참고 글.
+// 이슈형·정보형은 근거 기사가 2건 미만이면 쓰지 않는다(지어낸 이슈 글 방지) — 자동 운전이 다른 주제로 바꾼다.
+const FORMAT_EVIDENCE: Record<ContentFormat, { max: number; days: number; minRequired: number; references: boolean }> = {
+  issue: { max: 4, days: 3, minRequired: 2, references: false },
+  info: { max: 4, days: 21, minRequired: 2, references: false },
+  money: { max: 3, days: 30, minRequired: 0, references: true },
+  apptech: { max: 3, days: 3, minRequired: 0, references: true },
+  guide: { max: 2, days: 30, minRequired: 0, references: true },
+};
+
+async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"], format: ContentFormat): Promise<void> {
+  const timings = {
+    studioMs: null as number | null, writerMs: null as number | null, connectMs: null as number | null,
+    firstTextMs: null as number | null, postprocessMs: null as number | null, writerModel: null as string | null,
+    thinkingTokens: null as number | null, stopReason: null as string | null, evidence: 0, evidenceFull: 0, references: 0,
+  };
+  job.meta.generationMetrics = timings;
+  let stage: "studioMs" | "writerMs" | "postprocessMs" | null = null;
+  let stageStartedAt = 0;
+  const conn = db();
+  const abortController = new AbortController();
+  job.meta.abort = abortController;
+  const query = topic.keyword?.trim() || topic.title.trim();
+  try {
+    stage = "studioMs";
+    stageStartedAt = performance.now();
+    const plan = FORMAT_EVIDENCE[format];
+    const evidence = await gatherNewsEvidence(query, { max: plan.max, days: plan.days }).catch(() => []);
+    timings.evidence = evidence.length;
+    timings.evidenceFull = evidence.filter((item) => item.fullText).length;
+    if (evidence.length < plan.minRequired) {
+      throw new DraftResponseError("NO_EVIDENCE", `근거 기사 부족(${evidence.length}/${plan.minRequired}) — '${query}' 최근 ${plan.days}일 기사가 모자라 쓰지 않습니다.`);
+    }
+    const references = plan.references
+      ? await fetchReferencePosts(query, [...ourBlogIds()]).catch(() => [])
+      : [];
+    timings.references = references.length;
+    timings.studioMs = performance.now() - stageStartedAt;
+    const today = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" }).format(new Date());
+    const recentTitles = (conn.prepare(
+      "SELECT d.title FROM drafts d JOIN topics t ON t.id = d.topic_id WHERE t.category = ? AND d.topic_id <> ? ORDER BY d.id DESC LIMIT 12"
+    ).all(topic.category, topic.id) as { title: string }[]).map((row) => row.title);
+    const userPrompt = [
+      `오늘: ${today}`,
+      `카테고리: ${overhaulCategory(topic.category)!.key.replace("::", " > ")}`,
+      `검색어(키워드): ${query}`,
+      `주제(제목 방향): ${topic.title}`,
+      topic.suggestion_reason ? `주제를 고른 이유: ${topic.suggestion_reason}` : "",
+      "",
+      ...newsEvidenceLines(evidence),
+      ...(evidence.length === 0 ? ["[근거 기사 없음 — 날짜·숫자·발언은 아래 참고 자료에 있는 것만 쓰고, 없으면 쓰지 않는다]", ""] : []),
+      ...referencePromptLines(references),
+      ...focusDraftLines(topic),
+      ...(recentTitles.length ? ["", "[이 카테고리 최근 글 제목 — 같은 각도·같은 제목을 피한다]", ...recentTitles.map((title) => `- ${title}`)] : []),
+      "",
+      "위 형식과 규칙으로 글을 쓰세요. 지정된 XML 태그(<title>/<tags>/<body>)로만 응답하세요.",
+    ].filter((line) => line !== undefined).join("\n");
+    stage = "writerMs";
+    stageStartedAt = performance.now();
+    const writerStartedAt = stageStartedAt;
+    const maxTokens = 40000;
+    const llmStream = anthropic().messages.stream(
+      {
+        model: DRAFT_MODEL_ID,
+        max_tokens: maxTokens,
+        system: [{ type: "text", text: formatSystemPrompt(topic.category, blogName())!, cache_control: { type: "ephemeral" } }],
+        messages: [{ role: "user", content: userPrompt }],
+      },
+      { signal: abortController.signal }
+    );
+    let outputChars = 0;
+    let lastEmit = 0;
+    llmStream.on("connect", () => { timings.connectMs ??= performance.now() - writerStartedAt; });
+    llmStream.on("text", (delta: string) => {
+      if (delta.length) timings.firstTextMs ??= performance.now() - writerStartedAt;
+      outputChars += delta.length;
+      const now = Date.now();
+      if (now - lastEmit > 200) {
+        lastEmit = now;
+        emitProgress(job, "progress", { outputTokens: Math.round(outputChars * 1.2), outputChars, elapsed: now - job.startedAt, estimatedTotal: 5000 });
+      }
+    });
+    let lastEventAt = Date.now();
+    let idleTimedOut = false;
+    llmStream.on("streamEvent", () => { lastEventAt = Date.now(); });
+    const idleWatch = setInterval(() => {
+      if (Date.now() - lastEventAt < WRITER_IDLE_MS) return;
+      idleTimedOut = true;
+      clearInterval(idleWatch);
+      llmStream.abort();
+    }, 15_000);
+    idleWatch.unref?.();
+    let message;
+    try {
+      message = await llmStream.finalMessage();
+    } catch (error) {
+      if (idleTimedOut && !abortController.signal.aborted) {
+        throw new DraftResponseError("STREAM_IDLE", `작성 모델 응답이 ${WRITER_IDLE_MS / 60_000}분간 멈춰 중단했습니다. 잠시 뒤 다시 생성해주세요.`);
+      }
+      throw error;
+    } finally {
+      clearInterval(idleWatch);
+    }
+    timings.writerMs = performance.now() - writerStartedAt;
+    Object.assign(timings, {
+      writerModel: message.model,
+      inputTokens: message.usage.input_tokens,
+      outputTokens: message.usage.output_tokens,
+      thinkingTokens: readThinkingTokens(message.usage),
+      stopReason: message.stop_reason,
+    });
+    stage = "postprocessMs";
+    stageStartedAt = performance.now();
+    if (message.stop_reason === "max_tokens") throw new DraftResponseError("MAX_TOKENS", `응답이 max_tokens 한도(${maxTokens})에 걸려 잘렸습니다.`);
+    const textBlock = message.content.find((block) => block.type === "text");
+    if (!textBlock || textBlock.type !== "text") throw new DraftResponseError("NO_TEXT_BLOCK", "Claude 응답에 텍스트 블록이 없음");
+    const parsed = extractDraftJSON(textBlock.text);
+    // 예전 정리(normalizeGeneratedMarkdown)는 맨 앞 요약 인용구를 지운다 — 새 형식은 그 인용구가 구성의 일부라 쓰지 않는다.
+    const bodyMd = parsed.body_md.replace(/\n{3,}/g, "\n\n").trim();
+    const quality = { format, evidence: timings.evidence, references: timings.references, chars: bodyMd.replace(/\s/g, "").length };
+    const replaceDrafts = conn.transaction(() => {
+      const oldDrafts = conn.prepare("SELECT id FROM drafts WHERE topic_id = ?").all(topic.id) as { id: number }[];
+      conn.prepare("DELETE FROM drafts WHERE topic_id = ?").run(topic.id);
+      const result = conn.prepare(
+        `INSERT INTO drafts (topic_id, title, body_md, tags, meta_description, tistory_category, quality_report, title_candidates, generation_choices, generated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, datetime('now'))`
+      ).run(topic.id, parsed.title, bodyMd, normalizeNaverTags(parsed.tags).join(","), parsed.meta_description, topic.category, JSON.stringify(quality));
+      conn.prepare("UPDATE topics SET status = ? WHERE id = ?").run(imageGenerationEnabled() ? "thumbnailing" : "review", topic.id);
+      return { draftId: Number(result.lastInsertRowid), oldDraftIds: oldDrafts.map((draft) => draft.id) };
+    });
+    const { draftId, oldDraftIds } = replaceDrafts.immediate();
+    for (const oldDraftId of oldDraftIds) void fs.rm(dataPath("thumbnails", String(oldDraftId)), { recursive: true, force: true }).catch(() => {});
+    timings.postprocessMs = performance.now() - stageStartedAt;
+    stage = null;
+    logOperation({
+      kind: "draft",
+      status: "success",
+      message: `초안 생성 완료: ${parsed.title}`,
+      topicId: topic.id,
+      draftId,
+      detail: { ...timings, format, elapsedMs: Date.now() - job.startedAt },
+    });
+    emitFinal(job, "done", "done", {
+      draft_id: draftId,
+      elapsed: Date.now() - job.startedAt,
+      usage: { input: message.usage.input_tokens, cache_read: message.usage.cache_read_input_tokens, cache_create: message.usage.cache_creation_input_tokens, output: message.usage.output_tokens },
+    });
+  } catch (error) {
+    if (stage) timings[stage] = performance.now() - stageStartedAt;
+    if (job.status !== "running") return;
+    const cancelled = abortController.signal.aborted || (error instanceof Error && error.name === "AbortError");
+    const failure = safeDraftFailure(error,
+      stage === "studioMs" ? "prep" : stage === "writerMs" ? "writer" : stage === "postprocessMs" ? "postprocess" : "prep",
+      cancelled);
+    try {
+      conn.prepare("UPDATE topics SET status = ? WHERE id = ?").run(failureStatus, topic.id);
+      logOperation({
+        kind: "draft",
+        status: cancelled ? "cancelled" : "failed",
+        message: `초안 생성 ${cancelled ? "취소" : "실패"}: ${topic.title}`,
+        topicId: topic.id,
+        detail: { ...timings, format, elapsedMs: Date.now() - job.startedAt, ...failure },
+      });
+    } catch {
+      // 로깅 실패가 job 종료 이벤트를 막지 않게 한다.
+    }
+    if (cancelled) emitFinal(job, "cancelled", "cancelled", { message: failure.error });
+    else emitFinal(job, "error", "error", { message: failure.error });
+  }
+}
+
 export function onTopicWriterTitle(writerTitle: string, context: ContentStudioContext): string {
   const [scored] = scoreTitleCandidates([{ id: "writer", text: writerTitle, archetype: context.assignedTitleArchetype }], context);
   return scored.offTopic && context.topicTitle?.trim() ? context.topicTitle.replace(/\s+/g, " ").trim() : writerTitle;

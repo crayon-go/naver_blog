@@ -7,6 +7,7 @@
 // 이 파일은 화면(클라이언트)도 쓰는 순수 함수만 둔다. DB를 읽는 쪽은 content-track-store.ts.
 
 import { focusWeight } from "./topic-focus";
+import { formatOf } from "./content-formats";
 
 export type ContentTrack = "search" | "homefeed";
 
@@ -58,7 +59,8 @@ export const NO_AFFILIATE_CATEGORIES: readonly string[] = ["IT/AI", "경제/재�
 export const NO_CHECKLIST_CARD_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
 
 export function categoryUsesChecklistCard(category?: string | null): boolean {
-  return !category || !NO_CHECKLIST_CARD_CATEGORIES.includes(category);
+  // 12-13 개편 카테고리(content-formats.ts)도 카드 없이 그 소제목에 그림을 둔다.
+  return !category || (!NO_CHECKLIST_CARD_CATEGORIES.includes(category) && !formatOf(category));
 }
 
 export function categoryAllowsAffiliate(category?: string | null): boolean {

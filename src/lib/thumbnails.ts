@@ -17,6 +17,7 @@ import OpenAI from "openai";
 import type { ImagesResponse } from "openai/resources/images";
 import { imageGatewayClient, redactKey, resolveImageGatewayConfig, type ImageGatewayConfig } from "./image-gateway";
 import { dataPath } from "./data-path";
+import { formatOf } from "./content-formats";
 
 const FETCH_TIMEOUT = 30_000;
 // 대체 배포: 보통 30~60초/장. 안전 여유 2분.
@@ -203,7 +204,21 @@ export async function generateOneImage(
 export const INFOGRAPHIC_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
 
 export function isInfographicCategory(category: string): boolean {
-  return INFOGRAPHIC_CATEGORIES.includes(category);
+  // 12-13 개편 카테고리 17개도 전부 인포그래픽(사용자: 이미지 스타일까지 카테고리 성격에 맞게 새로).
+  return INFOGRAPHIC_CATEGORIES.includes(category) || Boolean(formatOf(category));
+}
+
+function topOf(category: string): string {
+  return category.split("::")[0];
+}
+
+/** 지시문 첫 줄의 분야 이름. */
+function infographicField(category: string): string {
+  const top = topOf(category);
+  const sub = category.includes("::") ? category.split("::")[1] : "";
+  if (top === "IT/AI" || top === "IT·AI") return "IT·AI 사용법";
+  if (top === "경제/재테크") return "생활 재테크";
+  return sub ? `${top.replace("·", " ")} — ${sub}` : top;
 }
 
 // 블로그마다 색만 다르게(구성은 같다) — 같은 날 세 블로그 표지가 똑같아 보이지 않게.
@@ -214,7 +229,44 @@ function infographicPalette(accountKey: string | null): string {
 }
 
 function infographicSubject(category: string): string[] {
-  return category === "IT/AI"
+  const top = topOf(category);
+  // 실존 인물·구단·방송사를 그림으로 흉내 내면 초상권·상표 문제가 된다 — 연예·스포츠·이슈는 사물·기호·익명 캐릭터로만.
+  if (top === "연예·방송") {
+    return [
+      "- 소재: TV·스마트폰 화면 카드(화면 속은 회색 줄), 클래퍼보드, 마이크, 무대 조명, 별·하트 아이콘, 달력(공개일), 인물 관계를 잇는 점선 카드(얼굴 대신 빈 원 아이콘).",
+      "- 실제 연예인·배우·출연자의 얼굴·머리 모양·옷차림을 닮게 그리지 않는다. 사람이 필요하면 특징 없는 익명 만화 캐릭터(뒷모습·옆모습) 한두 명만. 방송사·OTT 로고와 포스터를 흉내 내지 않는다.",
+    ];
+  }
+  if (top === "스포츠") {
+    return [
+      "- 소재: 야구공·배트·글러브 또는 축구공·골대, 경기장 실루엣, 숫자 없는 점수판, 계약서·사인 펜, 화살표로 잇는 이적 흐름, 트로피·메달 아이콘.",
+      "- 실제 선수 얼굴·등번호·이름, 실제 구단 로고·엠블럼·유니폼 색 조합을 그리지 않는다. 사람은 특징 없는 익명 만화 선수(뒷모습·실루엣)만.",
+    ];
+  }
+  if (top === "이슈·뉴스") {
+    return category.endsWith("정부지원금")
+      ? [
+          "- 소재: 신청서·서류 카드, 통장, 달력(신청 기간), 계산기, 체크 표시, 휴대폰으로 조회하는 손, 동전 몇 개.",
+          "- 정부·기관 로고와 실제 사이트 화면을 흉내 내지 않는다. 돈다발·금괴는 그리지 않는다.",
+        ]
+      : [
+          "- 소재: 신문·뉴스 카드(글자 대신 회색 줄), 날짜가 이어지는 타임라인, 말풍선 두 개(서로 다른 입장), 돋보기, 달력, 물음표·느낌표 아이콘.",
+          "- 실제 정치인·사건 관련 인물의 얼굴, 정당 상징·색, 국기, 시위·사고 현장, 피·무기·시신을 그리지 않는다. 한쪽 입장을 띄우는 상징을 쓰지 않는다.",
+        ];
+  }
+  if (top === "자기계발") {
+    return [
+      "- 소재: 책·노트·연필, 달력(시험 일정), 체크리스트 카드, 노트북, 작은 화분, 계단·상승 화살표, 저금통(부업).",
+      "- 실제 시험 기관·플랫폼 로고를 흉내 내지 않는다. 돈다발·고급차처럼 수익을 과장하는 그림은 그리지 않는다.",
+    ];
+  }
+  if (top === "경제·재테크" && /코인|주식/.test(category)) {
+    return [
+      "- 소재: 글자 없는 둥근 금색 동전, 막대·꺾은선 모양의 흐름(숫자 없음), 휴대폰 시세 화면 카드(회색 줄), 돋보기, 달력, 저울(위험과 기회).",
+      "- 실제 코인·거래소·증권사 로고, 특정 종목 이름, 돈다발·로켓·달처럼 급등을 부추기는 그림은 그리지 않는다.",
+    ];
+  }
+  return top === "IT/AI" || top === "IT·AI"
     ? [
         "- 소재: 스마트폰·노트북 화면 카드, 채팅 말풍선, 설정 스위치, 체크 표시, 돋보기, 전구, 톱니바퀴, 시계 같은 선 아이콘.",
         "- AI·AI 에이전트는 둥근 말풍선 아이콘이나 작고 귀여운 평면 로봇 아이콘으로 나타낸다(장면의 보조 요소로만, 크게 그리지 않는다).",
@@ -248,7 +300,7 @@ export function buildInfographicCoverPrompt(ctx: ImageContext, copy: { lines: re
   const lines = [first, second].filter(Boolean);
   const accent = copy.accent.trim();
   return [
-    `한국어 블로그의 대표 썸네일로 쓸 정사각형 인포그래픽 일러스트를 만들어줘. 분야: ${ctx.category === "IT/AI" ? "IT·AI 사용법" : "생활 재테크"}.`,
+    `한국어 블로그의 대표 썸네일로 쓸 정사각형 인포그래픽 일러스트를 만들어줘. 분야: ${infographicField(ctx.category)}.`,
     `글 주제(그림 내용 참고용, 이 문장은 그림에 쓰지 않는다): ${ctx.title}`,
     ctx.bodySummary ? `본문 요약(참고용): ${compactPromptText(ctx.bodySummary, 260)}` : "",
     ``,
@@ -283,7 +335,7 @@ export function buildInfographicBodyPrompt(ctx: ImageContext, heading: string, s
     "체크리스트 메모장 카드와 옆의 만화 캐릭터 한 명",
   ];
   return [
-    `한국어 블로그 본문에 들어갈 정사각형 인포그래픽 일러스트를 만들어줘. 분야: ${ctx.category === "IT/AI" ? "IT·AI 사용법" : "생활 재테크"}.`,
+    `한국어 블로그 본문에 들어갈 정사각형 인포그래픽 일러스트를 만들어줘. 분야: ${infographicField(ctx.category)}.`,
     `글 주제(참고용, 그림에 쓰지 않는다): ${ctx.title}`,
     `이 그림이 들어갈 소제목(참고용): ${heading}`,
     section ? `소제목 내용 요약(참고용): ${section}` : "",
@@ -315,7 +367,7 @@ function isSafetyRejection(e: unknown): boolean {
 export function buildSafeFallbackPrompt(ctx: ImageContext, heading?: string, copy?: { lines: readonly string[]; accent: string }): string {
   // 인포그래픽 카테고리는 제목·요약을 뺀 같은 일러스트 지시문으로(대표 이미지는 두 줄 제목만 남긴다).
   if (isInfographicCategory(ctx.category)) {
-    const neutral = { ...ctx, title: ctx.category === "IT/AI" ? "스마트폰 앱 사용법" : "생활비 정리", bodySummary: "" };
+    const neutral = { ...ctx, title: infographicField(ctx.category), bodySummary: "" };
     return heading === undefined && copy ? buildInfographicCoverPrompt(neutral, copy) : buildInfographicBodyPrompt(neutral, heading ?? "");
   }
   const field = ctx.category.split("::").pop() ?? ctx.category;
