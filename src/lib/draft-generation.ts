@@ -16,7 +16,7 @@ import { db } from "./db";
 import { editorialDraftBrief } from "./editorial-focus";
 import { imageGenerationEnabled } from "./image-mode";
 import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
-import { activeTopicFocus, appendPickleInvite, focusDraftLines, isAiAgentTopic } from "./topic-focus";
+import { activeTopicFocus, focusDraftLines, isAiAgentTopic } from "./topic-focus";
 import { affiliateEnabled } from "./affiliate-setting";
 import { fetchReferencePosts, referencePromptLines } from "./reference-posts";
 import { fetchRelatedQueries } from "./related-queries";
@@ -424,8 +424,8 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     const headingRepair = sectionPlan
       ? repairSectionHeadings(introBodyMd, sectionPlan, sectionTopicWords(topic), { requireTopical: track !== "homefeed" })
       : { bodyMd: introBodyMd, repaired: [] };
-    // 피클 글은 끝에 사용자 초대 링크와 이해관계 안내를 붙인다(topic-focus.ts, 집중 기간에만).
-    const bodyMd = appendPickleInvite(headingRepair.bodyMd, { title: finalTitle, keyword: topic.keyword });
+    // 피클 초대 링크는 12-13 사용자 지시로 붙이지 않는다.
+    const bodyMd = headingRepair.bodyMd;
     const quality = analyzeDraftQuality({
       title: finalTitle,
       keyword: topic.keyword,

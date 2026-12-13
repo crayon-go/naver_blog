@@ -3,10 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import {
-  AI_AGENT_FOCUS, PICKLE_INVITE_LINKS, activeTopicFocus, appendPickleInvite, focusDraftLines, focusHomefeedLines,
+  AI_AGENT_FOCUS, activeTopicFocus, focusDraftLines, focusHomefeedLines,
   MUSE_FACTS, agentDailyQuotas, countsTowardAgentQuota, focusSuggestLines, focusWeight, isAiAgentTopic, isPickleTopic, primaryQuotaAgent,
 } from "../src/lib/topic-focus";
-import { mdToHtml } from "../src/lib/markdown";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
 
 // 2026-12-07 사용자 요청: 12월은 AI 에이전트(피클 중심) 집중, 피클 글 끝에 초대 링크.
@@ -47,26 +46,17 @@ test("prompts: focus lines only in the focus categories and period; drafts get f
   assert.match(draft, /몇 번 써 보니/, "light first-hand use is allowed (12-07)");
   assert.match(draft, /월 00만 원 번다\?!/, "vague money hook titles are allowed (12-07)");
   assert.match(draft, /본문에 확정 금액/, "but the body does not state a fixed amount");
-  assert.match(draft, /초대 링크·초대 코드는 본문에 쓰지 않습니다/);
+  assert.match(draft, /초대 링크·초대 코드·초대장 주소는 쓰지 않습니다/);
   assert.deepEqual(focusDraftLines({ title: "겨울 결로 막는 법" }, IN), []);
 });
 
-test("Pickle posts end with both invite links and a short note, once", () => {
-  const body = "## 마무리\n\n오늘은 여기까지예요.";
-  const withInvite = appendPickleInvite(body, { title: "피클 처음 설정하는 법", keyword: "피클 설정" }, IN);
-  for (const link of PICKLE_INVITE_LINKS) assert.ok(withInvite.includes(`[${link}](${link})`), link);
-  assert.doesNotMatch(withInvite, /저에게도|혜택/, "no inviter-benefit sentence (12-07 user decision)");
-  assert.match(withInvite, /아래 초대 링크로 시작하시면 돼요/);
-  assert.match(withInvite, /만 18세 이상/);
-  assert.ok(withInvite.trimEnd().endsWith("않을 수 있어요."), "the notice is the last line");
-  assert.equal(appendPickleInvite(withInvite, { title: "피클 처음 설정하는 법" }, IN), withInvite, "not appended twice");
-  assert.equal(appendPickleInvite(body, { title: "키링 AI 비서 쓰는 법" }, IN), body, "only Pickle posts");
-  const pickleBody = "## 1. 전화\n\n피클에게 맡기면 돼요.\n\n## 마무리\n\n피클 한도는 새벽 4시에 초기화돼요.";
-  assert.ok(appendPickleInvite(pickleBody, { title: "전화하기 싫은 일, 이제 AI가 대신" }, IN).includes(PICKLE_INVITE_LINKS[0]), "a body about Pickle counts even without the name in the title");
-  assert.equal(appendPickleInvite("## 마무리\n\n피클 한 번 언급", { title: "AI 비서 고르는 기준" }, IN), "## 마무리\n\n피클 한 번 언급", "a single passing mention does not");
-  assert.equal(appendPickleInvite(body, { title: "피클 처음 설정하는 법" }, OUT), body, "not after the focus");
-  const html = mdToHtml(withInvite);
-  for (const link of PICKLE_INVITE_LINKS) assert.ok(html.includes(`<a href="${link}">${link}</a>`), "rendered as a real link");
+// 12-13 사용자 지시: 피클 초대 링크를 뺐다 — 글을 만드는 어디에도 초대 링크가 붙지 않는다.
+test("no Pickle invite links anywhere in generation", () => {
+  const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "utf8");
+  for (const file of ["src/lib/topic-focus.ts", "src/lib/draft-generation.ts"]) {
+    assert.doesNotMatch(read(file), /pickle\.com\/i\//, file);
+  }
+  assert.doesNotMatch(read("src/lib/draft-generation.ts"), /appendPickleInvite/);
 });
 
 test("a Pickle series is not blocked as duplicates, but the same sub-topic still is", () => {
@@ -84,7 +74,6 @@ test("the focus is wired into weights, both suggestion prompts, and drafts", () 
   assert.match(read("src/lib/homefeed-suggest.ts"), /lines\.push\(\.\.\.focusHomefeedLines\(category, undefined, \{ agentOnly: input\.agentOnly \}\)\);/);
   const draft = read("src/lib/draft-generation.ts");
   assert.match(draft, /REFERENCE_CATEGORIES\.includes\(topic\.category\) \|\| agentFocus/);
-  assert.match(draft, /appendPickleInvite\(headingRepair\.bodyMd, \{ title: finalTitle, keyword: topic\.keyword \}\)/);
 });
 
 test("agent quota: pickle 1 + muse 1 a day during the focus, one agent per post, agent-only prompt replaces the IT/AI lines", () => {
