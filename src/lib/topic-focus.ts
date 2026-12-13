@@ -56,10 +56,8 @@ export function isPickleTopic(input: { title?: string | null; keyword?: string |
 export type QuotaAgent = "pickle" | "muse";
 export const AGENT_QUOTA_CATEGORY = "IT/AI";
 
-const AGENT_QUOTAS: readonly { agent: QuotaAgent; perDay: number }[] = [
-  { agent: "pickle", perDay: 1 },
-  { agent: "muse", perDay: 1 },
-];
+// 12-13 사용자 지시("피클 뮤즈 할당은 빼자")로 하루 할당은 없앴다 — 전용 추천 경로(agentOnly)는 남겨 두되 쓰지 않는다.
+const AGENT_QUOTAS: readonly { agent: QuotaAgent; perDay: number }[] = [];
 
 const AGENT_NAMES: Record<QuotaAgent, { ko: string; label: string; re: RegExp }> = {
   pickle: { ko: "피클", label: "피클(Pickle)", re: /피클|pickle/i },

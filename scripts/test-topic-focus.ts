@@ -76,10 +76,10 @@ test("the focus is wired into weights, both suggestion prompts, and drafts", () 
   assert.match(draft, /REFERENCE_CATEGORIES\.includes\(topic\.category\) \|\| agentFocus/);
 });
 
-test("agent quota: pickle 1 + muse 1 a day during the focus, one agent per post, agent-only prompt replaces the IT/AI lines", () => {
+test("agent quota is off (12-13); agent-only prompt and counting still work, one agent per post, agent-only prompt replaces the IT/AI lines", () => {
   const during = new Date("2026-12-15T00:00:00+09:00");
   const after = new Date("2027-01-02T00:00:00+09:00");
-  assert.deepEqual(agentDailyQuotas(during), [{ agent: "pickle", perDay: 1 }, { agent: "muse", perDay: 1 }]);
+  assert.deepEqual(agentDailyQuotas(during), [], "12-13: no daily agent quota");
   assert.deepEqual(agentDailyQuotas(after), []);
   assert.equal(countsTowardAgentQuota("pickle", { title: "피클 처음 쓰는 분께", category: "IT/AI" }), true);
   assert.equal(countsTowardAgentQuota("pickle", { title: "피클한테 맡겼더니 매달 00만 원 아꼈다?!", category: "경제/재테크" }), true);
