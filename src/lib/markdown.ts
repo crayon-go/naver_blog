@@ -522,7 +522,7 @@ export function mdToHtml(md: string, options: { layout?: MarkdownLayout } = {}):
       if (level === 1) {
         out.push(`<h1 style="${H1_STYLE}">${text}</h1>`);
       } else if (level === 2 && news) {
-        out.push(`<div style="${H2_NEWS_BOX_STYLE}"><h2 style="${H2_NEWS_TEXT_STYLE}">${text}</h2></div>`);
+        out.push(`<div style="${H2_NEWS_BOX_STYLE}"><h2 style="${H2_NEWS_TEXT_STYLE}"><b style="font-weight:bold;">${text}</b></h2></div>`);
       } else if (level === 2) {
         // 인용 박스형 소제목: div 래퍼 + 안쪽 h2 텍스트.
         out.push(

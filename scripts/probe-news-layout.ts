@@ -31,7 +31,18 @@ async function inspect(page: Page) {
     return { order: comps.join(" "), counts, align, quoteText: quote?.innerText.slice(0, 160) ?? null, firstPara: paras[0]?.innerText.slice(0, 80) };
   });
   console.log(JSON.stringify(report, null, 1));
-  await page.screenshot({ path: "/tmp/hf/probe-news-layout.png", fullPage: true }).catch(() => {});
+  // 발행 패널을 닫고 맨 위로 올려 글머리(인용구)·첫 표가 보이게 찍는다.
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll<HTMLElement>("*")) if (el.scrollTop > 0) el.scrollTop = 0;
+    window.scrollTo(0, 0);
+  });
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: "/tmp/hf/probe-news-top.png" }).catch(() => {});
+  const table = page.locator(".se-component.se-table").last();
+  await table.scrollIntoViewIfNeeded().catch(() => {});
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: "/tmp/hf/probe-news-table.png" }).catch(() => {});
 }
 
 async function main() {
