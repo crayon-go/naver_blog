@@ -11,6 +11,7 @@ import { requireBlogId } from "../src/lib/blog-identity";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import { publishToNaver } from "../src/lib/naver-publisher";
 import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
+import { db } from "../src/lib/db";
 
 const arg = (name: string) => { const at = process.argv.indexOf(name); return at > 0 ? process.argv[at + 1] : undefined; };
 
@@ -49,13 +50,26 @@ async function main() {
   const key = arg("--account");
   const account = listAccounts().find((item) => item.key === key);
   if (!account) throw new Error("--account <key> 필수");
-  const sample = arg("--sample") ?? "money";
-  const raw = fs.readFileSync(path.join(process.cwd(), "data", "overhaul-samples", `${sample}.md`), "utf8");
-  const title = raw.match(/^# (.+)$/m)?.[1] ?? "시험";
-  const body = raw.split("\n---\n\n").slice(1).join("\n---\n\n").trim();
+  const draftId = Number(arg("--draft") ?? 0);
   await runWithAccount(account, () => withNaverCliLock("probe-news-layout", "개편 형식 점검(발행 안 함)", async () => {
-    const blocks = buildBodyBlocks(body, null, false, [], "card", null, null, "news")!;
-    const category = resolveNaverCategoryNo("이슈·뉴스::정부지원금");
+    let title: string;
+    let body: string;
+    let payload: string | null = null;
+    let categoryKey = "이슈·뉴스::정부지원금";
+    if (draftId) {
+      // DB의 실제 초안과 그림으로(--draft <id>).
+      const row = db().prepare(
+        "SELECT d.title, d.body_md, t.category, (SELECT payload FROM draft_body_images WHERE draft_id = d.id) AS payload FROM drafts d JOIN topics t ON t.id = d.topic_id WHERE d.id = ?"
+      ).get(draftId) as { title: string; body_md: string; category: string; payload: string | null };
+      ({ title, body_md: body, category: categoryKey, payload } = row);
+    } else {
+      const sample = arg("--sample") ?? "money";
+      const raw = fs.readFileSync(path.join(process.cwd(), "data", "overhaul-samples", `${sample}.md`), "utf8");
+      title = raw.match(/^# (.+)$/m)?.[1] ?? "시험";
+      body = raw.split("\n---\n\n").slice(1).join("\n---\n\n").trim();
+    }
+    const blocks = buildBodyBlocks(body, payload, Boolean(payload), [], "card", null, null, "news")!;
+    const category = resolveNaverCategoryNo(categoryKey);
     const result = await publishToNaver({
       blogId: requireBlogId(),
       title,

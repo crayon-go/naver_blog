@@ -295,8 +295,17 @@ const INFOGRAPHIC_COMMON = [
 ];
 
 /** 대표 이미지 — 큰 두 줄 제목(AI가 그림) + 아래 일러스트. copy는 thumbnail-copy.ts의 두 줄. */
+// 표지 문구를 줄이다 '조건과'처럼 뒤를 잇는 조사에서 끊기면 그대로 그려진다(12-13 국민취업지원제도 표지) — 떼어 낸다.
+// 세 글자 이상 낱말 끝의 과·와·및·의·을·를·에·로만 뗀다('결과'·'사과' 같은 두 글자 낱말은 그대로).
+export function trimDanglingParticle(line: string): string {
+  const words = line.trim().split(/\s+/);
+  const last = words[words.length - 1] ?? "";
+  if ([...last].length >= 3 && /(?:과|와|및|의|을|를|에|로)$/.test(last)) words[words.length - 1] = last.slice(0, -1);
+  return words.join(" ");
+}
+
 export function buildInfographicCoverPrompt(ctx: ImageContext, copy: { lines: readonly string[]; accent: string }, accountKey: string | null = currentAccountKeyOrNull()): string {
-  const [first = "", second = ""] = copy.lines.map((line) => line.trim());
+  const [first = "", second = ""] = copy.lines.map((line) => trimDanglingParticle(line));
   const lines = [first, second].filter(Boolean);
   const accent = copy.accent.trim();
   return [
