@@ -45,6 +45,17 @@ const H3_STYLE =
 // line-height 1.9로 상향, 마진 16px (사용자 피드백: 엔터 더 많이).
 // 가운데 정렬 — 벤치마크 상위 건강 블로그가 본문을 가운데 정렬한다.
 const P_STYLE = "margin:0 0 16px;line-height:1.9;color:#1f2937;text-align:center;";
+// 개편 형식(content-formats.ts, 2026-12) — 왼쪽 정렬 문단형. 상위 글 153편 실측: 가운데 정렬 거의 없음, 줄 30~50자,
+// 강제 줄바꿈 없음. 문단 안 문장은 이어 쓰고(<br> 없음) 문단 사이에만 빈 줄.
+const P_NEWS_STYLE = "margin:0 0 16px;line-height:1.85;color:#1f2937;text-align:left;";
+const H2_NEWS_BOX_STYLE = "border-left:4px solid #334155;padding:4px 0 4px 14px;margin:34px 0 14px;";
+const H2_NEWS_TEXT_STYLE = "font-size:20px;font-weight:800;line-height:1.4;color:#0f172a;margin:0;";
+const BLOCKQUOTE_NEWS_STYLE =
+  "border-left:4px solid #475569;background:#f8fafc;padding:14px 18px;margin:18px 0;color:#1e293b;line-height:1.8;text-align:left;";
+const HR_NEWS_HTML = '<hr style="border:0;border-top:1px solid #e2e8f0;margin:28px 0;">';
+
+export type MarkdownLayout = "classic" | "news";
+
 // 단락 사이 시각적 공백을 강제하기 위한 spacer. 두 칸짜리(약 2배 줄높이)로 가독성 ↑.
 const SPACER_HTML = '<p style="margin:0;line-height:1.6;">&nbsp;</p>';
 // 빈 줄 하나(에디터에 빈 문단으로 남는다).
@@ -392,7 +403,8 @@ function normalizeSentence(s: string): string {
     .trim();
 }
 
-export function mdToHtml(md: string): string {
+export function mdToHtml(md: string, options: { layout?: MarkdownLayout } = {}): string {
+  const news = options.layout === "news";
   const lines = md.split("\n");
   const out: string[] = [];
   let inCode = false;
@@ -418,7 +430,10 @@ export function mdToHtml(md: string): string {
   function flushPara() {
     if (paraBuf.length === 0) return;
     const merged = paraBuf.join(" ").trim();
-    if (merged) {
+    if (merged && news) {
+      out.push(`<p style="${P_NEWS_STYLE}">${inlineFormat(merged)}</p>`);
+      out.push(SPACER_HTML);
+    } else if (merged) {
       // 네이버 모바일 가독성: 한 단락을 문장 단위로 쪼개 <br>로 줄바꿈.
       // (벤치마크 상위 건강 블로그는 "한 문장 = 한 줄" 구조)
       const lineHtml = splitForNaver(merged)
@@ -506,6 +521,8 @@ export function mdToHtml(md: string): string {
       const text = inlineFormat(heading[2]);
       if (level === 1) {
         out.push(`<h1 style="${H1_STYLE}">${text}</h1>`);
+      } else if (level === 2 && news) {
+        out.push(`<div style="${H2_NEWS_BOX_STYLE}"><h2 style="${H2_NEWS_TEXT_STYLE}">${text}</h2></div>`);
       } else if (level === 2) {
         // 인용 박스형 소제목: div 래퍼 + 안쪽 h2 텍스트.
         out.push(
@@ -555,6 +572,30 @@ export function mdToHtml(md: string): string {
         listType = "ol";
       }
       out.push(`<li style="margin:4px 0;">${inlineFormat(ol[1])}</li>`);
+      continue;
+    }
+
+    // 개편 형식: 구분선 '---'과 여러 줄 인용구('> ' 연속 줄 → 한 상자, 줄마다 <br>).
+    if (news && /^-{3,}$/.test(line.trim())) {
+      flushPara();
+      closeList();
+      out.push(HR_NEWS_HTML);
+      continue;
+    }
+    if (news && (line.startsWith("> ") || line === ">")) {
+      flushPara();
+      closeList();
+      const quoted: string[] = [];
+      while (i < lines.length && (lines[i].startsWith("> ") || lines[i].trimEnd() === ">")) {
+        const text = lines[i].replace(/^>\s?/, "").trim();
+        if (text) quoted.push(inlineFormat(text.replace(/^[-*]\s+/, "· ")));
+        i++;
+      }
+      i--;
+      if (quoted.length) {
+        out.push(`<blockquote style="${BLOCKQUOTE_NEWS_STYLE}">${quoted.join("<br>")}</blockquote>`);
+        out.push(SPACER_HTML);
+      }
       continue;
     }
 

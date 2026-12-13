@@ -103,6 +103,8 @@ export interface NaverPublishInput {
   // 관련글 카드 위에 넣을 안내 한 줄("함께 보면 좋은 글"). 주소·카드만 덩그러니 나오지 않게(2026-11-19). 없으면 생략.
   relatedIntro?: string;
   // 글 맨 마지막 한 줄(관련글 링크보다 뒤). 대가성 문구는 11-05부터 글 맨 위 블록이라(naver-worker) 지금은 쓰지 않는다.
+  // 본문 모양 — 'news'(2026-12 개편 형식)면 본문 가운데 정렬을 걸지 않는다(문단 style의 왼쪽 정렬을 그대로 둔다).
+  layout?: "classic" | "news";
   closingNote?: string;
   // 쇼핑 상품 카드(쿠팡파트너스 단축 URL) — 본문을 다 붙여 넣은 뒤 소개 문장(lead) 바로 아래에 주소를 쳐서 카드로 바꾼다.
   affiliateCards?: { lead: string; url: string }[];
@@ -200,8 +202,10 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     step("fill-title");
     await fillTitle(page, input.title);
 
-    step("set-body-align-center");
-    await setEditorAlignCenter(page);
+    if (input.layout !== "news") {
+      step("set-body-align-center");
+      await setEditorAlignCenter(page);
+    }
 
     step("fill-body");
     if (input.bodyBlocks && input.bodyBlocks.length > 0) {

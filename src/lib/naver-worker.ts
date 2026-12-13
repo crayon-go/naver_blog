@@ -13,7 +13,8 @@ import { db } from "./db";
 import { blogName, blogSignature, requireBlogId } from "./blog-identity";
 import { prepareChecklistCard } from "./checklist-card";
 import { currentAccountKeyOrNull } from "./account-context";
-import { BLANK_LINE_HTML, bodyImageHeadings, extractBodyHeadings, hookToHtml, mdToHtml, splitBodyByHeadings } from "./markdown";
+import { BLANK_LINE_HTML, bodyImageHeadings, extractBodyHeadings, hookToHtml, mdToHtml, splitBodyByHeadings, type MarkdownLayout } from "./markdown";
+import { formatOf } from "./content-formats";
 import { resolveNaverCategoryNo } from "./naver-categories";
 import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-publisher";
 import type { BodyImagesPayload } from "./db";
@@ -270,7 +271,9 @@ export async function runScheduledRegistrations(
       const relatedUrls = relatedPicks.map((p) => p.url);
       const usedDraftIds = relatedPicks.map((p) => p.draftId);
       const bodyMd = it.draft_body_md ?? "";
-      const html = mdToHtml(bodyMd);
+      // 개편 카테고리(content-formats.ts) 글은 새 모양(왼쪽 정렬 문단형).
+      const layout: MarkdownLayout = formatOf(it.topic_category) ? "news" : "classic";
+      const html = mdToHtml(bodyMd, { layout });
       const tags = parseNaverTags(it.draft_tags);
       const productSlots = usesProductSlots(trackOfSource(it.topic_source), affiliateOn, it.topic_category);
       const prepared = productSlots ? affiliate?.get(it.draft_id) : undefined;
@@ -311,7 +314,7 @@ export async function runScheduledRegistrations(
           bannerPath = null; // 마지막 시도는 가장 단순한 방식(글자 링크·글자 문구)
         }
         const cardPicks = picks?.filter((pick) => modeOf(pick) === "card") ?? [];
-        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath);
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath, layout);
         const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
         // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
         const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
@@ -337,6 +340,7 @@ export async function runScheduledRegistrations(
             leads: picks?.map((pick) => pick.lead),
           },
           visibility: "전체공개",
+          layout,
           mode: "reserve",
           scheduledAt: new Date(it.scheduled_at),
           headed: options.headed ?? false,
@@ -558,7 +562,9 @@ export function buildBodyBlocks(
   checklistCard: { sectionIndex: number; filePath: string } | null = null,
   // 대가성 문구 배너 이미지 경로. 주면 문구를 글자 대신 이 이미지로 글 맨 위에 넣는다(표지가 있을 때만 —
   // 표지가 없으면 배너가 대표 이미지가 되므로 글자 문구로 넣는다).
-  disclosureBannerPath: string | null = null
+  disclosureBannerPath: string | null = null,
+  // 개편 형식(content-formats.ts) 글은 'news' — 왼쪽 정렬 문단형, 스티커·인사말·후킹 글머리 없음.
+  layout: MarkdownLayout = "classic"
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -589,6 +595,14 @@ export function buildBodyBlocks(
   const closingSections = new Set(
     extractBodyHeadings(bodyMd).filter((heading) => heading.isClosing).map((heading) => heading.sectionIndex)
   );
+  if (layout === "news") {
+    // 글머리(첫 문단 + 핵심 요약 인용구) → 대표 이미지 → 소제목마다 본문 → 그 소제목 그림. 마무리에는 그림 없음.
+    // 상품·체크리스트 카드·스티커는 쓰지 않는다(12-13 개편: 쿠팡 전면 중단, 스티커·이모티콘 없음).
+    return blocks.map((b) => {
+      const img = b.sectionIndex === -1 ? repPath : closingSections.has(b.sectionIndex) ? undefined : bySection.get(b.sectionIndex);
+      return { html: mdToHtml(b.md, { layout: "news" }), after: img ? [{ type: "image" as const, filePath: img }] : undefined };
+    });
+  }
   // 본문 섹션(sectionIndex>=0) 인덱스 목록 — 중간 스티커 위치 계산용. 마무리는 제외.
   const bodyIdx = blocks
     .filter((b) => b.sectionIndex >= 0 && !closingSections.has(b.sectionIndex))
