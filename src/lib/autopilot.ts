@@ -23,6 +23,8 @@
 
 import { Agent as UndiciAgent } from "undici";
 import { db, getSettings, setSetting } from "./db";
+import { issueShare, overhaulEnabled } from "./overhaul-setting";
+import { runOverhaulSuggest } from "./overhaul-suggest";
 import { AGENT_QUOTA_CATEGORY, agentDailyQuotas, agentKoName, countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
 import { listOperationsBetween, listRecentOperations, logOperation, type OperationLogRow } from "./operation-log";
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
@@ -1220,6 +1222,39 @@ function loadPendingTopics() {
     .all() as { id: number; title: string; category: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
 }
 
+async function runOverhaulDaySuggest(need: number, avoidKeywords: string[]): Promise<SuggestRunResult> {
+  const issue = Math.min(need, issueShare(need));
+  const plan: { timing: "evergreen" | "issue"; count: number }[] = [
+    { timing: "evergreen" as const, count: need - issue },
+    { timing: "issue" as const, count: issue },
+  ].filter((part) => part.count > 0);
+  const ids: number[] = [];
+  const allocation: Record<string, number> = {};
+  const rejectedKeywords: string[] = [];
+  const notes: string[] = [];
+  const errors: string[] = [];
+  for (const part of plan) {
+    try {
+      const result = await runOverhaulSuggest({ count: part.count, timing: part.timing, avoidKeywords });
+      ids.push(...result.ids);
+      for (const [category, n] of Object.entries(result.allocation)) allocation[category] = (allocation[category] ?? 0) + n;
+      rejectedKeywords.push(...result.rejectedKeywords);
+      notes.push(`${part.timing === "issue" ? "이슈" : "정리"} ${result.ids.length}/${part.count}`);
+      if (result.rejected.length) notes.push(`탈락 ${result.rejected.length}`);
+    } catch (error) {
+      errors.push(`${part.timing}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (ids.length === 0 && errors.length) throw new Error(`개편 추천 실패 — ${errors.join(" / ")}`);
+  logOperation({
+    kind: "publish",
+    status: "progress",
+    message: `자동 추천 완료(개편): ${ids.length}개 토픽 추가 (${notes.join(" · ")})${errors.length ? ` · 오류 ${errors.join(" / ")}` : ""}`,
+    detail: { allocation, rejectedKeywords, errors },
+  });
+  return { ids, allocation, rejectedKeywords };
+}
+
 export interface SuggestRunResult {
   ids: number[];
   /** 라우트가 이번 회차에 카테고리별로 배분한 몫 — 자동 운전 재시도가 전량 탈락 카테고리를 가린다. */
@@ -1246,6 +1281,8 @@ async function runSuggest(
   avoidKeywords: string[] = [],
   options: { agentOnly?: QuotaAgent } = {}
 ): Promise<SuggestRunResult | number[]> {
+  // 개편을 켠 계정(overhaul-setting.ts)은 새 카테고리 추천 — 정리형 6 : 이슈형 4(이슈 창이 생기기 전까지는 함께 고른다).
+  if (overhaulEnabled() && typeof need === "number" && !options.agentOnly) return runOverhaulDaySuggest(need, avoidKeywords);
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -1,0 +1,234 @@
+// 개편 카테고리 주제 추천(2026-12) — content-formats.ts의 17개 카테고리에서 고른다.
+//
+// 재료(로그인 없음):
+//   - 크리에이터 어드바이저 '검색 유입 트렌드'(advisor-trends.ts, 어제 기준 네이버 블로그 전체) — 카테고리마다 대응하는 네이버 주제의 상위 검색어
+//   - 네이버 뉴스 검색(news-sources.ts) — 카테고리 씨앗말의 최신 기사 제목(이슈형은 최근 하루, 정리형은 최근 사흘)
+// 하루 10건 중 정리형(evergreen) 6건은 전날 자동 운전이, 이슈형(issue) 4건은 당일 이슈 창이 이 함수를 부른다(12-13 사용자 승인 6:4).
+// 고른 주제는 topic_source 'overhaul'로 저장되고, 초안은 draft-generation의 형식별 경로가 근거 기사와 함께 쓴다.
+import { anthropic, SUGGEST_MODEL_ID } from "./anthropic";
+import { loadAdvisorTrends, type AdvisorTrendSnapshot } from "./advisor-trends";
+import { blogName } from "./blog-identity";
+import { FORMAT_SPECS, OVERHAUL_CATEGORIES, type OverhaulCategory, type PublishTiming } from "./content-formats";
+import { db } from "./db";
+import { fetchKeywordVolumes } from "./naver-searchad";
+import { resolveNaverCategoryNo } from "./naver-categories";
+import { searchNews } from "./news-sources";
+import { collectPeerTopics } from "./peer-topics";
+import { findNearDuplicate } from "./topic-dedupe";
+
+export const OVERHAUL_SOURCE = "overhaul";
+
+// 카테고리 → 어드바이저 네이버 주제(32개 중) · 최신 기사 씨앗말.
+const SIGNALS: Record<string, { advisor: string[]; news: string[] }> = {
+  "이슈·뉴스::사회 이슈": { advisor: ["사회·정치"], news: ["사건", "논란", "화제"] },
+  "이슈·뉴스::정치·정책": { advisor: ["사회·정치"], news: ["정부 발표", "국회 통과", "정책 시행"] },
+  "이슈·뉴스::정부지원금": { advisor: ["비즈니스·경제", "교육·학문"], news: ["지원금 신청", "장려금", "수당 지급"] },
+  "연예·방송::드라마·OTT": { advisor: ["드라마", "영화"], news: ["드라마 시청률", "넷플릭스 공개", "티빙 디즈니플러스 공개"] },
+  "연예·방송::예능·방송": { advisor: ["방송"], news: ["예능 방송", "그것이 알고 싶다", "나는 솔로"] },
+  "연예·방송::스타 소식": { advisor: ["스타·연예인"], news: ["결혼 발표", "컴백", "출연 확정"] },
+  "스포츠::야구": { advisor: ["스포츠"], news: ["프로야구 FA", "KBO", "MLB 한국인"] },
+  "스포츠::축구": { advisor: ["스포츠"], news: ["손흥민", "이강인", "축구 대표팀"] },
+  "경제·재테크::주식·ETF": { advisor: ["비즈니스·경제"], news: ["코스피", "ETF", "공모주 청약"] },
+  "경제·재테크::코인": { advisor: ["비즈니스·경제"], news: ["비트코인", "가상자산"] },
+  "경제·재테크::부동산·청약": { advisor: ["비즈니스·경제"], news: ["청약 일정", "부동산 대책", "전세"] },
+  "경제·재테크::금융·절세": { advisor: ["비즈니스·경제"], news: ["예금 금리", "연말정산", "세액공제"] },
+  "경제·재테크::앱테크·이벤트": { advisor: ["비즈니스·경제", "취미"], news: ["앱테크", "토스 이벤트", "케이뱅크 이벤트"] },
+  "IT·AI::AI 서비스": { advisor: ["IT·컴퓨터"], news: ["AI 에이전트", "챗GPT", "제미나이"] },
+  "IT·AI::스마트폰·앱": { advisor: ["IT·컴퓨터"], news: ["갤럭시", "아이폰 업데이트", "앱 기능"] },
+  "자기계발::자격증·시험": { advisor: ["교육·학문", "어학·외국어"], news: ["자격증 시험 일정", "공무원 시험", "토익"] },
+  "자기계발::부업·N잡": { advisor: ["비즈니스·경제"], news: ["부업", "N잡"] },
+};
+
+export function overhaulSignals(categoryKey: string): { advisor: string[]; news: string[] } {
+  return SIGNALS[categoryKey] ?? { advisor: [], news: [] };
+}
+
+/** 이 계정에서 지금 쓸 수 있는(네이버 카테고리가 연결된) 개편 카테고리. */
+export function readyOverhaulCategories(timing: PublishTiming): OverhaulCategory[] {
+  return OVERHAUL_CATEGORIES.filter((category) => category.timing === timing && resolveNaverCategoryNo(category.key).matched);
+}
+
+/** 최근 14일 글이 적은 카테고리부터 한 건씩 돌려 준다 — 17개가 고르게 돈다. */
+export function allocateOverhaul(categories: readonly string[], count: number, recent: Readonly<Record<string, number>>): Record<string, number> {
+  const out: Record<string, number> = Object.fromEntries(categories.map((category) => [category, 0]));
+  for (let n = 0; n < count && categories.length; n++) {
+    const next = [...categories].sort((a, b) => ((recent[a] ?? 0) + out[a]) - ((recent[b] ?? 0) + out[b]) || categories.indexOf(a) - categories.indexOf(b))[0];
+    out[next] += 1;
+  }
+  return Object.fromEntries(Object.entries(out).filter(([, n]) => n > 0));
+}
+
+function recentCounts(days: number): Record<string, number> {
+  const rows = db().prepare(
+    "SELECT category, COUNT(*) AS n FROM topics WHERE julianday(created_at) >= julianday('now', ?) GROUP BY category"
+  ).all(`-${days} days`) as { category: string; n: number }[];
+  return Object.fromEntries(rows.map((row) => [row.category, row.n]));
+}
+
+function advisorLines(snapshot: AdvisorTrendSnapshot | null, topics: readonly string[]): string[] {
+  if (!snapshot) return [];
+  const out: string[] = [];
+  for (const topic of topics) {
+    const items = snapshot.categories[topic] ?? [];
+    if (!items.length) continue;
+    const list = items.slice(0, 15).map((item) => `${item.query}${item.rankChange === null ? "(NEW)" : item.rankChange > 0 ? `(▲${item.rankChange})` : ""}`);
+    out.push(`- 블로그 유입 상위 검색어 [${topic}] (${snapshot.dataDate}): ${list.join(" · ")}`);
+  }
+  return out;
+}
+
+export interface OverhaulCandidate {
+  category: string;
+  title: string;
+  keyword: string;
+  reason: string;
+}
+
+export function parseOverhaulCandidates(text: string): OverhaulCandidate[] {
+  const out: OverhaulCandidate[] = [];
+  for (const block of text.match(/<topic>[\s\S]*?<\/topic>/g) ?? []) {
+    const pick = (tag: string) => block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1].trim() ?? "";
+    const candidate = { category: pick("category"), title: pick("title"), keyword: pick("keyword"), reason: pick("reason") };
+    if (candidate.category && candidate.title && candidate.keyword) out.push(candidate);
+  }
+  return out;
+}
+
+export interface OverhaulSuggestResult {
+  ids: number[];
+  allocation: Record<string, number>;
+  rejected: { title: string; keyword: string; category: string; reason: string }[];
+  rejectedKeywords: string[];
+  picked: OverhaulCandidate[];
+}
+
+type Generate = (system: string, prompt: string) => Promise<string>;
+
+async function defaultGenerate(system: string, prompt: string): Promise<string> {
+  const stream = anthropic().messages.stream({
+    model: SUGGEST_MODEL_ID,
+    // thinking 몫까지(12-10: 32000에서 생각만으로 한도를 다 쓴 회차가 있었다).
+    max_tokens: 64000,
+    system,
+    messages: [{ role: "user", content: prompt }],
+  });
+  const message = await stream.finalMessage();
+  const text = message.content.find((block) => block.type === "text");
+  if (!text || text.type !== "text") {
+    throw new Error(`응답 텍스트 없음(stop=${message.stop_reason}, 출력 ${message.usage.output_tokens}토큰)`);
+  }
+  return text.text;
+}
+
+export async function runOverhaulSuggest(input: {
+  count: number;
+  timing: PublishTiming;
+  avoidKeywords?: readonly string[];
+  now?: Date;
+  generate?: Generate;
+  /** 저장하지 않고 고른 후보만 돌려 준다(점검용). */
+  dryRun?: boolean;
+}): Promise<OverhaulSuggestResult> {
+  const now = input.now ?? new Date();
+  const categories = readyOverhaulCategories(input.timing).map((category) => category.key);
+  const allocation = allocateOverhaul(categories, Math.max(0, Math.floor(input.count)), recentCounts(14));
+  const targets = Object.keys(allocation);
+  if (targets.length === 0) return { ids: [], allocation, rejected: [], rejectedKeywords: [], picked: [] };
+
+  const advisor = (() => { try { return loadAdvisorTrends(now); } catch { return null; } })();
+  const sinceHours = input.timing === "issue" ? 24 : 72;
+  const headlineLines: string[] = [];
+  for (const category of targets) {
+    const seeds = overhaulSignals(category).news;
+    const titles = new Set<string>();
+    for (const seed of seeds.slice(0, 2)) {
+      const items = await searchNews(seed, { display: 15, sort: "date" }).catch(() => []);
+      for (const item of items) {
+        if (now.getTime() - item.publishedAt.getTime() <= sinceHours * 3_600_000) titles.add(item.title);
+      }
+    }
+    if (titles.size) headlineLines.push(`- 최신 기사 제목 [${category.split("::")[1]}]: ${[...titles].slice(0, 12).join(" / ")}`);
+  }
+
+  const existing = db().prepare(
+    "SELECT title, keyword FROM topics WHERE julianday(created_at) >= julianday('now', '-180 days')"
+  ).all() as { title: string; keyword: string | null }[];
+  const peers = collectPeerTopics();
+  const recentTitles = (db().prepare(
+    `SELECT title FROM topics WHERE category IN (${targets.map(() => "?").join(",")}) ORDER BY id DESC LIMIT 40`
+  ).all(...targets) as { title: string }[]).map((row) => row.title);
+
+  const system = [
+    `당신은 네이버 블로그 "${blogName()}"의 주제를 고르는 편집자입니다. 이 블로그는 이슈·연예·스포츠·재테크·IT·자기계발을 다룹니다.`,
+    "검색하거나 네이버 메인에서 지금 많이 찾는 주제를, 블로그 글로 정리할 가치가 있는 형태(총정리·일정·조건·결말 해석·프로필·방법)로 고릅니다.",
+    "",
+    "## 규칙",
+    "- <keyword>는 사람들이 네이버에 실제로 치는 검색어(2~5어절). 아래 '블로그 유입 상위 검색어'와 '최신 기사 제목'에서 출발한다.",
+    "- 이슈형 카테고리(사회 이슈·정치·연예·스포츠·드라마·예능)는 최근 24~48시간 안에 나온 구체적인 사건·회차·인물 소식만. 확인 안 된 루머·사생활·피해자 신상은 고르지 않는다.",
+    "- 정리형 카테고리(지원금·재테크·IT·자기계발)는 지금 시기에 찾는 정리 주제(신청 기간·금리 비교·사용법·시험 일정).",
+    "- 주식·코인은 종목 추천·가격 예측이 아니라 흐름 정리·고르는 기준·일정. 정치는 한쪽 편을 드는 주제를 고르지 않는다.",
+    "- 아래 '최근 글 제목'·'피할 키워드'와 같은 주제·같은 각도는 내지 않는다.",
+    "- 제목은 30~45자, 검색어를 앞에 두고 무엇을 답하는지(총정리·일정·조건·해석·정답 등)를 붙인다.",
+    "",
+    "## 출력(카테고리마다 요청 수의 3배 후보, 좋은 것부터)",
+    "<topic><category>카테고리 키 그대로</category><title>제목</title><keyword>검색어</keyword><reason>왜 지금 이 주제인지 한 줄(근거 검색어·기사)</reason></topic>",
+  ].join("\n");
+  const prompt = [
+    `오늘(KST): ${new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "full", timeStyle: "short" }).format(now)}`,
+    "",
+    "## 요청",
+    ...targets.map((category) => `- ${category}: ${allocation[category]}건 (형식 ${FORMAT_SPECS[OVERHAUL_CATEGORIES.find((c) => c.key === category)!.format].label}) — ${OVERHAUL_CATEGORIES.find((c) => c.key === category)!.guide}`),
+    "",
+    "## 재료",
+    ...advisorLines(advisor, [...new Set(targets.flatMap((category) => overhaulSignals(category).advisor))]),
+    ...headlineLines,
+    "",
+    "## 최근 글 제목(같은 각도 피하기)",
+    ...recentTitles.slice(0, 40).map((title) => `- ${title}`),
+    ...(input.avoidKeywords?.length ? ["", "## 피할 키워드(앞 회차 탈락)", input.avoidKeywords.join(", ")] : []),
+  ].join("\n");
+
+  const candidates = parseOverhaulCandidates(await (input.generate ?? defaultGenerate)(system, prompt));
+  if (candidates.length === 0) throw new Error("개편 주제 추천 결과 파싱 실패");
+
+  // 정리형은 검색량을 본다(월 30 미만은 버림). 이슈형은 새로 뜬 검색어라 검색광고 도구에 아직 잡히지 않아 보지 않는다.
+  const volumes = input.timing === "evergreen"
+    ? await fetchKeywordVolumes(candidates.map((candidate) => candidate.keyword)).catch(() => new Map())
+    : new Map();
+  const pool = [...existing, ...peers.map((peer) => ({ title: peer.title, keyword: peer.keyword ?? null }))];
+  const picked: OverhaulCandidate[] = [];
+  const rejected: OverhaulSuggestResult["rejected"] = [];
+  const taken: Record<string, number> = {};
+  for (const candidate of candidates) {
+    if (!(candidate.category in allocation)) continue;
+    if ((taken[candidate.category] ?? 0) >= allocation[candidate.category]) continue;
+    const match = findNearDuplicate({ title: candidate.title, keyword: candidate.keyword }, pool);
+    if (match) {
+      rejected.push({ ...candidate, reason: `중복: ${match.existingTitle} (${match.reason})` });
+      continue;
+    }
+    const volume = volumes.get(candidate.keyword.replace(/\s+/g, "").toUpperCase()) ?? volumes.get(candidate.keyword.replace(/\s+/g, ""));
+    if (volume && volume.monthlyTotal < 30) {
+      rejected.push({ ...candidate, reason: `검색량 부족(월 ${volume.monthlyTotal})` });
+      continue;
+    }
+    picked.push(candidate);
+    pool.push({ title: candidate.title, keyword: candidate.keyword });
+    taken[candidate.category] = (taken[candidate.category] ?? 0) + 1;
+  }
+
+  if (input.dryRun) return { ids: [], allocation, rejected, rejectedKeywords: rejected.map((item) => item.keyword), picked };
+  const conn = db();
+  const ids: number[] = [];
+  conn.transaction(() => {
+    let sort = (conn.prepare("SELECT COALESCE(MAX(sort_order), 0) AS s FROM topics").get() as { s: number }).s + 1;
+    for (const candidate of picked) {
+      const result = conn.prepare(
+        `INSERT INTO topics (title, keyword, category, difficulty, status, sort_order, topic_source, suggestion_reason)
+         VALUES (?, ?, ?, 2, 'queued', ?, ?, ?)`
+      ).run(candidate.title, candidate.keyword, candidate.category, sort++, `${OVERHAUL_SOURCE},${input.timing}`, candidate.reason || null);
+      ids.push(Number(result.lastInsertRowid));
+    }
+  })();
+  return { ids, allocation, rejected, rejectedKeywords: rejected.map((item) => item.keyword), picked };
+}
