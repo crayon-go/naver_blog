@@ -19,8 +19,25 @@ function optionalCategoriesReady(): boolean {
   return process.env.NODE_ENV === "test" || (globalThis as Record<string, unknown>)[READY_KEY] === true;
 }
 
-/** 주어진 카테고리 중 이 계정에서 아직 쓸 수 없는 것(새로 더한 카테고리만 해당). */
+// 새 글을 멈춘 카테고리 — 12-13 사용자 결정(전면 개편): "생활건강·리빙은 방문 유입이 적다. 이제 더 이상 글을 올리지 않는다
+// (카테고리는 삭제하지 않고 유지)". 추천도, 이미 만들어 둔 재고의 예약도 하지 않는다. 이미 예약된 글은 그대로 발행된다.
+export const PAUSED_CATEGORY_PREFIXES: readonly string[] = ["생활건강::", "리빙::"];
+
+// 테스트는 예전 카테고리를 표본으로 많이 쓴다 — 테스트 환경에서는 멈춤 목록을 비우고, 멈춤 자체는 목록을 넘겨 따로 검사한다.
+export function pausedCategoryPrefixes(): readonly string[] {
+  return process.env.NODE_ENV === "test" ? [] : PAUSED_CATEGORY_PREFIXES;
+}
+
+export function categoryPaused(category: string | null | undefined, prefixes: readonly string[] = pausedCategoryPrefixes()): boolean {
+  return Boolean(category) && prefixes.some((prefix) => category!.startsWith(prefix));
+}
+
+/** 주어진 카테고리 중 이 계정에서 지금 쓸 수 없는 것 — 멈춘 카테고리 + 아직 준비 안 된 새 카테고리. */
 export function unavailableSuggestCategories(categories: readonly string[] = SUGGEST_CATEGORIES): string[] {
+  return [...categories.filter((category) => categoryPaused(category)), ...unreadyOptionalCategories(categories)];
+}
+
+function unreadyOptionalCategories(categories: readonly string[]): string[] {
   const optional = categories.filter((category) => OPTIONAL_CATEGORIES.includes(category));
   if (optional.length === 0) return [];
   if (!optionalCategoriesReady()) return optional;

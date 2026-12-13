@@ -51,8 +51,10 @@ export function loadNaverCategoryMap(): NaverCategoryMap {
   return map;
 }
 
+// 12-13 개편: 사용자가 'IT/AI'·'경제/재테크'를 'IT·AI'·'경제·재테크'로 이름을 바꿨다 — 코드의 옛 키('IT/AI')가 새 이름을 찾도록
+// 가운뎃점과 빗금을 같게 본다(NBSP 같은 공백도 지운다).
 function normalize(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, "").trim();
+  return s.toLowerCase().replace(/[\s\u00a0]+/g, "").replace(/[\/·・ㆍ]/g, "·").trim();
 }
 
 // 코드 카테고리 → categoryNo. 자식 이름이 정규화 후 일치하는 항목을 찾고,

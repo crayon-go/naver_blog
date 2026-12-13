@@ -44,7 +44,7 @@ import { beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPubli
 import { refreshAdvisorTrendsIfStale } from "./advisor-trends";
 import { refreshHomefeedTrendsIfStale } from "./homefeed-collect";
 import { homefeedRatio, homefeedTrackReady, markHomefeedTrackReady } from "./content-track-store";
-import { availableSuggestCategories, markOptionalCategoriesReady } from "./suggest-categories";
+import { availableSuggestCategories, categoryPaused, markOptionalCategoriesReady } from "./suggest-categories";
 
 // ---------------------------------------------------------------------
 // 설정 (settings 테이블에 자유 키로 저장 — db.ts의 setSetting 재사용)
@@ -1146,7 +1146,8 @@ function computeSuggestNeed(now: Date = new Date(), targetDate = nextPublishingD
 // 예약 전 재고를 준비 완료 → 저장된 미완료 초안 → queued 순으로. 남이 초안을 쓰는 중(drafting)이거나
 // 초안 없이 queued도 아닌 토픽은 뺀다.
 function rankedStock() {
-  return loadPendingTopics().filter((topic) => topic.status !== "drafting").map((topic) => ({
+  // 새 글을 멈춘 카테고리(suggest-categories.ts categoryPaused — 12-13 생활건강·리빙)의 재고는 예약하지 않는다.
+  return loadPendingTopics().filter((topic) => topic.status !== "drafting" && !categoryPaused(topic.category)).map((topic) => ({
     topic,
     rank: reviewCompletionIssues(topic.id).length === 0 ? 0
       : topic.draft_title?.trim() && topic.body_md?.trim() ? 1 : 2,
