@@ -6,7 +6,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { listAccounts, runWithAccount } from "../src/lib/account-context";
-import { resolveNaverCategoryNo } from "../src/lib/naver-categories";
+import { loadNaverCategoryMap, resolveNaverCategoryNo } from "../src/lib/naver-categories";
 import { backfillPostUrls } from "../src/lib/post-url-backfill";
 import { runWithTrigger } from "../src/lib/run-trigger";
 
@@ -69,7 +69,10 @@ async function main() {
         const got = await actualCategoryNo(row.url);
         if (got === null) { unreadable++; continue; }
         checked++;
-        if (want.matched && got === want.categoryNo) ok++;
+        // 상위 카테고리로 가야 할 글이 그 하위에 있으면 맞음 — 12-13 소담이는 옛 'IT/AI'(62)가 'IT·AI > AI 서비스'로 이름이 바뀌어
+        // 그 전에 예약된 글이 하위에 있다.
+        const parentOfGot = loadNaverCategoryMap().categories.find((category) => category.categoryNo === got)?.parentCategoryNo;
+        if (want.matched && (got === want.categoryNo || parentOfGot === want.categoryNo)) ok++;
         else bad.push(`  ✗ ${row.at.slice(5, 16)} ${row.category.split("::").pop()} → 실제 ${got} | ${row.title.slice(0, 36)}`);
         await new Promise((r) => setTimeout(r, 300));
       }
