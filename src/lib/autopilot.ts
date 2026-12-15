@@ -23,14 +23,14 @@
 
 import { Agent as UndiciAgent } from "undici";
 import { db, getSettings, setSetting } from "./db";
-import { issueShare, overhaulEnabled } from "./overhaul-setting";
+import { issueShare, issueWindowsEnabled, overhaulEnabled } from "./overhaul-setting";
 import { runOverhaulSuggest } from "./overhaul-suggest";
 import { AGENT_QUOTA_CATEGORY, agentDailyQuotas, agentKoName, countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
 import { listOperationsBetween, listRecentOperations, logOperation, type OperationLogRow } from "./operation-log";
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
-import { nextPublishingDate, restDaysAhead } from "./scheduler";
+import { nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "./scheduler";
 import { publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-state";
 import { categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
@@ -40,7 +40,7 @@ import { imageGenerationEnabled } from "./image-mode";
 import { currentDraftImageLease, currentDraftImageOperation, draftImageLeases, type DraftImageLease } from "./draft-image-lock";
 import { currentNaverBlocker, naverConflictLabel } from "./naver-operation-lock";
 import { missedWhileServerDown } from "./ticker-boot";
-import { currentAccountKey, forEachAccount } from "./account-context";
+import { currentAccountKey, forEachAccount, listAccounts } from "./account-context";
 import { RUN_TRIGGER_HEADER, currentRunTrigger } from "./run-trigger";
 import { beginPublishingGoal, duePublishingGoal, finishPublishingGoal, listPublishingGoals } from "./publishing-goals";
 import { refreshAdvisorTrendsIfStale } from "./advisor-trends";
@@ -593,7 +593,10 @@ export function startAutopilotTicker() {
   // 1분 간격. unref로 프로세스 종료를 막지 않는다.
   // 계정마다 차례로 본다 — 시각·켜짐 여부는 계정 DB 설정이라 계정별로 따로 돈다.
   const timer = setInterval(() => {
-    void forEachAccount(() => tickAutopilot(), "autopilot");
+    void forEachAccount(async () => {
+      await tickAutopilot();
+      await tickIssueWindow();
+    }, "autopilot");
   }, 60_000);
   timer.unref?.();
   globalThis.__autopilotTimer__ = timer;
@@ -603,6 +606,12 @@ export function startAutopilotTicker() {
   // 2026-11-27에 더한 카테고리도 같은 이유로 이 버전의 ticker가 돌 때만 쓴다(suggest-categories.ts).
   markOptionalCategoriesReady();
   console.log("[autopilot] 자동 운전 ticker 시작 (1분 간격)");
+}
+
+/** 전날 자동 운전이 채울 하루 몫 — 이슈 창이 켜진 개편 계정은 정리형 몫만. */
+export function batchDailyLimit(): number {
+  const daily = getSettings().daily_publish_count;
+  return overhaulEnabled() && issueWindowsEnabled() ? daily - issueShare(daily) : daily;
 }
 
 function todayLocal(): string {
@@ -1134,7 +1143,8 @@ function logFail(stage: string, err: unknown) {
 
 // One fixed day and selection are shared by preview and execution.
 function computeSuggestNeed(now: Date = new Date(), targetDate = nextPublishingDate(now)) {
-  const daily = getSettings().daily_publish_count;
+  // 개편 계정은 이슈 창이 하루 몫의 4할을 당일에 채운다 — 전날 실행은 정리형 몫만(12-13 사용자 승인 6:4).
+  const daily = batchDailyLimit();
   const scope: PublishScope = { targetDate, dailyLimit: daily, topicIds: [] };
   const budget = publishDayBudget(scope);
   const selected = rankedStock().slice(0, budget.newRemaining);
@@ -1223,7 +1233,8 @@ function loadPendingTopics() {
 }
 
 async function runOverhaulDaySuggest(need: number, avoidKeywords: string[]): Promise<SuggestRunResult> {
-  const issue = Math.min(need, issueShare(need));
+  // 이슈 창이 켜져 있으면 이슈형은 당일 창이 고른다 — 전날 실행은 정리형만.
+  const issue = issueWindowsEnabled() ? 0 : Math.min(need, issueShare(need));
   const plan: { timing: "evergreen" | "issue"; count: number }[] = [
     { timing: "evergreen" as const, count: need - issue },
     { timing: "issue" as const, count: issue },
@@ -1634,6 +1645,95 @@ export async function waitForNaverIdleBeforePublish(
     }
     await sleep();
   }
+}
+
+// ── 이슈 창(2026-12 개편) ───────────────────────────────────────────────────────────
+// 하루 몫의 4할(10건 중 4)을 당일 이슈로 — 계정마다 하루 2번, 한 번에 2건. 창은 계정끼리 1시간씩 엇갈리고(호두방정 11·17시,
+// 소담이 12·18시, 차곡이 13·19시) 날마다 0~20분 늦춘다. 사용자 걱정(로그인 겹침 잠금)을 위해: 자동 운전이 도는 중에는 열지 않고,
+// 네이버 접속은 발행 단계(전역 락)에서만 한다. 주제·근거 기사 수집은 로그인 없이. 휴무일에는 열지 않는다(scheduler가 빈 슬롯을 주지 않음).
+const ISSUE_WINDOW_BASE_HOURS = [11, 17];
+const ISSUE_WINDOW_SPAN_MIN = 90;
+const ISSUE_WINDOW_KEY = "issue_window_done";
+
+export function issueWindowsFor(accountIndex: number, date: string): { index: number; startMinute: number }[] {
+  return ISSUE_WINDOW_BASE_HOURS.map((hour, index) => {
+    let hash = 0;
+    for (const ch of `${date}:${accountIndex}:${index}`) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+    return { index, startMinute: (hour + accountIndex) * 60 + (hash % 21) };
+  });
+}
+
+function issueWindowDone(date: string): number[] {
+  try {
+    const parsed = JSON.parse(getRaw(ISSUE_WINDOW_KEY) || "{}") as { date?: string; done?: number[] };
+    return parsed.date === date ? parsed.done ?? [] : [];
+  } catch {
+    return [];
+  }
+}
+
+function markIssueWindowDone(date: string, index: number): void {
+  setSetting(ISSUE_WINDOW_KEY, JSON.stringify({ date, done: [...new Set([...issueWindowDone(date), index])] }));
+}
+
+export async function tickIssueWindow(now: Date = new Date()): Promise<void> {
+  if (!overhaulEnabled() || !issueWindowsEnabled() || !getAutopilotConfig().enabled || isAutopilotRunning()) return;
+  const accountIndex = Math.max(0, listAccounts().findIndex((account) => account.key === currentAccountKey()));
+  const date = todayLocal();
+  const minuteNow = now.getHours() * 60 + now.getMinutes();
+  const due = issueWindowsFor(accountIndex, date).find((window) =>
+    minuteNow >= window.startMinute && minuteNow < window.startMinute + ISSUE_WINDOW_SPAN_MIN && !issueWindowDone(date).includes(window.index));
+  if (!due) return;
+  // 먼저 표시해 둔다 — 창이 도중에 끊겨도 같은 창을 1분마다 다시 열지 않는다.
+  markIssueWindowDone(date, due.index);
+  runState().running = true;
+  try {
+    await runIssueWindow(now, due.index);
+  } catch (error) {
+    logOperation({ kind: "publish", status: "warn", message: `이슈 창 ${due.index + 1} 오류: ${error instanceof Error ? error.message : String(error)}` });
+  } finally {
+    runState().running = false;
+  }
+}
+
+async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
+  const daily = getSettings().daily_publish_count;
+  const scope: PublishScope = { targetDate: todayLocal(), dailyLimit: daily, topicIds: [] };
+  const room = Math.min(2, publishDayBudget(scope).newRemaining);
+  const label = `이슈 창 ${windowIndex + 1}`;
+  if (room <= 0) {
+    logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘 몫 ${daily}건이 이미 차 있어 건너뜁니다` });
+    return;
+  }
+  logOperation({ kind: "publish", status: "started", message: `${label} 시작 — 오늘(${scope.targetDate}) 이슈 글 ${room}건` });
+  const suggestion = await runOverhaulSuggest({ count: room, timing: "issue" });
+  const ready: number[] = [];
+  for (const topicId of suggestion.ids) {
+    const draftJob = startDraftGeneration(topicId);
+    if (!draftJob.ok) continue;
+    await waitForJobFinal(draftJob.job).catch(() => {});
+    const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
+    if (!draft.id) continue;
+    if (imageGenerationEnabled()) {
+      const imageJob = startImageGeneration(draft.id, { onlyMissing: true });
+      if (imageJob.ok) await waitForJobFinal(imageJob.job).catch(() => {});
+    }
+    if (reviewCompletionIssues(topicId).length === 0) ready.push(topicId);
+  }
+  promoteReviewToDone(ready);
+  scope.topicIds = ready;
+  if (ready.length === 0) {
+    logOperation({ kind: "publish", status: "warn", message: `${label} — 준비된 이슈 글이 없어 등록하지 않습니다(추천 ${suggestion.ids.length}건)` });
+    return;
+  }
+  planAndPersistSchedules(new Date(), scope);
+  const summary = await runPublishViaJob(scope);
+  logOperation({
+    kind: "publish",
+    status: "success",
+    message: `${label} 완료 — 이슈 글 ${ready.length}건 준비, 예약 성공 ${summary.success} 실패 ${summary.failed}`,
+    detail: { topicIds: ready, summary },
+  });
 }
 
 async function runPublishViaJob(scope: PublishScope): Promise<PublishJobSummary> {

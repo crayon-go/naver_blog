@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { autopilotRunSnapshot, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, listAutopilotRuns, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
+import { autopilotRunSnapshot, batchDailyLimit, issueWindowsFor, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, listAutopilotRuns, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
@@ -1662,5 +1662,29 @@ test("agent quotas still land when ordinary stock fills the day: stock agent pos
   assert.equal(fake.drafts.length, 1, "the pickle topic was drafted");
   assert.equal(statuses(ordinary.map((row) => row.id)).filter((status) => status === "review_done").length, 2, "two ordinary posts wait in stock for a later day");
   assert.ok(db().prepare("SELECT 1 FROM operation_logs WHERE message LIKE '피클 글 할당 자리 — 재고 글 %'").get());
+});
+
+// 12-13 사용자 승인: 하루 10건 = 정리형 6(전날) + 이슈형 4(당일 이슈 창 2회 × 2건), 창은 계정끼리 1시간씩 엇갈린다.
+test("issue windows: two a day per account, staggered an hour apart, 0-20 min jitter; the day-before batch keeps the issue share free", () => {
+  for (const accountIndex of [0, 1, 2]) {
+    const windows = issueWindowsFor(accountIndex, "2026-12-16");
+    assert.equal(windows.length, 2);
+    windows.forEach((window, i) => {
+      const base = ([11, 17][i] + accountIndex) * 60;
+      assert.ok(window.startMinute >= base && window.startMinute <= base + 20, `${accountIndex}:${i} ${window.startMinute}`);
+    });
+  }
+  assert.deepEqual(issueWindowsFor(1, "2026-12-16"), issueWindowsFor(1, "2026-12-16"), "same day, same times");
+  const daily = getSettings().daily_publish_count;
+  assert.equal(batchDailyLimit(), daily, "overhaul off: the batch fills the whole day");
+  setSetting("overhaul_enabled", "true");
+  try {
+    assert.equal(batchDailyLimit(), daily - Math.round(daily * 0.4), "overhaul on: the batch leaves the issue share for the windows");
+    setSetting("issue_windows_enabled", "false");
+    assert.equal(batchDailyLimit(), daily, "windows off: the batch fills the whole day again");
+  } finally {
+    setSetting("overhaul_enabled", "false");
+    setSetting("issue_windows_enabled", "true");
+  }
 });
 

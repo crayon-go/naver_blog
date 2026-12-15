@@ -28,3 +28,15 @@ export function setOverhaulEnabled(enabled: boolean): boolean {
 export function issueShare(daily: number): number {
   return Math.round(Math.max(0, daily) * 0.4);
 }
+
+// 이슈 창(autopilot.ts tickIssueWindow) — 개편 계정에서 기본 켜짐. 끄면 이슈형 4건도 전날 자동 운전이 함께 고른다.
+export const ISSUE_WINDOWS_KEY = "issue_windows_enabled";
+
+export function issueWindowsEnabled(): boolean {
+  try {
+    const row = db().prepare("SELECT value FROM settings WHERE key = ?").get(ISSUE_WINDOWS_KEY) as { value: string } | undefined;
+    return row?.value !== "false";
+  } catch {
+    return true;
+  }
+}
