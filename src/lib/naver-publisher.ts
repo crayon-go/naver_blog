@@ -211,7 +211,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     if (input.bodyBlocks && input.bodyBlocks.length > 0) {
       // 블록 분할 발행: 블록 paste → 각 블록 뒤에 스티커/이미지 삽입.
       // (대표이미지·스티커도 bodyBlocks.after로 들어오므로 별도 삽입 안 함)
-      await fillBodyBlocks(page, input.bodyBlocks, step);
+      await fillBodyBlocks(page, input.bodyBlocks, step, input.layout ?? "classic");
       // 상품 카드는 본문을 다 넣은 뒤에 넣는다. 카드 변환을 기다리는 동안 뒤에 아무것도 입력하지 않아야
       // 변환이 늦을 때 뒤이은 소제목까지 지워지는 일이 없다(2026-10-23 사고).
       for (const [i, card] of (input.affiliateCards ?? []).entries()) {
@@ -836,6 +836,25 @@ async function applyCenterAlignAtCaret(page: Page) {
   }
 }
 
+// 12-15 실측: news 모양 글이 에디터 화면에선 왼쪽 정렬인데 발행본은 첫 그림 뒤 문단이 전부 가운데 정렬이었다 — 그림 앞에서
+// 커서 문단을 가운데로 바꾸면(applyCenterAlignAtCaret) 그 뒤에 붙여 넣은 문단이 저장될 때 가운데를 따른다. 그림 뒤 빈 문단을
+// 왼쪽으로 되돌려 둔다(단축키 + 툴바).
+async function applyLeftAlignAtCaret(page: Page) {
+  await page.evaluate(() => { document.execCommand("justifyLeft", false); }).catch(() => {});
+  const isMac = process.platform === "darwin";
+  await page.keyboard.press(isMac ? "Meta+Shift+L" : "Control+Shift+L").catch(() => {});
+  await page.waitForTimeout(200);
+  if (await clickVisibleButtonByKeyword(page, /(왼쪽|좌측|align.*left|left.*align)/i)) {
+    await page.waitForTimeout(250);
+    return;
+  }
+  if (await clickVisibleButtonByKeyword(page, /(정렬|align)/i)) {
+    await page.waitForTimeout(450);
+    await clickVisibleButtonByKeyword(page, /(왼쪽|좌측|align.*left|left.*align)/i);
+    await page.waitForTimeout(250);
+  }
+}
+
 async function clickVisibleButtonByKeyword(page: Page, pattern: RegExp): Promise<boolean> {
   const plan: ClickPlan = await page.evaluate(({ source, flags }: { source: string; flags: string }) => {
     const pattern = new RegExp(source, flags);
@@ -870,7 +889,8 @@ async function clickVisibleButtonByKeyword(page: Page, pattern: RegExp): Promise
 async function fillBodyBlocks(
   page: Page,
   blocks: BodyBlockInput[],
-  onStep?: (step: string) => void
+  onStep?: (step: string) => void,
+  layout: "classic" | "news" = "classic"
 ) {
   // 본문 영역 포커스.
   await safeClick(page, ".se-section-text .se-text-paragraph", 8000);
@@ -905,6 +925,11 @@ async function fillBodyBlocks(
         onStep?.(imageStep);
         await applyCenterAlignAtCaret(page);
         await triggerImageUpload(page, ins.filePath, onStep, imageStep);
+        if (layout === "news") {
+          // 그림 뒤 새 문단을 왼쪽으로 — 다음 블록 문단이 가운데로 저장되지 않게.
+          await toEnd();
+          await applyLeftAlignAtCaret(page);
+        }
       } else if (ins.type === "sticker") {
         onStep?.(`fill-body:sticker:${i + 1}/${blocks.length}`);
         await applyCenterAlignAtCaret(page);

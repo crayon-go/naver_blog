@@ -29,7 +29,19 @@ async function inspect(page: Page) {
       align[cls] = (align[cls] ?? 0) + 1;
     }
     const quote = document.querySelector<HTMLElement>(".se-quotation, .se-component.se-quotation");
-    return { order: comps.join(" "), counts, align, quoteText: quote?.innerText.slice(0, 160) ?? null, firstPara: paras[0]?.innerText.slice(0, 80) };
+    // 에디터 모델(저장되는 값)의 문단 정렬 — 화면 class와 다를 수 있다(12-15 발행본 가운데 정렬 사건).
+    let modelAlign: Record<string, number> | string = "모델 없음";
+    try {
+      const editors = (window as unknown as { SmartEditor?: { _editors?: Record<string, { getDocumentData?: () => unknown }> } }).SmartEditor?._editors ?? {};
+      const editor = Object.values(editors)[0];
+      const data = JSON.stringify(editor?.getDocumentData?.() ?? null);
+      const counts: Record<string, number> = {};
+      for (const match of data.matchAll(/"align":"([a-z]+)"/g)) counts[match[1]] = (counts[match[1]] ?? 0) + 1;
+      modelAlign = Object.keys(counts).length ? counts : (data.length > 10 ? "정렬 값 없음(기본)" : "모델 없음");
+    } catch (error) {
+      modelAlign = `모델 읽기 실패: ${String(error).slice(0, 60)}`;
+    }
+    return { order: comps.join(" "), counts, align, modelAlign, quoteText: quote?.innerText.slice(0, 160) ?? null, firstPara: paras[0]?.innerText.slice(0, 80) };
   });
   console.log(JSON.stringify(report, null, 1));
   // 발행 패널을 닫고 맨 위로 올려 글머리(인용구)·첫 표가 보이게 찍는다.
