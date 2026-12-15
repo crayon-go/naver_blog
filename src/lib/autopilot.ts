@@ -30,7 +30,7 @@ import { listOperationsBetween, listRecentOperations, logOperation, type Operati
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
 import { cancelPublishJob, startPublishJob, runningPublishJob } from "./publish-job";
 import { findRunningJob, waitForJobFinal, type Job } from "./job-registry";
-import { nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "./scheduler";
+import { isRestDay, nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "./scheduler";
 import { publishDayBounds, publishDayBudget, type PublishScope } from "./publish-scope";
 import { recentTopicCountsByCategory, reviewCompletionIssues } from "./topic-state";
 import { categorySuggestWeight, categoryWeeklyCap } from "./anthropic";
@@ -1701,6 +1701,11 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   const scope: PublishScope = { targetDate: todayLocal(), dailyLimit: daily, topicIds: [] };
   const room = Math.min(2, publishDayBudget(scope).newRemaining);
   const label = `이슈 창 ${windowIndex + 1}`;
+  // 휴무일엔 오늘 빈 슬롯이 없다 — 이슈 글을 만들어 두면 지난 이슈가 재고로 남아 며칠 뒤 올라간다.
+  if (isRestDay(now)) {
+    logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘은 휴무일이라 건너뜁니다` });
+    return;
+  }
   if (room <= 0) {
     logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘 몫 ${daily}건이 이미 차 있어 건너뜁니다` });
     return;

@@ -100,7 +100,7 @@ const CROSS_ACCOUNT_GAP_MIN = 30;
 // 주 1일 휴무 — ISO 주차 기반 해시로 월~일 중 하루를 결정적으로 고른다.
 // 랜덤이 아니라 결정적이어야 스케줄 재계산(재실행) 때 같은 날이 쉬어 이월이 안정적이다.
 // 계정 순서(listAccounts, 기본 계정 0)만큼 3일씩 민다 — 3과 7이 서로소라 7계정까지 요일이 안 겹친다.
-function isRestDay(day: Date): boolean {
+export function isRestDay(day: Date): boolean {
   const oneJan = new Date(day.getFullYear(), 0, 1);
   const week = Math.floor(((day.getTime() - oneJan.getTime()) / 86_400_000 + oneJan.getDay()) / 7);
   // 주차·연도 해시 → 0~6. 주말(토=6,일=0)로 몰리지 않게 단순 mod로 분산.
