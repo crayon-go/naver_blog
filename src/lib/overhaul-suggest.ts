@@ -154,6 +154,13 @@ export async function runOverhaulSuggest(input: {
     "SELECT title, keyword FROM topics WHERE julianday(created_at) >= julianday('now', '-180 days')"
   ).all() as { title: string; keyword: string | null }[];
   const peers = collectPeerTopics();
+  // 12-17: 후보 17건 중 11건이 이미 쓴 검색어(다른 블로그 포함)라 탈락했다 — 모델에게 먼저 알려 준다.
+  const usedKeywords = [...new Set([
+    ...(db().prepare(
+      `SELECT keyword FROM topics WHERE keyword IS NOT NULL AND topic_source LIKE 'overhaul%' ORDER BY id DESC LIMIT 150`
+    ).all() as { keyword: string }[]).map((row) => row.keyword),
+    ...peers.filter((peer) => peer.keyword).map((peer) => peer.keyword!),
+  ])];
   const recentTitles = (db().prepare(
     `SELECT title FROM topics WHERE category IN (${targets.map(() => "?").join(",")}) ORDER BY id DESC LIMIT 40`
   ).all(...targets) as { title: string }[]).map((row) => row.title);
@@ -163,7 +170,8 @@ export async function runOverhaulSuggest(input: {
     "검색하거나 네이버 메인에서 지금 많이 찾는 주제를, 블로그 글로 정리할 가치가 있는 형태(총정리·일정·조건·결말 해석·프로필·방법)로 고릅니다.",
     "",
     "## 규칙",
-    "- <keyword>는 사람들이 네이버에 실제로 치는 검색어(2~5어절). 아래 '블로그 유입 상위 검색어'와 '최신 기사 제목'에서 출발한다.",
+    "- <keyword>는 사람들이 네이버에 실제로 치는 검색어. 정리형은 많이 찾는 2~3어절(예: '스마트스토어 창업', '청약 가점'), 이슈형은 사건·인물·작품 이름이 든 2~5어절. 아래 '블로그 유입 상위 검색어'와 '최신 기사 제목'에서 출발한다.",
+    "- 아래 '이미 쓴 검색어'(이 블로그·같은 운영자의 다른 블로그)와 같은 검색어는 다시 내지 않는다 — 같은 소재라면 다른 각도의 다른 검색어로.",
     "- 이슈형 카테고리(사회 이슈·정치·연예·스포츠·드라마·예능)는 최근 24~48시간 안에 나온 구체적인 사건·회차·인물 소식만. 확인 안 된 루머·사생활·피해자 신상은 고르지 않는다.",
     "- 정리형 카테고리(지원금·재테크·IT·자기계발)는 지금 시기에 찾는 정리 주제(신청 기간·금리 비교·사용법·시험 일정).",
     "- 주식·코인은 종목 추천·가격 예측이 아니라 흐름 정리·고르는 기준·일정. 정치는 한쪽 편을 드는 주제를 고르지 않는다.",
@@ -185,6 +193,9 @@ export async function runOverhaulSuggest(input: {
     "",
     "## 최근 글 제목(같은 각도 피하기)",
     ...recentTitles.slice(0, 40).map((title) => `- ${title}`),
+    "",
+    "## 이미 쓴 검색어(다시 내지 않기)",
+    usedKeywords.slice(0, 200).join(", ") || "(없음)",
     ...(input.avoidKeywords?.length ? ["", "## 피할 키워드(앞 회차 탈락)", input.avoidKeywords.join(", ")] : []),
   ].join("\n");
 
