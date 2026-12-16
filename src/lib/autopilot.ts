@@ -1696,47 +1696,106 @@ export async function tickIssueWindow(now: Date = new Date()): Promise<void> {
   }
 }
 
+// 오늘(KST) 만든 이슈 글 중 아직 네이버에 올라가지 않은 것 — 지난 창이 등록을 못 했을 때(12-16 차곡이: 락 대기 38분 뒤
+// 예약 시각이 20분 안으로 들어와 미시도). 걸려 있던 지난 대기 예약은 지우고 검토 완료로 되돌려 다시 시간을 잡는다.
+function recoverTodayIssueTopics(today: string): number[] {
+  const conn = db();
+  const rows = conn.prepare(
+    `SELECT t.id FROM topics t
+     WHERE t.topic_source LIKE 'overhaul,issue%' AND date(t.created_at, '+9 hours') = ?
+       AND t.status IN ('review', 'review_done', 'scheduled')
+       AND NOT EXISTS (
+         SELECT 1 FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id
+         WHERE d.topic_id = t.id AND ps.status IN ('processing', 'submitted', 'submitted_unverified')
+       )
+     ORDER BY t.id`
+  ).all(today) as { id: number }[];
+  const ids: number[] = [];
+  for (const { id } of rows) {
+    conn.prepare("DELETE FROM publish_schedules WHERE status = 'pending' AND draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)").run(id);
+    if (reviewCompletionIssues(id).length > 0) continue;
+    conn.prepare("UPDATE topics SET status = 'review_done' WHERE id = ?").run(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+// 시간표(planAndPersistSchedules)가 빈 슬롯을 못 준 글 — 같은 날 지금+30분부터 23:30 전까지, 이 계정의 다른 예약과 40분
+// 떨어진 10분 단위 시각에 넣는다.
+function scheduleIssueFallback(topicIds: number[], targetDate: string): number {
+  const conn = db();
+  const taken = (conn.prepare(
+    `SELECT scheduled_at FROM publish_schedules
+     WHERE status IN ('pending','processing','submitted','submitted_unverified') AND date(scheduled_at, '+9 hours') = ?`
+  ).all(targetDate) as { scheduled_at: string }[]).map((row) => new Date(row.scheduled_at).getTime());
+  let placed = 0;
+  let cursor = Date.now() + 30 * 60_000;
+  cursor = Math.ceil(cursor / 600_000) * 600_000;
+  const endOfDay = new Date(`${targetDate}T23:30:00+09:00`).getTime();
+  for (const topicId of topicIds) {
+    const draft = conn.prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
+    const hasSchedule = draft.id && conn.prepare("SELECT 1 FROM publish_schedules WHERE draft_id = ? AND status <> 'failed'").get(draft.id);
+    if (!draft.id || hasSchedule) continue;
+    while (cursor <= endOfDay && taken.some((at) => Math.abs(at - cursor) < 40 * 60_000)) cursor += 600_000;
+    if (cursor > endOfDay) break;
+    conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'issue', 'pending')").run(draft.id, new Date(cursor).toISOString());
+    conn.prepare("UPDATE topics SET status = 'scheduled' WHERE id = ?").run(topicId);
+    taken.push(cursor);
+    placed++;
+  }
+  return placed;
+}
+
 async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   const daily = getSettings().daily_publish_count;
-  const scope: PublishScope = { targetDate: todayLocal(), dailyLimit: daily, topicIds: [] };
-  const room = Math.min(2, publishDayBudget(scope).newRemaining);
+  const today = todayLocal();
+  const scope: PublishScope = { targetDate: today, dailyLimit: daily, topicIds: [] };
   const label = `이슈 창 ${windowIndex + 1}`;
   // 휴무일엔 오늘 빈 슬롯이 없다 — 이슈 글을 만들어 두면 지난 이슈가 재고로 남아 며칠 뒤 올라간다.
   if (isRestDay(now)) {
     logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘은 휴무일이라 건너뜁니다` });
     return;
   }
+  const leftovers = recoverTodayIssueTopics(today);
+  const room = Math.min(2, publishDayBudget(scope).newRemaining);
   if (room <= 0) {
     logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘 몫 ${daily}건이 이미 차 있어 건너뜁니다` });
     return;
   }
-  logOperation({ kind: "publish", status: "started", message: `${label} 시작 — 오늘(${scope.targetDate}) 이슈 글 ${room}건` });
-  const suggestion = await runOverhaulSuggest({ count: room, timing: "issue" });
-  const ready: number[] = [];
-  for (const topicId of suggestion.ids) {
-    const draftJob = startDraftGeneration(topicId);
-    if (!draftJob.ok) continue;
-    await waitForJobFinal(draftJob.job).catch(() => {});
-    const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
-    if (!draft.id) continue;
-    if (imageGenerationEnabled()) {
-      const imageJob = startImageGeneration(draft.id, { onlyMissing: true });
-      if (imageJob.ok) await waitForJobFinal(imageJob.job).catch(() => {});
+  const reuse = leftovers.slice(0, room);
+  const fresh = room - reuse.length;
+  logOperation({ kind: "publish", status: "started", message: `${label} 시작 — 오늘(${today}) 이슈 글 ${room}건${reuse.length ? ` (앞 창에서 못 올린 ${reuse.length}건 먼저)` : ""}` });
+  const ready = [...reuse];
+  if (fresh > 0) {
+    const suggestion = await runOverhaulSuggest({ count: fresh, timing: "issue" });
+    for (const topicId of suggestion.ids) {
+      const draftJob = startDraftGeneration(topicId);
+      if (!draftJob.ok) continue;
+      await waitForJobFinal(draftJob.job).catch(() => {});
+      const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
+      if (!draft.id) continue;
+      if (imageGenerationEnabled()) {
+        const imageJob = startImageGeneration(draft.id, { onlyMissing: true });
+        if (imageJob.ok) await waitForJobFinal(imageJob.job).catch(() => {});
+      }
+      if (reviewCompletionIssues(topicId).length === 0) ready.push(topicId);
     }
-    if (reviewCompletionIssues(topicId).length === 0) ready.push(topicId);
   }
   promoteReviewToDone(ready);
   scope.topicIds = ready;
   if (ready.length === 0) {
-    logOperation({ kind: "publish", status: "warn", message: `${label} — 준비된 이슈 글이 없어 등록하지 않습니다(추천 ${suggestion.ids.length}건)` });
+    logOperation({ kind: "publish", status: "warn", message: `${label} — 준비된 이슈 글이 없어 등록하지 않습니다` });
     return;
   }
+  // 네이버가 빈 뒤에 시간을 잡는다 — 먼저 잡고 기다리면 예약 시각이 20분 안으로 들어와 등록하지 못한다(12-16 차곡이).
+  await waitForNaverIdleBeforePublish();
   planAndPersistSchedules(new Date(), scope);
-  const summary = await runPublishViaJob(scope);
+  const fallback = scheduleIssueFallback(ready, today);
+  const summary = await startPublishViaJob(scope);
   logOperation({
     kind: "publish",
-    status: "success",
-    message: `${label} 완료 — 이슈 글 ${ready.length}건 준비, 예약 성공 ${summary.success} 실패 ${summary.failed}`,
+    status: summary.success > 0 ? "success" : "warn",
+    message: `${label} 완료 — 이슈 글 ${ready.length}건 준비, 예약 성공 ${summary.success} 실패 ${summary.failed}${fallback ? ` (시간표 밖 시각 ${fallback}건)` : ""}`,
     detail: { topicIds: ready, summary },
   });
 }
