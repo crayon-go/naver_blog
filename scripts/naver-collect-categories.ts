@@ -62,6 +62,7 @@ interface OutputCategory {
   name: string;
   parentCategoryNo: number; // -1이면 1차 분류
   open: boolean;
+  directorySeq?: number;
 }
 
 async function main() {
@@ -139,6 +140,8 @@ async function main() {
     name: c.categoryName,
     parentCategoryNo: c.parentCategoryNo, // -1 = 최상위
     open: c.open,
+    // 카테고리 주제분류(네이버 주제 번호, 0 = 선택 안 함) — 12-18 개편 뒤 사용자가 카테고리마다 지정.
+    directorySeq: c.directorySeq,
   }));
 
   // 정렬: 1차 분류(부모=-1) → 자식 묶음. directorySeq를 존중하기 위해 원래 순서를

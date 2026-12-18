@@ -22,6 +22,7 @@ async function readForm(frame: Frame | Page) {
         value: (el as HTMLInputElement).value?.slice(0, 80) ?? "",
         accept: el.getAttribute("accept"),
         options: el.tagName === "SELECT" ? [...(el as HTMLSelectElement).options].map((o) => o.text).slice(0, 40) : undefined,
+        label: (el.id && document.querySelector(`label[for="${el.id}"]`)?.textContent?.trim()) || el.closest("label")?.textContent?.trim() || (el.nextElementSibling?.textContent ?? "").trim().slice(0, 20),
       }));
     const text = (document.body?.innerText ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
     const hints = text.filter((line) => /px|크기|사이즈|권장|최대|자 이내|글자|MB|이미지|커버|프로필|소개|별명|블로그명|주제/.test(line)).slice(0, 80);
@@ -37,6 +38,21 @@ async function main() {
     try {
       const context = await browser.newContext({ ...desktopContextOptions(browser), storageState: sessionPath("naver.json") });
       const page = await context.newPage();
+      if (process.argv.includes("--category-page")) {
+        // 카테고리 관리(주제분류 선택지 이름 읽기용).
+        await page.goto(`https://admin.blog.naver.com/${requireBlogId()}/config/blog`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+        await page.waitForTimeout(5000);
+        const labels: Record<string, string> = {};
+        for (const frame of page.frames()) {
+          Object.assign(labels, await frame.evaluate(() => Object.fromEntries(
+            [...document.querySelectorAll<HTMLInputElement>("input[name='directorySeq']")].map((el) => [el.value,
+              ((el.id && document.querySelector(`label[for="${el.id}"]`)?.textContent) || el.closest("label")?.textContent || el.parentElement?.textContent || "").trim()])
+          )).catch(() => ({})));
+        }
+        fs.writeFileSync("/tmp/hf/directory-labels.json", JSON.stringify(labels, null, 1));
+        console.log(JSON.stringify(labels));
+        return;
+      }
       await page.goto(`https://admin.blog.naver.com/${requireBlogId()}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
       await page.waitForTimeout(4000);
       // 관리 메뉴에서 '블로그 정보' 링크를 찾아 들어간다(주소가 화면마다 다르다).
