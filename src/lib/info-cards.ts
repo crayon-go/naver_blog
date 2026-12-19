@@ -36,6 +36,7 @@ export function infoCardTheme(accountKey?: string | null): CardTheme {
 
 const clean = (value: string) => value.replace(/\*\*/g, "").replace(/`/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\s+/g, " ").trim();
 
+const DATE_LABEL = /(?:\d{4}년\s*)?\d{1,2}월(?:\s*\d{1,2}일)?(?:\([^)]*\))?(?:\s*(?:오전|오후|저녁|밤|새벽|낮))?(?:\s*\d{1,2}시(?:\s*\d{1,2}분)?)?/;
 const UNKNOWN_CELL = /^(?:-|–|—|\?|없음|미정|미기재|미공개|미확인|확인 ?(?:안 ?됨|불가|중)|.*(?:미기재|확인되지 않|알려지지 않|발표되지 않|나오지 않)[^,]*)$/;
 
 /** 소제목마다 카드로 그릴 내용이 있는지 — 타임라인(날짜 목록 3+), 표(2행+), 순서 목록(3+), 인물 목록(굵은 이름: 설명 2+). */
@@ -57,6 +58,13 @@ export function planInfoCards(bodyMd: string): InfoCardPlan[] {
       if (rows.length >= 3 && rows[0].length >= 2 && rows[0].length <= 4) { plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "table", rows }); continue; }
     }
     const steps = lines.map((line) => line.match(/^\d+[.)]\s+(.+)$/)).filter((match): match is RegExpMatchArray => Boolean(match)).map((match) => [clean(match[1])]);
+    // 번호 목록인데 항목이 거의 'M월 D일…: 내용'이면 순서가 아니라 일정 — 타임라인으로 그린다(12-19 '회차별 공개 일정').
+    const dated = steps.map(([step]) => step.match(new RegExp(`^(${DATE_LABEL.source}|이후|그 뒤|다음)\\s*[:：]\\s*(.+)$`)));
+    if (steps.length >= 3 && dated.filter(Boolean).length >= steps.length - 1 && dated[0]) {
+      plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "timeline",
+        rows: steps.map(([step], i) => (dated[i] ? [clean(dated[i]![1]), clean(dated[i]![dated[i]!.length - 1])] : ["", step])) });
+      continue;
+    }
     if (steps.length >= 3) { plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "steps", rows: steps.slice(0, 6) }); continue; }
     const people = lines
       .map((line) => line.match(/^[-*]\s+\*\*([^*]+)\*\*\s*[:：]\s*(.+)$/))
@@ -115,7 +123,7 @@ function frame(theme: CardTheme, heading: string, inner: string, innerHeight: nu
   const titleLines = wrap(heading, (W - PAD * 2) / 52, 2);
   const titleH = titleLines.length * 64;
   const top = PAD + titleH + 40;
-  const H = Math.max(640, top + innerHeight + PAD + 40);
+  const H = Math.max(480, top + innerHeight + PAD + 40);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <rect width="${W}" height="${H}" fill="${theme.background}"/>

@@ -87,6 +87,9 @@ test("info cards: timeline, table, steps and people from the body; filler rows d
   assert.deepEqual(plans.map((plan) => [plan.sectionIndex, plan.kind]), [[1, "timeline"], [2, "table"], [3, "steps"], [4, "people"]]);
   assert.deepEqual(plans[0].rows[1], ["12월 16일 저녁 8시", "6회 방송"]);
   assert.deepEqual(plans[1].rows.map((row) => row[0]), ["항목", "방송", "극본"], "unknown-value rows are dropped");
+  const schedule = planInfoCards("## 회차별 공개 일정\n\n1. 12월 18일(금) 오후 8시: 1~2회 공개\n2. 12월 25일(금): 3~4회 공개\n3. 이후: 매주 금요일 공개");
+  assert.equal(schedule[0].kind, "timeline", "a dated numbered list is a schedule, not steps");
+  assert.deepEqual(schedule[0].rows[2], ["이후", "매주 금요일 공개"]);
   const image = await renderInfoCard(plans[1], { accountKey: "moscato21", footer: "시험" });
   assert.equal(image.subarray(0, 2).toString("hex"), "ffd8", "renders a JPEG");
 });
