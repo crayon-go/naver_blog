@@ -63,6 +63,12 @@ export function categoryUsesChecklistCard(category?: string | null): boolean {
   return !category || (!NO_CHECKLIST_CARD_CATEGORIES.includes(category) && !formatOf(category));
 }
 
+// 소제목마다 AI 본문 그림을 만드는지 — 12-19 사용자 지적("무슨 의미가 있는 사진이지?"): 개편 형식 글은 AI 본문 그림 없이
+// 표지만 AI로 만들고, 본문에는 내용을 그대로 옮긴 정보 카드(info-cards.ts)만 발행 때 넣는다.
+export function categoryUsesBodyAiImages(category?: string | null): boolean {
+  return !category || !formatOf(category);
+}
+
 export function categoryAllowsAffiliate(category?: string | null): boolean {
   return !category || !NO_AFFILIATE_CATEGORIES.includes(category);
 }

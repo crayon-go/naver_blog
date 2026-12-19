@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FORMAT_SPECS, OVERHAUL_CATEGORIES, formatOf, formatSystemPrompt } from "../src/lib/content-formats";
-import { mdToHtml } from "../src/lib/markdown";
+import { bodyImageHeadings, mdToHtml } from "../src/lib/markdown";
+import { categoryUsesBodyAiImages } from "../src/lib/content-track";
+import { planInfoCards, renderInfoCard } from "../src/lib/info-cards";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import { newsEvidenceLines, pressName } from "../src/lib/news-sources";
 
@@ -44,13 +46,49 @@ test("news layout: left-aligned paragraphs without forced breaks, one box for a 
   assert.equal(mdToHtml(md, { layout: "classic" }), classic);
 });
 
-test("news blocks: intro then cover, one image per body section, none on the closing section, no stickers", () => {
+test("news blocks: intro then cover, no stickers, no AI section images — only info cards where given", () => {
   const md = "첫 문단입니다.\n\n## 하나\n\n본문 하나.\n\n## 둘\n\n본문 둘.\n\n## 마무리\n\n끝.";
   const payload = JSON.stringify({ images: [] });
   const blocks = buildBodyBlocks(md, payload, false, [], "card", null, null, "news")!;
   assert.equal(blocks.length, 4);
   assert.ok(blocks.every((block) => !(block.after ?? []).some((insert) => insert.type === "sticker")));
   assert.ok(blocks.every((block) => !/text-align:center/.test(block.html)));
+  // 12-19: 소제목마다 AI 그림을 꼭 넣던 규칙 삭제 — 만들어 둔 AI 그림이 있어도 넣지 않고, 정보 카드만 그 소제목 뒤에.
+  const withImages = JSON.stringify({ images: [
+    { sectionIndex: -1, status: "done", imageUrl: "/api/drafts/1/thumbnails/images/rep.jpg" },
+    { sectionIndex: 0, status: "done", imageUrl: "/api/drafts/1/thumbnails/images/body-0.jpg" },
+  ] });
+  const carded = buildBodyBlocks(md, withImages, false, [], "card", null, null, "news", [{ sectionIndex: 1, filePath: "/tmp/card-1.jpg" }])!;
+  const imagesAfter = carded.map((block) => (block.after ?? []).filter((insert) => insert.type === "image").map((insert) => insert.type === "image" ? insert.filePath : ""));
+  assert.equal(imagesAfter[1].length, 0, "no AI image on section 0");
+  assert.deepEqual(imagesAfter[2], ["/tmp/card-1.jpg"]);
+  assert.equal(imagesAfter[3].length, 0, "closing section has none");
+});
+
+test("overhaul drafts: AI images only for the cover, classic categories unchanged", () => {
+  const md = "첫 문단.\n\n## 하나\n\n본문.\n\n## 둘\n\n본문.\n\n## 마무리\n\n끝.";
+  assert.equal(categoryUsesBodyAiImages("IT·AI::AI 서비스"), false);
+  assert.equal(categoryUsesBodyAiImages("생활건강::몸 건강정보"), true);
+  assert.equal(bodyImageHeadings(md, { bodyAiImages: false }).length, 0);
+  assert.equal(bodyImageHeadings(md, { productSlots: false }).length, 2);
+});
+
+test("info cards: timeline, table, steps and people from the body; filler rows dropped; plain sections get none", async () => {
+  const md = [
+    "도입.",
+    "## 무슨 일이 있었나", "설명 문단만 있습니다.",
+    "## 경과", "- 12월 9일: 직전 방송", "- 12월 16일 저녁 8시: 6회 방송", "- 12월 17일: 시청률 집계",
+    "## 기본정보", "| 항목 | 내용 |", "|---|---|", "| 방송 | SBS |", "| 첫 방송일 | 확인한 기사에 미기재 |", "| 극본 | 최유나 |",
+    "## 신청 순서", "1. 구직등록", "2. 신청서 제출", "3. 상담",
+    "## 등장인물", "- **차은경(장나라)**: 대표 변호사", "- **강혜성(김혜윤)**: 5년 차 변호사",
+    "## 마무리", "- 12월 1일: a", "- 12월 2일: b", "- 12월 3일: c",
+  ].join("\n\n");
+  const plans = planInfoCards(md);
+  assert.deepEqual(plans.map((plan) => [plan.sectionIndex, plan.kind]), [[1, "timeline"], [2, "table"], [3, "steps"], [4, "people"]]);
+  assert.deepEqual(plans[0].rows[1], ["12월 16일 저녁 8시", "6회 방송"]);
+  assert.deepEqual(plans[1].rows.map((row) => row[0]), ["항목", "방송", "극본"], "unknown-value rows are dropped");
+  const image = await renderInfoCard(plans[1], { accountKey: "moscato21", footer: "시험" });
+  assert.equal(image.subarray(0, 2).toString("hex"), "ffd8", "renders a JPEG");
 });
 
 test("news evidence: press names from domains and a dated evidence block", () => {

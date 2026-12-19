@@ -261,6 +261,8 @@ export interface ProductSlotOptions {
   productSlots?: boolean;
   // 코드로 그린 체크리스트 카드를 쓰는지 — false면 그 소제목도 AI 그림 대상이다(IT/AI·경제/재테크, 12-11 사용자 지시).
   checklistCard?: boolean;
+  // false면 AI 본문 그림을 만들지 않는다(개편 형식 글 — 표지만 AI, 본문은 정보 카드, 12-19).
+  bodyAiImages?: boolean;
 }
 
 /** 마무리 직전 체크리스트 — 마지막 비마무리 섹션 끝의 연속 목록(3~6항목). 상품 자리면 카드를 겹치지 않게 null. */
@@ -283,6 +285,7 @@ export function checklistSection(md: string, options: ProductSlotOptions = {}): 
 
 /** AI 본문 이미지를 만들 소제목 — 마무리·상품 카드 자리·체크리스트 카드 자리(코드로 그린 요약 카드가 대신)를 뺀 나머지. */
 export function bodyImageHeadings(md: string, options: ProductSlotOptions = {}): BodyHeading[] {
+  if (options.bodyAiImages === false) return [];
   const products = new Set(options.productSlots === false ? [] : productSectionIndexes(md));
   const checklist = checklistSection(md, options)?.sectionIndex;
   return extractBodyHeadings(md).filter((heading) =>

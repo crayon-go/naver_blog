@@ -20,6 +20,7 @@ import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-p
 import type { BodyImagesPayload } from "./db";
 import { selectRelatedPosts, recordRelatedLinkUsage } from "./related-posts";
 import { ensureDisclosureBanner } from "./disclosure-banner";
+import { prepareInfoCards } from "./info-cards";
 import { categoryUsesChecklistCard, trackOfSource, usesProductSlots } from "./content-track";
 import { affiliateEnabled } from "./affiliate-setting";
 import { backfillPostUrls } from "./post-url-backfill";
@@ -305,6 +306,10 @@ export async function runScheduledRegistrations(
         title: "한눈에 보는 체크리스트", footer: blogName(), accountKey: currentAccountKeyOrNull(), productSlots,
         checklistCard: categoryUsesChecklistCard(it.topic_category),
       });
+      // 개편 형식 글의 본문 그림 = 본문의 타임라인·표·순서·인물 목록을 옮긴 정보 카드. 카드 실패는 그 그림만 빼고 간다.
+      const infoCards = layout === "news"
+        ? await prepareInfoCards(it.draft_id, bodyMd, { accountKey: currentAccountKeyOrNull(), footer: blogName() }).catch(() => [])
+        : [];
       // 대가성 문구는 배너 이미지로(disclosure-banner.ts). 배너 때문에 실패하면 그 글은 글자 문구로 다시 넣는다 —
       // 문구 없이 올라가는 일은 없다(배너든 글자든 본문 검사가 확인한다).
       let bannerPath = picks?.length ? await ensureDisclosureBanner(AFFILIATE_DISCLOSURE) : null;
@@ -314,7 +319,7 @@ export async function runScheduledRegistrations(
           bannerPath = null; // 마지막 시도는 가장 단순한 방식(글자 링크·글자 문구)
         }
         const cardPicks = picks?.filter((pick) => modeOf(pick) === "card") ?? [];
-        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath, layout);
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath, layout, infoCards);
         const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
         // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
         const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
@@ -564,7 +569,9 @@ export function buildBodyBlocks(
   // 표지가 없으면 배너가 대표 이미지가 되므로 글자 문구로 넣는다).
   disclosureBannerPath: string | null = null,
   // 개편 형식(content-formats.ts) 글은 'news' — 왼쪽 정렬 문단형, 스티커·인사말·후킹 글머리 없음.
-  layout: MarkdownLayout = "classic"
+  layout: MarkdownLayout = "classic",
+  // 'news' 글의 본문 그림 — 본문 내용을 옮긴 정보 카드(info-cards.ts). AI 본문 그림은 쓰지 않는다(12-19).
+  infoCards: readonly { sectionIndex: number; filePath: string }[] = []
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -574,9 +581,9 @@ export function buildBodyBlocks(
   } catch {
     if (imagesRequired) throw new Error("발행 이미지 정보가 손상됐습니다.");
   }
-  const requiredSections = imagesRequired
-    ? [-1, ...bodyImageHeadings(bodyMd).map((heading) => heading.sectionIndex)]
-    : [];
+  const requiredSections = !imagesRequired ? []
+    : layout === "news" ? [-1]
+      : [-1, ...bodyImageHeadings(bodyMd).map((heading) => heading.sectionIndex)];
   for (const sectionIndex of requiredSections) {
     const image = images.find((item) => item.sectionIndex === sectionIndex && item.status === "done" && item.imageUrl);
     if (!image || !imageUrlToLocalPath(image.imageUrl)) {
@@ -596,10 +603,12 @@ export function buildBodyBlocks(
     extractBodyHeadings(bodyMd).filter((heading) => heading.isClosing).map((heading) => heading.sectionIndex)
   );
   if (layout === "news") {
-    // 글머리(첫 문단 + 핵심 요약 인용구) → 대표 이미지 → 소제목마다 본문 → 그 소제목 그림. 마무리에는 그림 없음.
+    // 글머리(첫 문단 + 핵심 요약 인용구) → 대표 이미지 → 소제목마다 본문 → 그 소제목의 정보 카드(있을 때만). 마무리에는 그림 없음.
     // 상품·체크리스트 카드·스티커는 쓰지 않는다(12-13 개편: 쿠팡 전면 중단, 스티커·이모티콘 없음).
+    // 소제목 AI 그림은 이미 만들어 둔 것이 있어도 넣지 않는다 — 회색 줄뿐인 의미 없는 그림이었다(12-19 사용자 지적).
+    const cardBySection = new Map(infoCards.map((card) => [card.sectionIndex, card.filePath]));
     return blocks.map((b) => {
-      const img = b.sectionIndex === -1 ? repPath : closingSections.has(b.sectionIndex) ? undefined : bySection.get(b.sectionIndex);
+      const img = b.sectionIndex === -1 ? repPath : closingSections.has(b.sectionIndex) ? undefined : cardBySection.get(b.sectionIndex);
       return { html: mdToHtml(b.md, { layout: "news" }), after: img ? [{ type: "image" as const, filePath: img }] : undefined };
     });
   }

@@ -1,6 +1,6 @@
 import { db, type BodyImagesPayload, type TopicStatus } from "./db";
 import { bodyImageHeadings } from "./markdown";
-import { categoryUsesChecklistCard, trackOfSource, usesProductSlots } from "./content-track";
+import { categoryUsesBodyAiImages, categoryUsesChecklistCard, trackOfSource, usesProductSlots } from "./content-track";
 import { affiliateEnabled } from "./affiliate-setting";
 import { dataPath } from "./data-path";
 import { imageGenerationEnabled } from "./image-mode";
@@ -79,6 +79,7 @@ export function reviewCompletionIssues(topicId: number): string[] {
   const expectedBodyImages = bodyImageHeadings(row.body_md ?? "", {
     productSlots: usesProductSlots(trackOfSource(row.topic_source), affiliateEnabled(), row.category),
     checklistCard: categoryUsesChecklistCard(row.category),
+    bodyAiImages: categoryUsesBodyAiImages(row.category),
   });
   const missingBodyImages = expectedBodyImages.filter((heading) => {
     const image = images.find((item) => item.sectionIndex === heading.sectionIndex);
