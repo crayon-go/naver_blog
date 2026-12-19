@@ -1159,7 +1159,10 @@ function computeSuggestNeed(now: Date = new Date(), targetDate = nextPublishingD
 // 초안 없이 queued도 아닌 토픽은 뺀다.
 function rankedStock() {
   // 새 글을 멈춘 카테고리(suggest-categories.ts categoryPaused — 12-13 생활건강·리빙)의 재고는 예약하지 않는다.
-  return loadPendingTopics().filter((topic) => topic.status !== "drafting" && !categoryPaused(topic.category)).map((topic) => ({
+  // 이슈 창이 켜져 있으면 이슈 주제(topic_source 'overhaul,issue')는 창에서만 쓴다 — 매일 배치(다음 날 몫)가 지난 이슈를 집지 않게.
+  const issueOnlyInWindows = overhaulEnabled() && issueWindowsEnabled();
+  return loadPendingTopics().filter((topic) => topic.status !== "drafting" && !categoryPaused(topic.category) &&
+    !(issueOnlyInWindows && topic.topic_source?.startsWith("overhaul,issue"))).map((topic) => ({
     topic,
     rank: reviewCompletionIssues(topic.id).length === 0 ? 0
       : topic.draft_title?.trim() && topic.body_md?.trim() ? 1 : 2,
@@ -1219,7 +1222,7 @@ function agentScheduledOn(agent: QuotaAgent, targetDate: string): number {
 function loadPendingTopics() {
   return db()
     .prepare(
-      `SELECT t.id, t.title, t.category, t.status, d.id AS draft_id, d.title AS draft_title, d.body_md
+      `SELECT t.id, t.title, t.category, t.status, d.id AS draft_id, d.title AS draft_title, d.body_md, t.topic_source
        FROM topics t
        LEFT JOIN drafts d ON d.id = (SELECT MAX(latest.id) FROM drafts latest WHERE latest.topic_id = t.id)
        WHERE t.status IN ('queued','drafting','thumbnailing','review','review_done')
@@ -1229,7 +1232,7 @@ function loadPendingTopics() {
          )
        ORDER BY t.sort_order, t.id`
     )
-    .all() as { id: number; title: string; category: string; status: string; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
+    .all() as { id: number; title: string; category: string; status: string; topic_source: string | null; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
 }
 
 async function runOverhaulDaySuggest(need: number, avoidKeywords: string[]): Promise<SuggestRunResult> {
@@ -1720,6 +1723,16 @@ function recoverTodayIssueTopics(today: string): number[] {
   return ids;
 }
 
+// 어제 이전에 만든 이슈 주제 중 예약 없이 남은 것 — 이슈는 그날 지나면 늦다. 보관 처리해 재고에서 뺀다.
+function archiveStaleIssueTopics(today: string): number {
+  return db().prepare(
+    `UPDATE topics SET status = 'archived'
+     WHERE topic_source LIKE 'overhaul,issue%' AND date(created_at, '+9 hours') < ?
+       AND status IN ('queued', 'drafting', 'thumbnailing', 'review', 'review_done')
+       AND NOT EXISTS (SELECT 1 FROM publish_schedules ps JOIN drafts d ON d.id = ps.draft_id WHERE d.topic_id = topics.id)`
+  ).run(today).changes;
+}
+
 // 시간표(planAndPersistSchedules)가 빈 슬롯을 못 준 글 — 같은 날 지금+30분부터 23:30 전까지, 이 계정의 다른 예약과 40분
 // 떨어진 10분 단위 시각에 넣는다.
 function scheduleIssueFallback(topicIds: number[], targetDate: string): number {
@@ -1746,6 +1759,29 @@ function scheduleIssueFallback(topicIds: number[], targetDate: string): number {
   return placed;
 }
 
+const ISSUE_WINDOW_SUGGEST_ROUNDS = 3;
+
+// 이슈 주제 하나를 초안·그림까지 — 검토 완료 조건을 채우면 true.
+async function prepareIssueTopic(topicId: number): Promise<boolean> {
+  const draftJob = startDraftGeneration(topicId);
+  if (!draftJob.ok) return false;
+  await waitForJobFinal(draftJob.job).catch(() => {});
+  const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
+  if (!draft.id) return false;
+  if (imageGenerationEnabled()) {
+    const imageJob = startImageGeneration(draft.id, { onlyMissing: true });
+    if (imageJob.ok) await waitForJobFinal(imageJob.job).catch(() => {});
+  }
+  return reviewCompletionIssues(topicId).length === 0;
+}
+
+// 준비 못 한 이슈 주제는 보관 처리 — 이슈는 그날 지나면 쓸모가 없다. 재고에 남기면 다음 날 배치가 다시 집어 또 실패한다.
+function archiveFailedIssueTopic(topicId: number): string | null {
+  const row = db().prepare("SELECT keyword, title FROM topics WHERE id = ?").get(topicId) as { keyword: string | null; title: string } | undefined;
+  db().prepare("UPDATE topics SET status = 'archived' WHERE id = ? AND status <> 'scheduled' AND status <> 'published'").run(topicId);
+  return row ? (row.keyword?.trim() || row.title) : null;
+}
+
 async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   const daily = getSettings().daily_publish_count;
   const today = todayLocal();
@@ -1756,6 +1792,8 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
     logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘은 휴무일이라 건너뜁니다` });
     return;
   }
+  const stale = archiveStaleIssueTopics(today);
+  if (stale > 0) logOperation({ kind: "publish", status: "progress", message: `${label} — 지난날 못 올린 이슈 주제 ${stale}건은 보관 처리합니다` });
   const leftovers = recoverTodayIssueTopics(today);
   const room = Math.min(2, publishDayBudget(scope).newRemaining);
   if (room <= 0) {
@@ -1766,19 +1804,27 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   const fresh = room - reuse.length;
   logOperation({ kind: "publish", status: "started", message: `${label} 시작 — 오늘(${today}) 이슈 글 ${room}건${reuse.length ? ` (앞 창에서 못 올린 ${reuse.length}건 먼저)` : ""}` });
   const ready = [...reuse];
-  if (fresh > 0) {
-    const suggestion = await runOverhaulSuggest({ count: fresh, timing: "issue" });
+  // 초안이 실패하면(근거 기사 부족 등) 그 주제는 버리고 다른 주제로 다시 추천한다 — 최대 3회(12-17 소담이: 1건 실패로 창이
+  // 그냥 끝나 하루 8건, 실패한 주제는 재고에 남아 다음 날 배치에서 또 실패). 실패한 검색어는 다음 추천에 '피할 키워드'로.
+  const avoid: string[] = [];
+  for (let round = 0; round < ISSUE_WINDOW_SUGGEST_ROUNDS && ready.length < room; round++) {
+    const need = room - ready.length;
+    const suggestion = await runOverhaulSuggest({ count: need, timing: "issue", avoidKeywords: avoid });
+    avoid.push(...suggestion.rejectedKeywords);
+    if (suggestion.ids.length === 0) {
+      logOperation({ kind: "publish", status: "warn", message: `${label} — 추천 ${round + 1}회차에서 쓸 만한 이슈 주제가 없습니다` });
+      continue;
+    }
     for (const topicId of suggestion.ids) {
-      const draftJob = startDraftGeneration(topicId);
-      if (!draftJob.ok) continue;
-      await waitForJobFinal(draftJob.job).catch(() => {});
-      const draft = db().prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
-      if (!draft.id) continue;
-      if (imageGenerationEnabled()) {
-        const imageJob = startImageGeneration(draft.id, { onlyMissing: true });
-        if (imageJob.ok) await waitForJobFinal(imageJob.job).catch(() => {});
-      }
-      if (reviewCompletionIssues(topicId).length === 0) ready.push(topicId);
+      if (await prepareIssueTopic(topicId)) { ready.push(topicId); continue; }
+      const failed = archiveFailedIssueTopic(topicId);
+      if (failed) avoid.push(failed);
+      logOperation({
+        kind: "publish",
+        status: "warn",
+        message: `${label} — '${failed ?? topicId}' 준비 실패, 버리고 다른 주제로 다시 추천합니다(${round + 1}/${ISSUE_WINDOW_SUGGEST_ROUNDS})`,
+        topicId,
+      });
     }
   }
   promoteReviewToDone(ready);

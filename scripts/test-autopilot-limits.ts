@@ -1688,3 +1688,20 @@ test("issue windows: two a day per account, staggered an hour apart, 0-20 min ji
   }
 });
 
+
+// 12-19: 이슈 창이 켜져 있으면 이슈 주제는 창에서만 쓴다 — 매일 배치(다음 날 몫)가 지난 이슈를 재고로 집지 않는다(12-18 소담이 649).
+test("issue topics stay out of the day-before batch while issue windows are on", async () => {
+  const ordinary = topic();
+  const issue = topic();
+  db().prepare("UPDATE topics SET topic_source = 'overhaul,issue' WHERE id = ?").run(issue);
+  setSetting("overhaul_enabled", "true");
+  try {
+    const fake = fakeAutopilot();
+    await runAutopilotOnce(fake.services, now);
+    assert.ok(fake.drafts.includes(ordinary), "evergreen stock is used");
+    assert.ok(!fake.drafts.includes(issue), "the issue topic is left for its window");
+  } finally {
+    setSetting("overhaul_enabled", "false");
+    setSetting("issue_windows_enabled", "true");
+  }
+});
