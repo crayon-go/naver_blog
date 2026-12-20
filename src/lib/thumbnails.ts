@@ -291,7 +291,7 @@ const INFOGRAPHIC_COMMON = [
   "- 스타일: 깔끔한 평면 벡터 인포그래픽 일러스트. 흰 둥근 카드와 옅은 그림자, 얇은 선 아이콘, 번호 동그라미, 점선 화살표, 손글씨풍 밑줄·반짝이 같은 작은 장식.",
   "- 사람이 필요하면 단순한 평면 만화 캐릭터(둥근 얼굴, 점 같은 눈, 단순한 머리 모양)로만 그린다. 실사 사람·사진·3D 실사 얼굴·사진 합성은 절대 넣지 않는다.",
   "- 실제 서비스·회사 로고와 이름(피클·ChatGPT·Claude·카카오톡·은행·카드사 등), 실제 앱 화면 복제, 워터마크·서명·블로그 이름은 넣지 않는다. 앱 아이콘은 단순한 기호가 든 둥근 사각형으로만.",
-  "- 정사각형 화면을 꽉 채우고, 요소는 4~6개로 정돈해 모바일에서 한눈에 보이게 한다.",
+  "- 정사각형 화면을 꽉 채우고, 요소는 주인공 하나와 보조 요소 두세 개로 정돈해 모바일에서 한눈에 보이게 한다.",
 ];
 
 /** 대표 이미지 — 큰 두 줄 제목(AI가 그림) + 아래 일러스트. copy는 thumbnail-copy.ts의 두 줄. */
@@ -315,7 +315,7 @@ export function buildInfographicCoverPrompt(ctx: ImageContext, copy: { lines: re
     ``,
     `구성:`,
     `- 위쪽 절반: 왼쪽 정렬의 아주 큰 제목 ${lines.length}줄 — ${lines.map((line) => `"${line}"`).join(" / ")}.${accent && lines.some((line) => line.includes(accent)) ? ` 그중 "${accent}"만 강조색으로 칠하고 나머지는 진한 색.` : " 둘째 줄을 강조색으로."}`,
-    `- 아래쪽 절반: 글 주제를 보여 주는 장면 — 화면 카드나 정리 카드 1~2개, 그 둘레의 선 아이콘 3~4개, 카드 사이를 잇는 점선 화살표.`,
+    `- 아래쪽 절반: 본문의 질문을 보여 주는 구체적 장면 하나. 비교라면 두 대상을 좌우로, 절차라면 시작과 결과를 한 화살표로, 일정이라면 달력과 해당 사물을 중심으로 배치한다. 회색 빈 카드나 아이콘만 나열하지 않는다.`,
     `- 색: ${infographicPalette(accountKey)}.`,
     ``,
     `요구사항:`,
@@ -574,7 +574,7 @@ async function saveThumbnailFile(
   const dir = dataPath("thumbnails", String(draftId));
   await fs.mkdir(dir, { recursive: true });
   const fileName = `${safeId}.${ext}`;
-  await fs.writeFile(path.join(dir, fileName), buf);
+  await fs.writeFile(path.join(/* turbopackIgnore: true */ dir, fileName), buf);
   return `/api/drafts/${draftId}/thumbnails/images/${fileName}`;
 }
 

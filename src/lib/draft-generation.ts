@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { anthropic, DRAFT_MODEL_ID, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
 import { blogName, ourBlogIds } from "./blog-identity";
+import { currentDesk } from "./reader-desk";
+import { draftProblems, rejectTopic } from "./reader-strategy";
 import { formatOf, formatSystemPrompt, overhaulCategory, type ContentFormat } from "./content-formats";
 import { gatherNewsEvidence, newsEvidenceLines } from "./news-sources";
 import { analyzeDraftQuality } from "./content-quality";
@@ -69,7 +71,7 @@ interface DraftJSON {
 const WRITER_IDLE_MS = 5 * 60_000;
 
 class DraftResponseError extends Error {
-  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS" | "STREAM_IDLE" | "NO_EVIDENCE", message: string) {
+  constructor(readonly code: "MISSING_XML_TAGS" | "NO_TEXT_BLOCK" | "MAX_TOKENS" | "STREAM_IDLE" | "NO_EVIDENCE" | "EDITORIAL_CHECK", message: string) {
     super(message);
   }
 }
@@ -567,6 +569,10 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
     const references = plan.references
       ? await fetchReferencePosts(query, [...ourBlogIds()]).catch(() => [])
       : [];
+    const focus = focusDraftLines(topic);
+    if (!evidence.length && !references.length && !focus.length) {
+      throw new DraftResponseError("NO_EVIDENCE", "기사와 참고 자료가 없어 작성을 보류합니다.");
+    }
     timings.references = references.length;
     timings.studioMs = performance.now() - stageStartedAt;
     const today = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", weekday: "short" }).format(new Date());
@@ -582,8 +588,9 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
       "",
       ...newsEvidenceLines(evidence),
       ...(evidence.length === 0 ? ["[근거 기사 없음 — 날짜·숫자·발언은 아래 참고 자료에 있는 것만 쓰고, 없으면 쓰지 않는다]", ""] : []),
-      ...referencePromptLines(references),
-      ...focusDraftLines(topic),
+      ...(references.length ? referencePromptLines(references) : []),
+      ...focus,
+      currentDesk().angle,
       ...(recentTitles.length ? ["", "[이 카테고리 최근 글 제목 — 같은 각도·같은 제목을 피한다]", ...recentTitles.map((title) => `- ${title}`)] : []),
       "",
       "위 형식과 규칙으로 글을 쓰세요. 지정된 XML 태그(<title>/<tags>/<body>)로만 응답하세요.",
@@ -650,7 +657,10 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
     const parsed = extractDraftJSON(textBlock.text);
     // 예전 정리(normalizeGeneratedMarkdown)는 맨 앞 요약 인용구를 지운다 — 새 형식은 그 인용구가 구성의 일부라 쓰지 않는다.
     const bodyMd = parsed.body_md.replace(/\n{3,}/g, "\n\n").trim();
-    const quality = { format, evidence: timings.evidence, references: timings.references, chars: bodyMd.replace(/\s/g, "").length };
+    const issues = draftProblems(parsed.title, bodyMd);
+    if (overhaulCategory(topic.category)?.timing === "evergreen" && rejectTopic(parsed.title, "evergreen")) issues.push("예약 시점에 유효하지 않은 제목");
+    if (issues.length) throw new DraftResponseError("EDITORIAL_CHECK", issues.join(" · "));
+    const quality = { format, sources: evidence.map(e => ({ press: e.press, date: e.publishedAt.toISOString(), url: e.originallink })), evidence: timings.evidence, references: timings.references, chars: bodyMd.replace(/\s/g, "").length };
     const replaceDrafts = conn.transaction(() => {
       const oldDrafts = conn.prepare("SELECT id FROM drafts WHERE topic_id = ?").all(topic.id) as { id: number }[];
       conn.prepare("DELETE FROM drafts WHERE topic_id = ?").run(topic.id);

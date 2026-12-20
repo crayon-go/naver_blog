@@ -62,11 +62,11 @@ function statTone(tone: DashboardStat["tone"]): string {
 
 export function DashboardSummary({ stats }: { stats: DashboardStat[] }) {
   return (
-    <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <section className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
       {stats.map((stat) => (
-        <div key={stat.label} className={cn("rounded-2xl border p-4 shadow-sm", statTone(stat.tone))}>
+        <div key={stat.label} className={cn("rounded-xl border px-3 py-2.5", statTone(stat.tone))}>
           <div className="text-sm font-semibold opacity-80">{stat.label}</div>
-          <div className="mt-2 text-3xl font-black tabular-nums tracking-tight">{stat.value}</div>
+          <div className="mt-1 text-2xl font-black tabular-nums tracking-tight">{stat.value}</div>
           {stat.description && <div className="mt-1.5 text-xs font-medium leading-relaxed opacity-80">{stat.description}</div>}
         </div>
       ))}

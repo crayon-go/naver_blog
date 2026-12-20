@@ -1,3 +1,4 @@
+import { overhaulEnabled } from "./overhaul-setting";
 // 이웃 자동화 자동실행 스케줄 — 자동화 5종이 각자 "매일 HH:MM" 시각에 독립 실행된다.
 // (구 neighbor-routine의 후속. "루틴 1개에 단계 묶음" 대신 자동화별 플래그+시각.)
 //
@@ -539,7 +540,7 @@ async function pickAutoKeyword(schedule: AutomationSchedule): Promise<{ picked: 
   const exclude = recentlyUsedSearchKeywords();
   if (schedule.lastKeyword) exclude.add(schedule.lastKeyword);
   const keywords = await collectNeighborKeywords(exclude, 12).catch(() => [] as string[]);
-  const picked = keywords[0] ?? (typeof schedule.params.keyword === "string" ? schedule.params.keyword : null);
+  const picked = keywords[0] ?? (!overhaulEnabled() && typeof schedule.params.keyword === "string" ? schedule.params.keyword : null);
   if (!picked) return { picked: null, alternates: [] };
   saveSchedule(schedule.kind, { lastKeyword: picked, lastKeywordAt: new Date().toISOString() });
   logOperation({

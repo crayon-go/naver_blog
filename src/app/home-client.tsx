@@ -53,8 +53,10 @@ function saveCollapsed(storageKey: string, set: Set<string>) {
 
 export default function HomeClient({
   initialTopics,
+  overview,
   blogId,
 }: {
+  overview?: React.ReactNode;
   initialTopics: TopicRow[];
   /** 서버(page.tsx)에서 NAVER_BLOG_ID를 내려받는다. 미설정이면 null. */
   blogId: string | null;
@@ -515,9 +517,9 @@ export default function HomeClient({
 
   return (
     <div className="min-h-screen flex-1 bg-zinc-50 dark:bg-zinc-950">
-      <header className="sticky top-0 z-50 border-b bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95">
-        <div className="mx-auto max-w-7xl px-6">
-          <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <header className="studio-header relative z-50 lg:sticky lg:top-0 border-b border-zinc-200 bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95">
+        <div className="mx-auto max-w-7xl px-3 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-3">
                 <h1 className="text-2xl font-black tracking-tight text-zinc-950 dark:text-zinc-50 md:text-3xl">발행 스튜디오</h1>
@@ -563,7 +565,7 @@ export default function HomeClient({
                 }}
               />
             </div>
-            <div role="group" aria-label="설정 및 점검" className="flex min-w-0 flex-wrap items-center justify-end gap-2 [&>div>.absolute]:max-h-[calc(100dvh-24rem)] [&>div>.absolute]:overflow-y-auto [&>div>.absolute]:overscroll-contain sm:[&>div>.absolute]:max-h-[calc(100dvh-16rem)]">
+            <div role="group" aria-label="설정 및 점검" className="flex min-w-0 flex-wrap items-center xl:justify-end gap-2 [&>div>.absolute]:max-h-[calc(100dvh-24rem)] [&>div>.absolute]:overflow-y-auto [&>div>.absolute]:overscroll-contain sm:[&>div>.absolute]:max-h-[calc(100dvh-16rem)]">
               <span className="mr-1 whitespace-nowrap text-xs font-semibold text-zinc-500">설정·점검</span>
               <PublishSettingsControl />
               <AutopilotControl onCompleted={fetchTopics} />
@@ -575,7 +577,8 @@ export default function HomeClient({
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-8 px-6 py-7">
+      <main className="mx-auto max-w-7xl space-y-5 px-3 py-5 sm:px-6">
+        {overview}
         <DashboardSummary stats={dashboardStats} />
         <AutomationStatusPanel onCompleted={fetchTopics} />
         <TopicFilterBar

@@ -2,6 +2,8 @@
 @plugin "@tailwindcss/typography";
 
 :root {
+  --font-geist-sans: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+  --font-geist-mono: "SF Mono", "Menlo", monospace;
   --background: #ffffff;
   --foreground: #171717;
 }
@@ -69,5 +71,18 @@ body {
   .prose :not(pre) > code {
     background-color: #27272a;
     color: #f9a8d4;
+  }
+}
+
+/* 좁은 화면에서는 설정 메뉴를 버튼 위치와 무관하게 헤더 너비로 펼친다. */
+@media (max-width: 1023px) {
+  .studio-header [role="group"] > .relative { position: static; }
+  .studio-header [role="group"] > div > .absolute {
+    inset-inline: 12px;
+    width: auto;
+    max-width: none;
+    max-height: 65dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
   }
 }

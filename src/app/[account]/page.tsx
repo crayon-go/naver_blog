@@ -1,3 +1,4 @@
+import { ReaderPanel } from "../home/reader-board";
 import { notFound } from "next/navigation";
 import HomeClient from "../home-client";
 import type { TopicRow } from "../home/types";
@@ -16,5 +17,5 @@ export default async function Home({ params }: { params: Promise<{ account: stri
     blogId: blogIdOrNull(),
   }));
   // 블로그 ID는 서버 환경변수·계정 목록에만 있다 — 헤더 표시용으로 내려준다(코드에 하드코딩하지 않는다).
-  return <HomeClient initialTopics={topics} blogId={blogId} />;
+  return <HomeClient overview={<ReaderPanel />} initialTopics={topics} blogId={blogId} />;
 }

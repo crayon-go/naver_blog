@@ -129,7 +129,8 @@ import {
 } from "../src/lib/anthropic";
 import { startImageGeneration } from "../src/lib/image-generation";
 import { mergePartialImages } from "../src/lib/image-generation";
-import { POST as suggestTopics, resolveSuggestionCategory, validCategory } from "../src/app/api/topics/suggest/route";
+import { resolveSuggestionCategory, validCategory } from "../src/lib/suggestion-helpers";
+import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
 import { SseParser } from "../src/lib/sse-client";
 import { filterTopics, groupBySection, sectionOf, SECTIONS, SUGGEST_CATEGORIES as UI_SUGGEST_CATEGORIES } from "../src/app/home/topic-utils";
 import { categoryStyle } from "../src/app/home/category-style";

@@ -61,7 +61,8 @@ export class AccountContextError extends Error {
 
 function envPath(name: string, fallback: string): string {
   const raw = process.env[name]?.trim();
-  return raw ? path.resolve(raw) : path.join(process.cwd(), fallback);
+  // 운영 DB·백업 등 실행 시점에만 쓰는 디렉터리는 배포 번들의 파일 추적 대상에서 뺀다.
+  return raw ? path.resolve(raw) : path.join(/* turbopackIgnore: true */ process.cwd(), fallback);
 }
 
 function defaultRoots() {

@@ -141,7 +141,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
 
   return (
     <Card className={cn(!error && runningCount > 0 && "ring-1 ring-amber-300 dark:ring-amber-800")}>
-      <CardHeader className="pb-3">
+      <CardHeader className="flex-wrap gap-3 pb-3">
         <div>
           <CardTitle>자동실행 현황</CardTitle>
           <CardDescription>글 발행과 이웃 자동화의 오늘 예정과 마지막 실행</CardDescription>
@@ -174,7 +174,7 @@ export function AutomationStatusPanel({ onCompleted }: { onCompleted?: () => Pro
           !error && <div className="py-4 text-center text-sm text-zinc-400">불러오는 중...</div>
         ) : (
           <>
-            <div className="overflow-x-auto rounded-xl border border-zinc-300 dark:border-zinc-700">
+            <div tabIndex={0} role="region" aria-label="자동 실행 상세 표" className="relative overflow-x-auto rounded-xl border border-zinc-300 dark:border-zinc-700">
               {/* 칸 폭이 내용 길이로 정해지는 표라, 실행 이력이 없는 새 계정은 칸이 쪼그라들어 머리글이 한 글자씩 꺾였다.
                   머리글은 줄바꿈을 막고 칸마다 내용이 찬 계정 수준의 최소 폭을 둬서 계정끼리 같은 모양으로 보이게 한다. */}
               <table className="w-full min-w-[1000px] border-collapse text-[14px]">

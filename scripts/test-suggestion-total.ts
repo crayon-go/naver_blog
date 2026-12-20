@@ -7,7 +7,8 @@ import {
   categorySuggestWeight,
   categoryWeeklyCap,
 } from "../src/lib/anthropic";
-import { POST as suggestTopics, usedKeywordList } from "../src/app/api/topics/suggest/route";
+import { usedKeywordList } from "../src/lib/suggestion-helpers";
+import { POST as suggestTopics } from "../src/app/api/topics/suggest/route";
 import { selectTopicPortfolio } from "../src/lib/topic-strategy";
 import {
   buildRecentDiversityProfile,

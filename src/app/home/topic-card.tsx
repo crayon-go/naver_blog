@@ -31,6 +31,8 @@ const STRATEGY_LABELS: Record<string, string> = {
 
 function sourceLabel(source: string | null): string {
   if (!source) return "추천";
+  if (source.startsWith("overhaul,issue")) return "당일 이슈";
+  if (source.startsWith("overhaul,evergreen")) return "정리형";
   // 홈판 갈래(content-track.ts) — 검색량 대신 네이버 메인 추천 피드에 오르는 유형으로 고른 주제.
   if (trackOfSource(source) === "homefeed") return "홈판 유형";
   // 크리에이터 어드바이저 검색 유입 트렌드(11-17) — 원어 일치는 advisor, 트렌드에서 엮은 주제는 advisor-bridge.
@@ -162,6 +164,12 @@ export function TopicCard({
           {topic.competition_score != null && <span>· {competitionLabel(topic.competition_score)}</span>}
           {topic.topic_cluster && <span className="truncate">· {topic.topic_cluster}</span>}
         </div>
+      )}
+      {topic.topic_source?.startsWith("overhaul,") && topic.suggestion_reason && (
+        <details className="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-300">
+          <summary className="cursor-pointer">선정 이유</summary>
+          <p className="mt-1 break-words">{topic.suggestion_reason}</p>
+        </details>
       )}
       {topic.scheduled_at && (
         <div className="mt-2 flex items-center gap-1.5 text-[12px]">

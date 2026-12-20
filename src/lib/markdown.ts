@@ -434,8 +434,17 @@ export function mdToHtml(md: string, options: { layout?: MarkdownLayout } = {}):
     if (paraBuf.length === 0) return;
     const merged = paraBuf.join(" ").trim();
     if (merged && news) {
-      out.push(`<p style="${P_NEWS_STYLE}">${inlineFormat(merged)}</p>`);
-      out.push(SPACER_HTML);
+      const chunks: string[] = [];
+      // 링크·강조가 걸린 문장은 마크다운을 보존한다. 소수점·버전 번호는 끊지 않는다.
+      const sentences = merged.length > 155 && !/[*_`[\]]/.test(merged) ? merged.split(/(?<=[.!?。])\s+/) : [merged];
+      for (const sentence of sentences) {
+        if (!chunks.length || chunks[chunks.length - 1].length + sentence.length > 140) chunks.push(sentence);
+        else chunks[chunks.length - 1] += " " + sentence;
+      }
+      for (const chunk of chunks) {
+        out.push(`<p style="${P_NEWS_STYLE}">${inlineFormat(chunk)}</p>`);
+        out.push(SPACER_HTML);
+      }
     } else if (merged) {
       // 네이버 모바일 가독성: 한 단락을 문장 단위로 쪼개 <br>로 줄바꿈.
       // (벤치마크 상위 건강 블로그는 "한 문장 = 한 줄" 구조)

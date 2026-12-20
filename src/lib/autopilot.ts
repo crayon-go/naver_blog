@@ -24,7 +24,7 @@
 import { Agent as UndiciAgent } from "undici";
 import { db, getSettings, setSetting } from "./db";
 import { issueShare, issueWindowsEnabled, overhaulEnabled } from "./overhaul-setting";
-import { runOverhaulSuggest } from "./overhaul-suggest";
+import { readyOverhaulCategories, runOverhaulSuggest } from "./overhaul-suggest";
 import { AGENT_QUOTA_CATEGORY, agentDailyQuotas, agentKoName, countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
 import { listOperationsBetween, listRecentOperations, logOperation, type OperationLogRow } from "./operation-log";
 import { runningNeighborJob, type NeighborRunEntry, type NeighborRunLog } from "./neighbor-job";
@@ -490,7 +490,7 @@ export function getPrepareStatus(): PrepareStatus {
   return {
     running,
     mode: running ? runState().mode ?? "full" : null,
-    perCategory: PREPARE_PER_CATEGORY,
+    perCategory: preparePerCategory(),
     categories: rows,
     target: sum("target"),
     ready: sum("ready"),
@@ -767,7 +767,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
       status: "started",
       message: dayPlan
         ? `자동 운전 시작 (대상 ${dayPlan.scope.targetDate} · 하루 발행=${getSettings().daily_publish_count}건 기준${restNote(now, dayPlan.scope.targetDate)})`
-        : `글 준비 시작 — 카테고리별 ${PREPARE_PER_CATEGORY}건 기준 (예약 등록 제외)`,
+        : `글 준비 시작 — 카테고리별 ${preparePerCategory()}건 기준 (예약 등록 제외)`,
       detail: { jobKind: "autopilot", mode, startedAt: new Date(startedAtMs).toISOString() },
     });
     let hasFailures = false;
@@ -953,7 +953,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
           status: "warn",
           message: dayPlan
             ? `추천 보충 후에도 ${missing}개 부족 — ${dayPlan.scope.targetDate} 예약이 하루 ${dayPlan.scope.dailyLimit}건에 못 미칠 수 있습니다.`
-            : `추천 보충 후에도 ${missing}개 부족 — 카테고리별 ${PREPARE_PER_CATEGORY}건에 못 미친 카테고리가 있습니다.`,
+            : `추천 보충 후에도 ${missing}개 부족 — 카테고리별 ${preparePerCategory()}건에 못 미친 카테고리가 있습니다.`,
         });
       }
     } catch (err) {
@@ -1110,7 +1110,7 @@ export async function runAutopilotOnce(services: AutopilotServices = {
         startedAt: new Date(startedAtMs).toISOString(),
         endedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
-        ...(dayPlan ? { targetDate: dayPlan.scope.targetDate, dailyTarget: dayPlan.scope.dailyLimit } : { perCategory: PREPARE_PER_CATEGORY }),
+        ...(dayPlan ? { targetDate: dayPlan.scope.targetDate, dailyTarget: dayPlan.scope.dailyLimit } : { perCategory: preparePerCategory() }),
         stageElapsedMs,
         summary: counts,
       },
@@ -1175,16 +1175,26 @@ function rankedStock() {
 // 카테고리당 3개). 자동 운전(매일 배치)은 여전히 하루 발행 설정만큼만 만든다.
 export const PREPARE_PER_CATEGORY = 3;
 
+// 수동 준비로 시의성이 짧은 이슈가 며칠치 쌓이지 않게 개편 계정은 정리형만 한 편씩.
+function preparePerCategory() {
+  return overhaulEnabled() ? 1 : PREPARE_PER_CATEGORY;
+}
+
+function prepareCategories() {
+  if (!overhaulEnabled()) return availableSuggestCategories();
+  return readyOverhaulCategories("evergreen").map(item => item.key);
+}
+
 // 비중을 낮춘 카테고리(가중치 < 1)는 그 비율만큼 줄이되 최소 1개 — 08-07·08-22 비중 결정을 유지한다.
 function prepareTarget(category: string): number {
-  return Math.max(1, Math.round(PREPARE_PER_CATEGORY * categorySuggestWeight(category)));
+  return overhaulEnabled() ? 1 : Math.max(1, Math.round(PREPARE_PER_CATEGORY * categorySuggestWeight(category)));
 }
 
 // 카테고리별 새로 추천할 수 = 목표 − 이미 고른 재고, 단 주간 상한이 남은 만큼까지(추천 API도 같은 상한을 건다).
 function prepareDeficits(selected: { category: string }[]): Record<string, number> {
   const weekly = recentTopicCountsByCategory(7);
   const out: Record<string, number> = {};
-  for (const category of availableSuggestCategories()) {
+  for (const category of prepareCategories()) {
     const have = selected.filter((topic) => topic.category === category).length;
     const cap = categoryWeeklyCap(category);
     const room = cap == null ? Infinity : Math.max(0, cap - (weekly[category] ?? 0));
@@ -1196,7 +1206,7 @@ function prepareDeficits(selected: { category: string }[]): Record<string, numbe
 
 function computePrepareNeed() {
   const ranked = rankedStock();
-  const stockByCategory = availableSuggestCategories().map((category) => ({
+  const stockByCategory = prepareCategories().map((category) => ({
     category,
     target: prepareTarget(category),
     stock: ranked.filter((topic) => topic.category === category).slice(0, prepareTarget(category)),
@@ -1235,7 +1245,7 @@ function loadPendingTopics() {
     .all() as { id: number; title: string; category: string; status: string; topic_source: string | null; draft_id: number | null; draft_title: string | null; body_md: string | null }[];
 }
 
-async function runOverhaulDaySuggest(need: number, avoidKeywords: string[]): Promise<SuggestRunResult> {
+async function runOverhaulDaySuggest(need: number, avoidKeywords: string[], excludeCategories: string[]): Promise<SuggestRunResult> {
   // 이슈 창이 켜져 있으면 이슈형은 당일 창이 고른다 — 전날 실행은 정리형만.
   const issue = issueWindowsEnabled() ? 0 : Math.min(need, issueShare(need));
   const plan: { timing: "evergreen" | "issue"; count: number }[] = [
@@ -1249,7 +1259,7 @@ async function runOverhaulDaySuggest(need: number, avoidKeywords: string[]): Pro
   const errors: string[] = [];
   for (const part of plan) {
     try {
-      const result = await runOverhaulSuggest({ count: part.count, timing: part.timing, avoidKeywords });
+      const result = await runOverhaulSuggest({ count: part.count, timing: part.timing, avoidKeywords, excludeCategories });
       ids.push(...result.ids);
       for (const [category, n] of Object.entries(result.allocation)) allocation[category] = (allocation[category] ?? 0) + n;
       rejectedKeywords.push(...result.rejectedKeywords);
@@ -1296,7 +1306,11 @@ async function runSuggest(
   options: { agentOnly?: QuotaAgent } = {}
 ): Promise<SuggestRunResult | number[]> {
   // 개편을 켠 계정(overhaul-setting.ts)은 새 카테고리 추천 — 정리형 6 : 이슈형 4(이슈 창이 생기기 전까지는 함께 고른다).
-  if (overhaulEnabled() && typeof need === "number" && !options.agentOnly) return runOverhaulDaySuggest(need, avoidKeywords);
+  if (overhaulEnabled() && !options.agentOnly) {
+    if (typeof need === "number") return runOverhaulDaySuggest(need, avoidKeywords, excludeCategories);
+    const manualCategories = Object.keys(need).filter(key => need[key] > 0);
+    return runOverhaulSuggest({ count: manualCategories.length, timing: "evergreen", avoidKeywords, manualCategories });
+  }
   const res = await selfFetch("/api/topics/suggest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1715,8 +1729,8 @@ function recoverTodayIssueTopics(today: string): number[] {
   ).all(today) as { id: number }[];
   const ids: number[] = [];
   for (const { id } of rows) {
-    conn.prepare("DELETE FROM publish_schedules WHERE status = 'pending' AND draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)").run(id);
     if (reviewCompletionIssues(id).length > 0) continue;
+    conn.prepare("DELETE FROM publish_schedules WHERE status = 'pending' AND draft_id IN (SELECT id FROM drafts WHERE topic_id = ?)").run(id);
     conn.prepare("UPDATE topics SET status = 'review_done' WHERE id = ?").run(id);
     ids.push(id);
   }
@@ -1735,28 +1749,49 @@ function archiveStaleIssueTopics(today: string): number {
 
 // 시간표(planAndPersistSchedules)가 빈 슬롯을 못 준 글 — 같은 날 지금+30분부터 23:30 전까지, 이 계정의 다른 예약과 40분
 // 떨어진 10분 단위 시각에 넣는다.
-function scheduleIssueFallback(topicIds: number[], targetDate: string): number {
+export function scheduleIssueFallback(scope: PublishScope, now = new Date()): number {
   const conn = db();
-  const taken = (conn.prepare(
-    `SELECT scheduled_at FROM publish_schedules
-     WHERE status IN ('pending','processing','submitted','submitted_unverified') AND date(scheduled_at, '+9 hours') = ?`
-  ).all(targetDate) as { scheduled_at: string }[]).map((row) => new Date(row.scheduled_at).getTime());
-  let placed = 0;
-  let cursor = Date.now() + 30 * 60_000;
-  cursor = Math.ceil(cursor / 600_000) * 600_000;
-  const endOfDay = new Date(`${targetDate}T23:30:00+09:00`).getTime();
-  for (const topicId of topicIds) {
-    const draft = conn.prepare("SELECT MAX(id) AS id FROM drafts WHERE topic_id = ?").get(topicId) as { id: number | null };
-    const hasSchedule = draft.id && conn.prepare("SELECT 1 FROM publish_schedules WHERE draft_id = ? AND status <> 'failed'").get(draft.id);
-    if (!draft.id || hasSchedule) continue;
-    while (cursor <= endOfDay && taken.some((at) => Math.abs(at - cursor) < 40 * 60_000)) cursor += 600_000;
-    if (cursor > endOfDay) break;
-    conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'issue', 'pending')").run(draft.id, new Date(cursor).toISOString());
-    conn.prepare("UPDATE topics SET status = 'scheduled' WHERE id = ?").run(topicId);
-    taken.push(cursor);
-    placed++;
-  }
-  return placed;
+  const { targetDate, topicIds } = scope;
+  const day = new Date(targetDate + "T12:00:00");
+  const [start, end] = publishDayBounds(scope);
+  if (now.toISOString() < start || now.toISOString() >= end || isRestDay(day)) return 0;
+  return conn.transaction(() => {
+    // 대기 중에 수동 예약이 추가되거나 일일 한도가 바뀌었을 수 있다.
+    const cap = Math.min(scope.dailyLimit, getSettings().daily_publish_count);
+    const taken = (conn.prepare(
+      `SELECT scheduled_at FROM publish_schedules
+       WHERE status IN ('pending','processing','submitted','submitted_unverified')
+         AND scheduled_at >= ? AND scheduled_at < ?`
+    ).all(start, end) as { scheduled_at: string }[]).map(row => Date.parse(row.scheduled_at));
+    const available = conn.prepare(
+      `SELECT MAX(d.id) AS id FROM drafts d JOIN topics t ON t.id=d.topic_id
+       WHERE t.id=? AND t.status='review_done' AND t.topic_source LIKE 'overhaul,issue%'
+         AND date(t.created_at,'+9 hours')=?
+         AND NOT EXISTS (SELECT 1 FROM publish_schedules ps JOIN drafts old ON old.id=ps.draft_id
+                         WHERE old.topic_id=t.id AND ps.status <> 'failed')`);
+    let placed = 0;
+    let cursor = Math.ceil((now.getTime() + 30 * 60_000) / 600_000) * 600_000;
+    const last = new Date(targetDate + "T23:30:00+09:00").getTime();
+    for (const topicId of topicIds) {
+      if (taken.length >= cap) break;
+      const draft = available.get(topicId, targetDate) as { id: number | null };
+      if (!draft.id || reviewCompletionIssues(topicId).length) continue;
+      while (cursor <= last && taken.some(at => Math.abs(at - cursor) < 40 * 60_000)) cursor += 600_000;
+      if (cursor > last) break;
+      conn.prepare("DELETE FROM publish_schedules WHERE draft_id=? AND status='failed'").run(draft.id);
+      conn.prepare("INSERT INTO publish_schedules (draft_id, scheduled_at, slot_kind, status) VALUES (?, ?, 'issue', 'pending')").run(draft.id, new Date(cursor).toISOString());
+      conn.prepare("UPDATE topics SET status='scheduled' WHERE id=?").run(topicId);
+      taken.push(cursor);
+      placed++;
+    }
+    return placed;
+  }).immediate();
+}
+
+export function issueWindowRoom(daily: number, index: number, alreadyPlanned: number, remaining: number) {
+  const target = issueShare(daily);
+  const untilNow = index === 0 ? Math.ceil(target / 2) : target;
+  return Math.max(0, Math.min(2, remaining, untilNow - alreadyPlanned));
 }
 
 const ISSUE_WINDOW_SUGGEST_ROUNDS = 3;
@@ -1795,13 +1830,16 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   const stale = archiveStaleIssueTopics(today);
   if (stale > 0) logOperation({ kind: "publish", status: "progress", message: `${label} — 지난날 못 올린 이슈 주제 ${stale}건은 보관 처리합니다` });
   const leftovers = recoverTodayIssueTopics(today);
-  const room = Math.min(2, publishDayBudget(scope).newRemaining);
+  const planned = db().prepare(
+    `SELECT COUNT(*) AS n FROM publish_schedules ps JOIN drafts d ON d.id=ps.draft_id JOIN topics t ON t.id=d.topic_id
+     WHERE date(ps.scheduled_at,'+9 hours')=? AND ps.status <> 'failed' AND t.topic_source LIKE 'overhaul,issue%'`
+  ).get(today) as { n: number };
+  const room = issueWindowRoom(daily, windowIndex, planned.n, publishDayBudget(scope).newRemaining);
   if (room <= 0) {
-    logOperation({ kind: "publish", status: "progress", message: `${label} — 오늘 몫 ${daily}건이 이미 차 있어 건너뜁니다` });
+    logOperation({ kind: "publish", status: "progress", message: `${label} — 이번 이슈 창에 남은 자리가 없어 건너뜁니다` });
     return;
   }
   const reuse = leftovers.slice(0, room);
-  const fresh = room - reuse.length;
   logOperation({ kind: "publish", status: "started", message: `${label} 시작 — 오늘(${today}) 이슈 글 ${room}건${reuse.length ? ` (앞 창에서 못 올린 ${reuse.length}건 먼저)` : ""}` });
   const ready = [...reuse];
   // 초안이 실패하면(근거 기사 부족 등) 그 주제는 버리고 다른 주제로 다시 추천한다 — 최대 3회(12-17 소담이: 1건 실패로 창이
@@ -1836,7 +1874,7 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   // 네이버가 빈 뒤에 시간을 잡는다 — 먼저 잡고 기다리면 예약 시각이 20분 안으로 들어와 등록하지 못한다(12-16 차곡이).
   await waitForNaverIdleBeforePublish();
   planAndPersistSchedules(new Date(), scope);
-  const fallback = scheduleIssueFallback(ready, today);
+  const fallback = scheduleIssueFallback(scope);
   const summary = await startPublishViaJob(scope);
   logOperation({
     kind: "publish",

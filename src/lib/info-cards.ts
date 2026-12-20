@@ -65,14 +65,31 @@ export function planInfoCards(bodyMd: string): InfoCardPlan[] {
         rows: steps.map(([step], i) => (dated[i] ? [clean(dated[i]![1]), clean(dated[i]![dated[i]!.length - 1])] : ["", step])) });
       continue;
     }
-    if (steps.length >= 3) { plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "steps", rows: steps.slice(0, 6) }); continue; }
+    if (steps.length >= 3 && steps.length <= 6) { plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "steps", rows: steps.slice(0, 6) }); continue; }
     const people = lines
       .map((line) => line.match(/^[-*]\s+\*\*([^*]+)\*\*\s*[:：]\s*(.+)$/))
       .filter((match): match is RegExpMatchArray => Boolean(match))
       .map((match) => [clean(match[1]), clean(match[2])]);
-    if (people.length >= 2) plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "people", rows: people.slice(0, 6) });
+    if (people.length >= 2 && people.length <= 6) plans.push({ sectionIndex: block.sectionIndex, heading: clean(block.heading), kind: "people", rows: people.slice(0, 6) });
   }
-  return plans;
+  return plans.filter(plan =>
+    plan.rows.length <= (plan.kind === "table" ? 8 : 7) &&
+    plan.rows.every(row => row.length === plan.rows[0].length && row.every(Boolean)));
+}
+
+// 짧은 글에 그림을 연달아 붙이지 않는다. 글에 남은 원본 표·목록은 그대로 읽을 수 있다.
+export function selectInfoCards(bodyMd: string) {
+  const max = bodyMd.replace(/\s/g, "").length < 1400 ? 1 : 2;
+  const selected: InfoCardPlan[] = [];
+  const seen = new Set<string>();
+  for (const plan of planInfoCards(bodyMd)) {
+    const signature = JSON.stringify(plan.rows);
+    if (seen.has(signature) || selected.some(p => Math.abs(p.sectionIndex - plan.sectionIndex) < 2)) continue;
+    selected.push(plan);
+    seen.add(signature);
+    if (selected.length === max) break;
+  }
+  return selected;
 }
 
 function escapeXml(value: string): string {
@@ -238,7 +255,7 @@ export async function renderInfoCard(plan: InfoCardPlan, options: { accountKey?:
 export async function prepareInfoCards(draftId: number, bodyMd: string, options: { accountKey?: string | null; footer?: string } = {}): Promise<{ sectionIndex: number; filePath: string }[]> {
   const out: { sectionIndex: number; filePath: string }[] = [];
   const dir = dataPath("thumbnails", String(draftId));
-  for (const plan of planInfoCards(bodyMd)) {
+  for (const plan of selectInfoCards(bodyMd)) {
     try {
       const hash = crypto.createHash("sha1").update(JSON.stringify([plan, options])).digest("hex").slice(0, 10);
       const filePath = path.join(dir, `card-${plan.sectionIndex}-${hash}.jpg`);

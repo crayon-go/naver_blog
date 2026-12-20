@@ -50,6 +50,9 @@ jobs:
       - name: Run all tests with temporary data
         run: npm test
 
+      - name: Test publishing overview and content formats
+        run: npm run test:readers && npm run test:formats && npm run test:comments
+
       - name: Test temporary editorial focus
         run: npm run test:editorial
 

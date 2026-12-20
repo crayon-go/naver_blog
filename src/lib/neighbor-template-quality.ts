@@ -6,6 +6,7 @@ export interface TemplateRisk {
 }
 
 const RISK_PATTERNS: { re: RegExp; reason: string; level: Exclude<TemplateRiskLevel, "safe"> }[] = [
+  { re: /https?:\/\/|www\.|카톡|오픈채팅|(?:^|\D)01[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)/i, reason: "외부 연락처·링크", level: "risky" },
   { re: /(반사|맞팔|맞구독|서이추|품앗이)/i, reason: "상호반응 요구", level: "risky" },
   { re: /(제\s*블로그|제\s*글|놀러오세요|방문\s*부탁|와주세요)/i, reason: "자기 블로그 유도", level: "risky" },
   { re: /(구독하고|구독\s*누르고|공감\s*누르고|공감\s*꾹|꾸욱|꾹\s*누르고)/i, reason: "공감/구독 유도", level: "warn" },

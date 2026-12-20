@@ -40,8 +40,8 @@ export default function AccountBar({ accounts }: { accounts: AccountBarItem[] })
 
   return (
     <nav aria-label="블로그 계정" className="border-b border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-1.5 px-6 py-1.5">
-        <span className="mr-1 text-xs font-semibold text-zinc-500">블로그</span>
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-1 px-3 py-1.5 sm:gap-1.5 sm:px-6">
+        <span className="mr-1 hidden text-xs font-semibold text-zinc-500 sm:inline">블로그</span>
         {accounts.map((account, index) =>
           account.key === current.key ? (
             <span
@@ -61,7 +61,7 @@ export default function AccountBar({ accounts }: { accounts: AccountBarItem[] })
             </a>
           )
         )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 whitespace-nowrap">
           <ImageModeToggle />
           <CoupangButton
             status={coupang.status}
