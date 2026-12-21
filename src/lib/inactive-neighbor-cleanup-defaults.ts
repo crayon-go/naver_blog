@@ -5,5 +5,7 @@
 // 50명: 하루 일괄 삭제 1~3번 — 한 번에 대량 삭제하는 계정 활동을 피한다.
 export const DEFAULT_INACTIVE_DAYS = 90;
 export const DEFAULT_INACTIVE_PROTECT_DAYS = 30;
+// 마지막 글 기준일의 하한 — 12-21 사용자 요청으로 30 → 25일(화면 입력과 서버 러너가 같은 값을 쓴다).
+export const MIN_INACTIVE_DAYS = 25;
 export const DEFAULT_INACTIVE_MAX_COUNT = 50;
 export const DEFAULT_INACTIVE_INTERVAL_SECONDS = 20;

@@ -45,6 +45,7 @@ import {
 } from "@/lib/sent-request-cleanup-defaults";
 import {
   DEFAULT_INACTIVE_DAYS,
+  MIN_INACTIVE_DAYS,
   DEFAULT_INACTIVE_INTERVAL_SECONDS,
   DEFAULT_INACTIVE_MAX_COUNT,
   DEFAULT_INACTIVE_PROTECT_DAYS,
@@ -1500,7 +1501,7 @@ export default function NeighborsPage() {
             >
               <div className="grid gap-5">
                 <div className="grid gap-4 md:grid-cols-4">
-                  <NumberField label="마지막 글이 이보다 오래됨" value={inactiveDays} min={30} max={3650} onChange={setInactiveDays} suffix="일" />
+                  <NumberField label="마지막 글이 이보다 오래됨" value={inactiveDays} min={MIN_INACTIVE_DAYS} max={3650} onChange={setInactiveDays} suffix="일" />
                   <NumberField label="이웃 된 지 이 기간은 보호" value={inactiveProtectDays} min={0} max={365} onChange={setInactiveProtectDays} suffix="일" />
                   <NumberField label="한 번에 최대" value={inactiveMaxCount} min={1} max={500} onChange={setInactiveMaxCount} suffix="명" />
                   <NumberField label="쪽 사이 간격" value={inactiveInterval} min={0} onChange={setInactiveInterval} suffix="초" />

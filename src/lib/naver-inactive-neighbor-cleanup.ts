@@ -33,9 +33,11 @@ import { db, setSetting } from "./db";
 import { INTERVAL_JITTER_MS, pickIntervalMs, waitEvent, waitInterval, type WaitEvent } from "./automation-interval";
 import { cleanupCutoffDate, parseSentRequestDate } from "./naver-sent-request-cleanup";
 import fs from "node:fs/promises";
+import { MIN_INACTIVE_DAYS } from "./inactive-neighbor-cleanup-defaults";
 
 export {
   DEFAULT_INACTIVE_DAYS,
+  MIN_INACTIVE_DAYS,
   DEFAULT_INACTIVE_INTERVAL_SECONDS,
   DEFAULT_INACTIVE_MAX_COUNT,
   DEFAULT_INACTIVE_PROTECT_DAYS,
@@ -169,7 +171,7 @@ export async function runInactiveNeighborCleanup(input: InactiveNeighborCleanupI
   const sessionExists = await fs.stat(sessionPath("naver.json")).catch(() => null);
   if (!sessionExists) throw new Error(`세션 없음: ${sessionPath("naver.json")}. npm run naver:login 실행 필요`);
 
-  const inactiveDays = Math.max(30, Math.floor(input.inactiveDays));
+  const inactiveDays = Math.max(MIN_INACTIVE_DAYS, Math.floor(input.inactiveDays));
   const protectDays = Math.max(0, Math.floor(input.protectDays));
   const maxCount = Math.max(1, Math.floor(input.maxCount));
   const inactiveCutoff = cleanupCutoffDate(inactiveDays);
