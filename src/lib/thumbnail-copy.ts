@@ -82,7 +82,7 @@ export type AskCopyModel = (prompt: string) => Promise<string>;
 
 const defaultAsk: AskCopyModel = async (prompt) => {
   const res = await createWithMinThinking(
-    { model: CONTENT_STUDIO_MODEL_ID, max_tokens: 400, messages: [{ role: "user", content: prompt }] },
+    { model: CONTENT_STUDIO_MODEL_ID, max_tokens: 2000, messages: [{ role: "user", content: prompt }] },
     { timeout: 30_000, maxRetries: 1 }
   );
   return res.content.filter((block) => block.type === "text").map((block) => (block as { text: string }).text).join("");

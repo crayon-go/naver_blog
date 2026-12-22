@@ -1,6 +1,6 @@
 import { focusWeight } from "./topic-focus";
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
-import type { Message, MessageCreateParamsNonStreaming, ThinkingConfigParam } from "@anthropic-ai/sdk/resources/messages";
+import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { blogName, greeting } from "./blog-identity";
 import { EDITORIAL_TRUTH_POLICY } from "./editorial-policy";
 
@@ -23,7 +23,7 @@ export function anthropic(): AnthropicBedrock {
 // cross-region 프로파일이고, 5세대는 날짜/버전 suffix가 없다(`-v1:0` 붙이면 실패).
 // 운영 계정이 application profile을 요구하면 BEDROCK_* 또는 상속된 표준 모델 변수에 해당 ARN을 지정한다.
 //
-// ⚠️ Opus 5 / Sonnet 5는 `thinking`을 생략하면 adaptive thinking이 켜진다
+// ⚠️ 5세대 Opus/Sonnet은 `thinking`을 생략하면 adaptive thinking이 켜진다
 // (Opus 4.7·Haiku 4.5는 꺼짐이 기본이었음). max_tokens가 thinking + 응답 텍스트
 // 합계 상한이므로, 호출부 max_tokens에 thinking 몫의 여유를 둬야 잘리지 않는다.
 export const DRAFT_MODEL_ID =
@@ -31,29 +31,30 @@ export const DRAFT_MODEL_ID =
   process.env.ANTHROPIC_DEFAULT_OPUS_MODEL ??
   "global.anthropic.claude-opus-5";
 
-// 댓글·콘텐츠 스튜디오용. Haiku 계열에서 Sonnet 5로 상향(2026-08), 운영은 Sonnet 5.5 프로필(2026-09-30).
+// 댓글·콘텐츠 스튜디오용. Haiku 계열에서 Sonnet 5로 상향(2026-08), 운영은 Sonnet 5.6 프로필(2026-12-22).
 export const COMMENT_MODEL_ID =
   process.env.BEDROCK_COMMENT_MODEL_ID ??
   process.env.COMMENT_MODEL_ID ??
   process.env.ANTHROPIC_DEFAULT_SONNET_MODEL ??
   "global.anthropic.claude-sonnet-5";
 
-// 짧은 출력(댓글·헬스체크)용 최저 thinking 설정. 받는 값이 모델마다 다르다:
-//   - Sonnet 5.5: "disabled"를 400으로 거부하고 "between_tools"만 받는다(2026-09-30 Bedrock 실측)
-//   - Haiku 5.5: "between_tools"는 Sonnet 5.5 전용이라 거부하고 "disabled"를 받는다
+// 짧은 출력(댓글·헬스체크·썸네일 문구·상품 검색어)용 최저 thinking 설정. 받는 값이 모델마다 다르다:
+//   - Haiku 5.5: thinking "disabled"를 받는다
+//   - Sonnet 5.6: thinking을 끌 수 없어 "disabled"를 400으로 거부한다 → thinking은 생략하고 effort "low"
+//     (low에서도 생각할 수 있으므로 호출부 max_tokens에 여유를 둔다, 2026-12-22 Bedrock 실측)
 // application profile ARN만으로는 어떤 모델인지 알 수 없어, thinking 때문에 400이면 다음 값으로
-// 한 번 더 보내고 통한 값을 모델 ID별로 기억한다. between_tools는 설치된 SDK(0.95) 타입에 없어 캐스트한다.
-export const MIN_THINKING = { type: "between_tools" } as unknown as ThinkingConfigParam;
-const MIN_THINKING_OPTIONS: ThinkingConfigParam[] = [MIN_THINKING, { type: "disabled" }];
+// 한 번 더 보내고 통한 값을 모델 ID별로 기억한다.
+type MinThinking = Pick<MessageCreateParamsNonStreaming, "thinking" | "output_config">;
+const MIN_THINKING_OPTIONS: MinThinking[] = [{ thinking: { type: "disabled" } }, { output_config: { effort: "low" } }];
 const minThinkingIndex = new Map<string, number>();
 
 export async function createWithMinThinking(
-  params: Omit<MessageCreateParamsNonStreaming, "thinking">,
+  params: Omit<MessageCreateParamsNonStreaming, "thinking" | "output_config">,
   options?: Parameters<AnthropicBedrock["messages"]["create"]>[1]
 ): Promise<Message> {
   for (let i = minThinkingIndex.get(params.model) ?? 0; ; i++) {
     try {
-      const message = await anthropic().messages.create({ ...params, thinking: MIN_THINKING_OPTIONS[i] }, options);
+      const message = await anthropic().messages.create({ ...params, ...MIN_THINKING_OPTIONS[i] }, options);
       minThinkingIndex.set(params.model, i);
       return message;
     } catch (error) {
@@ -68,7 +69,7 @@ export const CONTENT_STUDIO_MODEL_ID =
   process.env.BEDROCK_CONTENT_STUDIO_MODEL_ID ?? COMMENT_MODEL_ID;
 
 // 주제 추천. 후보는 뒤에서 검색량·경쟁·중복 검사가 다시 거르므로 Opus가 아니어도 된다
-// (2026-10-21 비용 절감 — 운영은 .env.local의 Sonnet 5.5 프로필). 비우면 초안 모델을 따른다.
+// (2026-10-21 비용 절감 — 운영은 .env.local의 Sonnet 프로필). 비우면 초안 모델을 따른다.
 export const SUGGEST_MODEL_ID =
   process.env.BEDROCK_SUGGEST_MODEL_ID ?? DRAFT_MODEL_ID;
 

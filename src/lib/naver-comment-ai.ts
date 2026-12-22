@@ -108,11 +108,10 @@ export async function generateAiComment(snippet: PostSnippet, avoid: string[] = 
     try {
       const res = await createWithMinThinking({
         model: COMMENT_MODEL_ID,
-        // 댓글은 60~100자면 충분하고 200자 넘으면 아래에서 버린다. Sonnet 5 이후 thinking이
-        // 기본 on이라 max_tokens(=thinking+텍스트 합계)를 300으로 두면 thinking이 다 먹고
-        // 댓글이 잘린다(실측 stop_reason=max_tokens). 짧은 답에 thinking은 불필요 → 끈다
-        // (끄는 값은 모델마다 달라 createWithMinThinking이 고른다).
-        max_tokens: 300,
+        // 댓글은 60~100자면 충분하고 200자 넘으면 아래에서 버린다. max_tokens는 thinking+텍스트
+        // 합계 상한이고 Sonnet 5.6은 thinking을 끌 수 없어(effort low) 여유를 둔다 — 300이던 때
+        // thinking이 다 먹고 댓글이 잘린 적이 있다. 상한이라 안 쓴 만큼은 과금되지 않는다.
+        max_tokens: 2000,
         system: COMMENT_SYSTEM_PROMPT,
         messages: [
           {

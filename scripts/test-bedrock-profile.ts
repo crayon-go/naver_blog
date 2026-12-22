@@ -77,7 +77,7 @@ for (const scenario of cases) {
   });
 }
 
-// 2026-10-21 비용 절감: 주제 추천 모델을 따로 고르고, 댓글·헬스체크의 thinking 끄기 값을 모델에 맞춘다.
+// 2026-10-21 비용 절감: 주제 추천 모델을 따로 고르고, 댓글·헬스체크의 thinking 최소 설정을 모델에 맞춘다.
 function runOffline(script: string, env: Record<string, string>) {
   const child = spawnSync(process.execPath, ["--require", "tsx/cjs", "--eval", script], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
@@ -100,18 +100,18 @@ test("suggestion model follows the writer unless set on its own", () => {
   runOffline(script, { BEDROCK_MODEL_ID: writer, BEDROCK_SUGGEST_MODEL_ID: sonnet, EXPECT_WRITER: writer, EXPECT_SUGGEST: sonnet });
 });
 
-test("minimal thinking falls back to disabled once per model and remembers it", () => {
+test("minimal thinking falls back to low effort once per model and remembers it", () => {
   runOffline(`
     const assert = require("node:assert/strict");
     const sent = [];
-    // Haiku 5.5는 between_tools(Sonnet 5.5 전용)를 거부하고, Sonnet 5.5는 disabled를 거부한다.
+    // Haiku 5.5는 disabled를 받고, Sonnet 5.6은 disabled를 거부해 effort low로 보내야 한다.
     globalThis.fetch = async (input, init) => {
       const model = decodeURIComponent(new URL(String(input)).pathname).split("/model/")[1].replace("/invoke", "");
-      const thinking = JSON.parse(String(init.body)).thinking.type;
-      sent.push(model.endsWith("haiku") ? "haiku:" + thinking : "sonnet:" + thinking);
-      const rejected = model.endsWith("haiku") ? thinking === "between_tools" : thinking === "disabled";
-      if (rejected) {
-        return Response.json({ message: "thinking.type " + thinking + " is not supported for this model" }, { status: 400 });
+      const body = JSON.parse(String(init.body));
+      const setting = body.thinking?.type ?? "effort-" + body.output_config.effort;
+      sent.push((model.endsWith("haiku") ? "haiku:" : "sonnet:") + setting);
+      if (!model.endsWith("haiku") && setting === "disabled") {
+        return Response.json({ message: '"thinking.type.disabled" is not supported for this model' }, { status: 400 });
       }
       return Response.json({
         id: "offline-message", type: "message", role: "assistant", model,
@@ -125,7 +125,8 @@ test("minimal thinking falls back to disabled once per model and remembers it", 
       assert.equal((await ask("test-haiku")).content[0].text, "offline");
       await ask("test-haiku");
       await ask("test-sonnet");
-      assert.deepEqual(sent, ["haiku:between_tools", "haiku:disabled", "haiku:disabled", "sonnet:between_tools"]);
+      await ask("test-sonnet");
+      assert.deepEqual(sent, ["haiku:disabled", "haiku:disabled", "sonnet:disabled", "sonnet:effort-low", "sonnet:effort-low"]);
     })().catch((error) => { console.error(error); process.exitCode = 1; });
   `, {});
 });

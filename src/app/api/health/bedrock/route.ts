@@ -18,8 +18,8 @@ async function check(): Promise<ServiceHealth> {
     };
   }
   // Bearer token이 유효한지 최소 메시지 호출로 확인.
-  // thinking은 끈다 — 켜져 있으면(Sonnet 5 이후 기본값) 1~2토큰짜리 헬스체크가
-  // thinking에 다 쓰여 응답이 비고, 불필요한 토큰도 태운다.
+  // thinking은 최소로 — 불필요한 토큰을 태우지 않는다. 몇 토큰 상한이라 응답이 비어도
+  // 호출이 성공하면 정상으로 본다.
   const result = await timed(async () => {
     return await createWithMinThinking(
       {

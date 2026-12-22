@@ -392,7 +392,7 @@ export function parseLeads(raw: string, count: number): (string | null)[] | null
 
 const defaultCopy: AskModel = async (system, prompt) => {
   const res = await createWithMinThinking(
-    { model: AFFILIATE_COPY_MODEL_ID, max_tokens: 800, system, messages: [{ role: "user", content: prompt }] },
+    { model: AFFILIATE_COPY_MODEL_ID, max_tokens: 2000, system, messages: [{ role: "user", content: prompt }] },
     { timeout: 40_000, maxRetries: 1 }
   );
   return res.content.filter((block) => block.type === "text").map((block) => (block as { text: string }).text).join("");
