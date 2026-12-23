@@ -1796,6 +1796,17 @@ export function issueWindowRoom(daily: number, index: number, alreadyPlanned: nu
 
 const ISSUE_WINDOW_SUGGEST_ROUNDS = 3;
 
+// 그림 작업은 완료 신호를 보낸 뒤에 잠금을 푼다. 신호만 보고 바로 승격하면 마지막 글이 '작업 중'으로 걸러져
+// review에 남고 예약에서 빠진다(12-21~23: 이슈 창마다 2건 중 1건만 등록). 잠금이 풀릴 때까지 잠깐 기다린다.
+export async function waitForDraftImageRelease(draftId: number, timeoutMs = 10_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (currentDraftImageOperation(draftId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+}
+
 // 이슈 주제 하나를 초안·그림까지 — 검토 완료 조건을 채우면 true.
 async function prepareIssueTopic(topicId: number): Promise<boolean> {
   const draftJob = startDraftGeneration(topicId);
@@ -1806,6 +1817,7 @@ async function prepareIssueTopic(topicId: number): Promise<boolean> {
   if (imageGenerationEnabled()) {
     const imageJob = startImageGeneration(draft.id, { onlyMissing: true });
     if (imageJob.ok) await waitForJobFinal(imageJob.job).catch(() => {});
+    await waitForDraftImageRelease(draft.id);
   }
   return reviewCompletionIssues(topicId).length === 0;
 }
@@ -1878,7 +1890,7 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
   const summary = await startPublishViaJob(scope);
   logOperation({
     kind: "publish",
-    status: summary.success > 0 ? "success" : "warn",
+    status: summary.success >= ready.length ? "success" : "warn",
     message: `${label} 완료 — 이슈 글 ${ready.length}건 준비, 예약 성공 ${summary.success} 실패 ${summary.failed}${fallback ? ` (시간표 밖 시각 ${fallback}건)` : ""}`,
     detail: { topicIds: ready, summary },
   });

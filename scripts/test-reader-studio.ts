@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { db, closeDb, setSetting } from "../src/lib/db";
 import { listAccounts, runWithAccount } from "../src/lib/account-context";
-import { draftProblems, rankCandidate, rejectTopic } from "../src/lib/reader-strategy";
+import { draftProblems, rankCandidate, readerWording, rejectTopic } from "../src/lib/reader-strategy";
 import { kstDate, readerBoard } from "../src/lib/reader-metrics";
 import * as readersRoute from "../src/app/api/readers/route";
 import { allocateOverhaul, runOverhaulSuggest } from "../src/lib/overhaul-suggest";
@@ -103,6 +103,12 @@ test("future and duplicate news discarded, fabricated experience and incomplete 
   const item = { title:"지원 발표", publishedAt:now, link:"a", originallink:"b", description:"내용",press:"뉴스" };
   assert.equal(distinctNews([item,{...item,title:"다른 제목"},{...item,originallink:"c"},{...item,title:"다른 뉴스",originallink:"d",publishedAt:new Date(+now+1)}],0,+now).length,1);
   assert.ok(draftProblems("신청 순서","직접 신청해 보니").length>=2);
+});
+
+test("internal wording is rewritten for readers without touching ordinary uses", () => {
+  assert.equal(readerWording("날짜는 근거 기사에 없습니다. 이 글의 근거 기사, 이번 근거 자료에서"), "날짜는 참고한 기사에 없습니다. 이 글이 참고한 기사, 이번에 참고한 자료에서");
+  assert.equal(readerWording("판정 근거 자료를 살펴보세요"), "판정 근거 자료를 살펴보세요");
+  assert.ok(draftProblems("제목", readerWording("[근거 기사 — 지시")).includes("제목 또는 지시문 노출"));
 });
 
 test("issue fallback respects review, daily cap, retry uniqueness and expiry", () => main(() => {

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { anthropic, DRAFT_MODEL_ID, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
 import { blogName, ourBlogIds } from "./blog-identity";
 import { currentDesk } from "./reader-desk";
-import { draftProblems, rejectTopic } from "./reader-strategy";
+import { draftProblems, readerWording, rejectTopic } from "./reader-strategy";
 import { formatOf, formatSystemPrompt, overhaulCategory, type ContentFormat } from "./content-formats";
 import { gatherNewsEvidence, newsEvidenceLines } from "./news-sources";
 import { analyzeDraftQuality } from "./content-quality";
@@ -656,7 +656,7 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
     if (!textBlock || textBlock.type !== "text") throw new DraftResponseError("NO_TEXT_BLOCK", "Claude 응답에 텍스트 블록이 없음");
     const parsed = extractDraftJSON(textBlock.text);
     // 예전 정리(normalizeGeneratedMarkdown)는 맨 앞 요약 인용구를 지운다 — 새 형식은 그 인용구가 구성의 일부라 쓰지 않는다.
-    const bodyMd = parsed.body_md.replace(/\n{3,}/g, "\n\n").trim();
+    const bodyMd = readerWording(parsed.body_md.replace(/\n{3,}/g, "\n\n").trim());
     const issues = draftProblems(parsed.title, bodyMd);
     if (overhaulCategory(topic.category)?.timing === "evergreen" && rejectTopic(parsed.title, "evergreen")) issues.push("예약 시점에 유효하지 않은 제목");
     if (issues.length) throw new DraftResponseError("EDITORIAL_CHECK", issues.join(" · "));

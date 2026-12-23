@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { db, setSetting, getSettings } from "../src/lib/db";
-import { autopilotRunSnapshot, batchDailyLimit, issueWindowsFor, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, listAutopilotRuns, runAutopilotOnce, tickAutopilot, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
+import { autopilotRunSnapshot, batchDailyLimit, issueWindowsFor, getAutopilotPreview, getPrepareStatus, isAutopilotRunning, listAutopilotRuns, runAutopilotOnce, tickAutopilot, waitForDraftImageRelease, waitForNaverIdleBeforePublish } from "../src/lib/autopilot";
 import { nextPublishingDate, planAndPersistSchedules, restDaysAhead } from "../src/lib/scheduler";
 import { publishDayBudget, type PublishScope } from "../src/lib/publish-scope";
 import { runScheduledRegistrations } from "../src/lib/naver-worker";
@@ -1101,6 +1101,21 @@ test("a full ready budget skips old incomplete stock even on the next run", asyn
   assert.deepEqual(fake.drafts, []);
   assert.deepEqual(fake.suggestions, []);
   assert.deepEqual(statuses([saved, ...stock.map((row) => row.id)]), ["review", "review_done", "review_done"]);
+});
+
+// 12-21~23: 이슈 창이 그림 완료 신호 직후 승격해, 아직 안 풀린 잠금 때문에 마지막 글이 매번 예약에서 빠졌다.
+test("issue window waits for the image lock that is released after the final event", async () => {
+  const draftId = draft(topic("review"));
+  const lease = tryAcquireDraftImageLock(draftId, "offline image");
+  assert.ok(lease);
+  const job = getOrCreateJob(`thumbnails:${draftId}`, "thumbnails").job;
+  job.emitter.once("final", () => setTimeout(() => releaseDraftImageLock(lease), 30));
+  setImmediate(() => emitFinal(job, "done", "done", {}));
+  await waitForJobFinal(job);
+  assert.ok(currentDraftImageLease(draftId), "the lock is still held when the final event arrives");
+  assert.equal(await waitForDraftImageRelease(draftId, 0), false);
+  assert.equal(await waitForDraftImageRelease(draftId), true);
+  assert.equal(currentDraftImageLease(draftId), undefined);
 });
 
 // 10-16~20 Azure 장애: 복구가 전부 실패한 뒤 새 주제로 채우던 것이 하루 98건 폭주의 원인이었다 — 이제는 멈춘다.

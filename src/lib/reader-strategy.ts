@@ -38,6 +38,15 @@ export function rejectTopic(title: string, timing: PublishTiming) {
   return null;
 }
 
+// 작업 지시용 말('근거 기사')이 본문에 그대로 나간 글이 12-14~23에 204건 중 30건 — 독자 말로 바꾼다.
+// '판정 근거 자료'처럼 원래 뜻으로 쓴 '근거 자료'는 그대로 둔다.
+export function readerWording(body: string): string {
+  return body
+    .replace(/이 글의 근거 (기사|자료)/g, "이 글이 참고한 $1")
+    .replace(/이번 근거 (기사|자료)/g, "이번에 참고한 $1")
+    .replace(/(?<!\[)근거 기사/g, "참고한 기사");
+}
+
 export function draftProblems(title: string, body: string) {
   const errors: string[] = [];
   if (/\n/.test(title) || title.length > 65 || /<\/?(?:body|title|tags)>|\[근거 기사|\[참고 자료|user prompt/i.test(title + "\n" + body)) errors.push("제목 또는 지시문 노출");
