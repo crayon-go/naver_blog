@@ -244,7 +244,8 @@ import { countNaverWrites, listNaverWriteEvents, repeatedBlogStats } from "../sr
 import { currentRunTrigger, runWithTrigger } from "../src/lib/run-trigger";
 import { collectPeerTopics } from "../src/lib/peer-topics";
 import { blogName, greeting, ourBlogIds } from "../src/lib/blog-identity";
-import { describeSchedule, effectiveIntervalSeconds, getSchedule, pickRestKind, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS } from "../src/lib/automation-schedule";
+import { describeSchedule, effectiveIntervalSeconds, getSchedule, pickRestKind, randomizedTargetCount, saveSchedule, SCHEDULE_COUNT_PARAM, SCHEDULE_KINDS, shouldSyncAcceptedAfterFailure } from "../src/lib/automation-schedule";
+import { NEIGHBOR_ACCOUNT_LIMIT_MESSAGE } from "../src/lib/naver-neighbor";
 import {
   cancelledRequestCount,
   cleanupCutoffDate,
@@ -455,6 +456,7 @@ const tests: { name: string; fn: TestFn }[] = [
   { name: "neighbor-job: randomized target plan and actual wait are exposed to progress UI", fn: testTargetPlanExposure },
   { name: "autopilot: lists runs with duration and stage counts", fn: testListAutopilotRuns },
   { name: "automation-schedule: skips the enable day only after the set time", fn: testScheduleEnableDaySkip },
+  { name: "automation-schedule: syncs accepted neighbors after a 5,000-limit stop only", fn: testSyncAcceptedAfterLimit },
   { name: "neighbors: resolves full group to next numbered group", fn: testGroupOverflowResolution },
 ];
 
@@ -6904,6 +6906,14 @@ async function testAutomationIntervalContract() {
   );
   // 간격은 실행 전에 params에 한 번 정규화된다 — 러너와 시작 로그가 같은 값을 본다.
   assert.match(schedule, /params\.intervalSeconds = effectiveIntervalSeconds\(kind, params\.intervalSeconds\)/);
+}
+
+// 5,000명 한도로 끝난 신청 뒤에도 수락 동기화를 한다 — 세션 만료·취소는 제외(2026-12-25).
+async function testSyncAcceptedAfterLimit() {
+  assert.equal(shouldSyncAcceptedAfterFailure("neighbor-request", new Error(NEIGHBOR_ACCOUNT_LIMIT_MESSAGE)), true);
+  assert.equal(shouldSyncAcceptedAfterFailure("neighbor-request", new Error("네이버 세션이 만료되었습니다.")), false);
+  assert.equal(shouldSyncAcceptedAfterFailure("neighbor-request", new Error("취소되었습니다.")), false);
+  assert.equal(shouldSyncAcceptedAfterFailure("neighbor-comment", new Error(NEIGHBOR_ACCOUNT_LIMIT_MESSAGE)), false);
 }
 
 // 자동실행 목표 수 랜덤화 — 설정 80이면 실제 목표는 75~85 사이, 최소 1 미만으로는 안 떨어진다.

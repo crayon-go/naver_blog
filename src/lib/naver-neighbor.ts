@@ -66,6 +66,10 @@ class NeighborGroupFullError extends NeighborFatalError {}
 // "완료 0/45"로 묻히지 않게 실행 자체를 실패로 끝내 대시보드에 사유를 띄운다.
 class NeighborAccountLimitError extends NeighborFatalError {}
 
+// 실행 끝의 에러는 job을 거치며 문구만 남는다 — 한도로 끝난 실행인지는 이 문구로 가른다.
+export const NEIGHBOR_ACCOUNT_LIMIT_MESSAGE =
+  "내 이웃 수가 네이버 한도(5,000명)를 넘어 더 이상 신청할 수 없습니다. 네이버 이웃 관리에서 이웃을 정리해야 다시 신청됩니다.";
+
 // 페이지 본문에서 "한도 안내" 문구가 감지된 경우. 단, 이게 진짜 일일 한도인지는
 // 호출부가 오늘 신청 수(DB 카운터)와 대조해 판단한다 — false positive면 한 후보만 실패 처리하고 계속 진행.
 class NeighborLimitError extends NeighborFatalError {
@@ -433,9 +437,7 @@ export function classifyBuddyAddText(text: string): { status: NeighborResultStat
   // 상대 블로그 탓으로 오분류돼 225명을 헛방문했다(2026-10-05 실측 원문:
   // "나의 이웃수가 5,000명이 초과되어 더 이상 이웃을 추가할 수 없습니다.").
   if (/나의\s*이웃\s*수가[^\n]*초과/.test(text)) {
-    throw new NeighborAccountLimitError(
-      "내 이웃 수가 네이버 한도(5,000명)를 넘어 더 이상 신청할 수 없습니다. 네이버 이웃 관리에서 이웃을 정리해야 다시 신청됩니다."
-    );
+    throw new NeighborAccountLimitError(NEIGHBOR_ACCOUNT_LIMIT_MESSAGE);
   }
   if (text.includes("서로이웃 신청을 받지 않")) {
     return { status: "skipped", message: "서로이웃 신청을 받지 않는 블로그" };

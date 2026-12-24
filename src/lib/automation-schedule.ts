@@ -30,7 +30,7 @@ import { emitTargetPlan, kindLabel, neighborJobKey, startNeighborJob } from "./n
 import { logOperation } from "./operation-log";
 import { collectNeighborKeywords } from "./neighbor-keywords";
 import { recentlyUsedSearchKeywords, SEARCH_KEYWORD_REUSE_DAYS } from "./search-keyword-usage";
-import { runNeighborRequests } from "./naver-neighbor";
+import { NEIGHBOR_ACCOUNT_LIMIT_MESSAGE, runNeighborRequests } from "./naver-neighbor";
 import { getSharedRequestMessages, setSharedRequestMessages } from "./shared-request-messages";
 import { runNeighborFeedLikes } from "./naver-neighbor-like";
 import { runSearchLikes } from "./naver-search-like";
@@ -516,10 +516,12 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
         message: `자동실행(${kindLabel(kind)}) 실패: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
-    return;
+    if (!shouldSyncAcceptedAfterFailure(kind, err)) return;
   }
 
   // 신청이 완주하면 수락 동기화 — 신청→수락 전환율(keywordStats) 데이터를 매일 채운다.
+  // 5,000명 한도에 닿아 끝난 날도 신청은 정상으로 나간 것이라 동기화한다(호두방정이 12-20부터 매일
+  // 한도로 끝나 수락 집계가 멈춰 있었다).
   if (kind === "neighbor-request") {
     try {
       const { syncAcceptedNeighbors } = await import("./neighbor-accept-sync");
@@ -532,6 +534,11 @@ async function runScheduledAutomation(schedule: AutomationSchedule, today: strin
       });
     }
   }
+}
+
+// 실패로 끝난 실행 뒤에도 수락 동기화를 할지 — 이웃 한도만 예외다. 세션 만료·취소 뒤에는 네이버에 더 접속하지 않는다.
+export function shouldSyncAcceptedAfterFailure(kind: NeighborJobKind, err: unknown): boolean {
+  return kind === "neighbor-request" && err instanceof Error && err.message.includes(NEIGHBOR_ACCOUNT_LIMIT_MESSAGE);
 }
 
 async function pickAutoKeyword(schedule: AutomationSchedule): Promise<{ picked: string | null; alternates: string[] }> {
