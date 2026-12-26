@@ -92,6 +92,22 @@ async function main() {
     await pause(page, 4000);
     const stat = page.frames().find((frame) => frame.url().includes("blog.stat.naver.com/blog/"));
     if (!stat) throw new Error("통계 프레임을 못 찾음");
+    // --ranks 8: 주별 조회수 순위(글 단위)만 받고 끝낸다 — 카테고리별 성과 비교용.
+    const ranksArg = process.argv.indexOf("--ranks");
+    if (ranksArg > 0) {
+      const now = new Date(Date.now() + 9 * 3_600_000);
+      const thisMonday = now.getTime() - ((now.getUTCDay() + 6) % 7) * 86_400_000;
+      const rows = [];
+      for (let i = 1; i <= Math.min(12, Number(process.argv[ranksArg + 1]) || 8); i++) {
+        const week = new Date(thisMonday - i * 7 * 86_400_000).toISOString().slice(0, 10);
+        const body = await stat.evaluate(async (url) => (await fetch(url, { credentials: "include" })).text(), `/api/blog/rank/cvContentPc?timeDimension=WEEK&startDate=${week}&exclude=`).catch(String);
+        rows.push({ week, body });
+        await page.waitForTimeout(350 + Math.round(Math.random() * 400));
+      }
+      fs.writeFileSync(path.join(dir, "ranks.json"), JSON.stringify(rows));
+      console.log(`[${blogId}] 주별 조회 순위 ${rows.length}주`);
+      return;
+    }
     // --around 2026-11-15: 그날 앞뒤 5일의 일별 유입 경로와 앞뒤 주의 조회수 순위만 받고 끝낸다(유입이 꺾인 날 찾기).
     const aroundArg = process.argv.indexOf("--around");
     if (aroundArg > 0) {

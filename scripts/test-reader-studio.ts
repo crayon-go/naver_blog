@@ -10,6 +10,7 @@ import { kstDate, readerBoard } from "../src/lib/reader-metrics";
 import * as readersRoute from "../src/app/api/readers/route";
 import { allocateOverhaul, runOverhaulSuggest } from "../src/lib/overhaul-suggest";
 import { docOpportunity, docTier } from "../src/lib/blog-doc-count";
+import { pickRelated, seedsForDay } from "../src/lib/keyword-signals";
 import { distinctNews } from "../src/lib/news-sources";
 import { getPrepareStatus, issueWindowRoom, scheduleIssueFallback } from "../src/lib/autopilot";
 import { nextPublishingDate } from "../src/lib/scheduler";
@@ -100,10 +101,10 @@ test("recommendations rank candidates before accepting the first eligible topic 
   assert.equal(rejectTopic("실시간","issue"),null);
 }));
 
-test("future and duplicate news discarded, fabricated experience and incomplete drafts flagged", () => {
+test("future and duplicate news discarded, light experience allowed, incomplete drafts flagged", () => {
   const item = { title:"지원 발표", publishedAt:now, link:"a", originallink:"b", description:"내용",press:"뉴스" };
   assert.equal(distinctNews([item,{...item,title:"다른 제목"},{...item,originallink:"c"},{...item,title:"다른 뉴스",originallink:"d",publishedAt:new Date(+now+1)}],0,+now).length,1);
-  assert.ok(draftProblems("신청 순서","직접 신청해 보니").length>=2);
+  assert.deepEqual(draftProblems("신청 순서","직접 신청해 보니"),["본문 분량 또는 소제목 부족"]);
 });
 
 test("internal wording is rewritten for readers without touching ordinary uses", () => {
@@ -190,6 +191,15 @@ test("a narrow keyword the ad tool cannot measure is judged by its head term", a
   assert.equal((await run(5_000)).picked.length,1);
   assert.match((await run(40)).rejected[0].reason,/검색량 부족/);
 }));
+
+test("related keywords: only seed-related terms in the volume band, unused ones", () => {
+  const row = (keyword: string, monthlyTotal: number) => ({keyword,monthlyTotal});
+  const rows = [row("연말정산",90_000),row("연말정산하는법",8_000),row("진공포장기",9_000),row("IRP연말정산",700),row("연말정산기간",20),row("파킹통장금리",5_000)];
+  assert.deepEqual(pickRelated(rows,["연말정산","파킹통장"],new Set(["파킹통장금리"]),10).map(item => item.keyword),["연말정산하는법","IRP연말정산"]);
+  const cat = "경제·재테크::금융·절세";
+  assert.notDeepEqual(seedsForDay(cat,now),seedsForDay(cat,new Date(+now+86400000)));
+  assert.equal(seedsForDay(cat,now,0).filter(seed => seedsForDay(cat,now,1).includes(seed)).length,0);
+});
 
 test("a topic taken by a peer while generating is not queued twice", async () => main(async () => {
   const result = await runOverhaulSuggest({ count:1, timing:"evergreen", now, generate: async () => {

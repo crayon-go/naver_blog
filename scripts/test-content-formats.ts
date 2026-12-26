@@ -5,6 +5,7 @@ import { bodyImageHeadings, mdToHtml } from "../src/lib/markdown";
 import { categoryUsesBodyAiImages } from "../src/lib/content-track";
 import { planInfoCards, renderInfoCard } from "../src/lib/info-cards";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
+import { formatVariation, stripSourceLines, variationPromptLines } from "../src/lib/format-variation";
 import { newsEvidenceLines, pressName } from "../src/lib/news-sources";
 
 // 12-13 사용자 승인 카테고리 17개 — 형식 배정과 6:4(정리:이슈) 비율의 기반.
@@ -21,13 +22,14 @@ test("overhaul categories: 17 approved categories, each with a format and timing
   for (const category of OVERHAUL_CATEGORIES) assert.ok(FORMAT_SPECS[category.format], category.key);
 });
 
-test("format prompt: no greeting, no emoji, no forced line breaks, facts only from evidence, source line", () => {
+test("format prompt: no greeting, no emoji, no forced line breaks, facts only from evidence, no source line", () => {
   const prompt = formatSystemPrompt("연예·방송::스타 소식", "시험 블로그")!;
   assert.match(prompt, /인사·예고 문장을 쓰지 않는다/);
   assert.match(prompt, /이모티콘·이모지/);
   assert.match(prompt, /억지로 끊어 줄을 나누지 않는다/);
   assert.match(prompt, /\[근거 기사\]/);
-  assert.match(prompt, /출처: 매체명/);
+  assert.match(prompt, /출처를 쓰지 않는다/);
+  assert.doesNotMatch(prompt, /소제목 \d(?:~\d)?개 \+ 마무리/);
   assert.match(prompt, /본인·소속사가 공식 발표한 것만/);
   assert.match(formatSystemPrompt("경제·재테크::코인", "b")!, /투자 판단과 책임은 본인에게/);
   assert.equal(formatSystemPrompt("생활건강::몸 건강정보", "b"), null);
@@ -100,4 +102,20 @@ test("news evidence: press names from domains and a dated evidence block", () =>
   const lines = newsEvidenceLines([{ title: "제목", description: "요약", link: "l", originallink: "https://www.news1.kr/a", publishedAt: new Date("2026-12-13T10:00:00Z"), press: "뉴스1", text: "본문", fullText: true }]);
   assert.match(lines.join("\n"), /\[근거 기사/);
   assert.match(lines.join("\n"), /\(1\) 뉴스1 · /);
+});
+
+test("format variation: consecutive posts differ in title shape and structure, commas are the exception", () => {
+  const list = Array.from({ length: 140 }, (_, i) => formatVariation(1000 + i));
+  for (let i = 1; i < list.length; i++) {
+    assert.notEqual(list[i].titleShape.label, list[i - 1].titleShape.label);
+    assert.notEqual(list[i].sections, list[i - 1].sections);
+  }
+  assert.ok(list.filter((item) => item.titleShape.comma).length <= list.length * 0.2);
+  assert.ok(new Set(list.map((item) => [item.opening, item.sections, item.closing].join())).size >= 20);
+  assert.match(variationPromptLines(list.find((item) => !item.titleShape.comma)!).join("\n"), /쉼표를 쓰지 않는다/);
+});
+
+test("source lines are removed while speakers stay", () => {
+  assert.equal(stripSourceLines("경찰은 3명을 조사했다고 밝혔습니다(출처: 한 매체).\n\n본문입니다.\n\n---\n\n출처: 뉴시스(12월 3일), 연합뉴스"), "경찰은 3명을 조사했다고 밝혔습니다.\n\n본문입니다.");
+  assert.equal(stripSourceLines("자금 출처: 소명 기준을 봅니다"), "자금 출처: 소명 기준을 봅니다");
 });

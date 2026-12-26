@@ -26,7 +26,7 @@ export function rankCandidate(candidate: { title: string; keyword: string }, tim
     ? Math.min(25, Math.round(Math.log10(1 + volume / 30) * 9)) : 0;
   const score = 20 + (matched ? (timing === "issue" ? 35 : 18) : 0) + search
     + (key && title.startsWith(key) ? 12 : key && title.includes(key) ? 6 : 0)
-    + (intent ? 15 : 0) + (candidate.title.length >= 20 && candidate.title.length <= 40 ? 10 : 0);
+    + (intent ? 15 : 0) + (candidate.title.length >= 18 && candidate.title.length <= 32 ? 10 : 0);
   const reasons = [matched && "수집 자료 일치", volume !== undefined && timing === "evergreen" && "월 검색 " + volume.toLocaleString("ko-KR"),
     intent && "질문 구체적"].filter(Boolean).join(" · ");
   return { score, reasons };
@@ -51,7 +51,7 @@ export function draftProblems(title: string, body: string) {
   const errors: string[] = [];
   if (/\n/.test(title) || title.length > 65 || /<\/?(?:body|title|tags)>|\[근거 기사|\[참고 자료|user prompt/i.test(title + "\n" + body)) errors.push("제목 또는 지시문 노출");
   if (rejectTopic(title, "issue")) errors.push("과장·보장 제목");
-  if (/(?:제가|저는|저도|필자가)\s*(?:직접\s*)?(?:써|해|사용해|신청해|받아|가입해|방문해)\s*(?:보니|봤|본)|(?:직접|몇 번)\s*(?:써|사용해|신청해)\s*(?:보니|봤|본)/.test(body)) errors.push("확인되지 않은 직접 경험");
+  // 가벼운 경험담은 허용한다(12-26 사용자 결정 "경험담 써도돼") — 12-20에 넣은 '직접 경험' 검사는 뺐다.
   if (body.replace(/\s/g, "").length < 450 || (body.match(/^##\s+\S/gm) ?? []).length < 2) errors.push("본문 분량 또는 소제목 부족");
   return errors;
 }

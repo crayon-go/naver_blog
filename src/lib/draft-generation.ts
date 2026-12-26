@@ -4,6 +4,7 @@ import { blogName, ourBlogIds } from "./blog-identity";
 import { currentDesk } from "./reader-desk";
 import { draftProblems, readerWording, rejectTopic } from "./reader-strategy";
 import { formatOf, formatSystemPrompt, overhaulCategory, type ContentFormat } from "./content-formats";
+import { formatVariation, stripSourceLines, variationPromptLines } from "./format-variation";
 import { gatherNewsEvidence, newsEvidenceLines } from "./news-sources";
 import { analyzeDraftQuality } from "./content-quality";
 import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
@@ -556,6 +557,7 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
   const abortController = new AbortController();
   job.meta.abort = abortController;
   const query = topic.keyword?.trim() || topic.title.trim();
+  const variation = formatVariation(topic.id);
   try {
     stage = "studioMs";
     stageStartedAt = performance.now();
@@ -591,6 +593,8 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
       ...(references.length ? referencePromptLines(references) : []),
       ...focus,
       currentDesk().angle,
+      "",
+      ...variationPromptLines(variation),
       ...(recentTitles.length ? ["", "[이 카테고리 최근 글 제목 — 같은 각도·같은 제목을 피한다]", ...recentTitles.map((title) => `- ${title}`)] : []),
       "",
       "위 형식과 규칙으로 글을 쓰세요. 지정된 XML 태그(<title>/<tags>/<body>)로만 응답하세요.",
@@ -656,11 +660,11 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
     if (!textBlock || textBlock.type !== "text") throw new DraftResponseError("NO_TEXT_BLOCK", "Claude 응답에 텍스트 블록이 없음");
     const parsed = extractDraftJSON(textBlock.text);
     // 예전 정리(normalizeGeneratedMarkdown)는 맨 앞 요약 인용구를 지운다 — 새 형식은 그 인용구가 구성의 일부라 쓰지 않는다.
-    const bodyMd = readerWording(parsed.body_md.replace(/\n{3,}/g, "\n\n").trim());
+    const bodyMd = stripSourceLines(readerWording(parsed.body_md.replace(/\n{3,}/g, "\n\n").trim()));
     const issues = draftProblems(parsed.title, bodyMd);
     if (overhaulCategory(topic.category)?.timing === "evergreen" && rejectTopic(parsed.title, "evergreen")) issues.push("예약 시점에 유효하지 않은 제목");
     if (issues.length) throw new DraftResponseError("EDITORIAL_CHECK", issues.join(" · "));
-    const quality = { format, sources: evidence.map(e => ({ press: e.press, date: e.publishedAt.toISOString(), url: e.originallink })), evidence: timings.evidence, references: timings.references, chars: bodyMd.replace(/\s/g, "").length };
+    const quality = { format, titleShape: variation.titleShape.label, sources: evidence.map(e => ({ press: e.press, date: e.publishedAt.toISOString(), url: e.originallink })), evidence: timings.evidence, references: timings.references, chars: bodyMd.replace(/\s/g, "").length };
     const replaceDrafts = conn.transaction(() => {
       const oldDrafts = conn.prepare("SELECT id FROM drafts WHERE topic_id = ?").all(topic.id) as { id: number }[];
       conn.prepare("DELETE FROM drafts WHERE topic_id = ?").run(topic.id);
