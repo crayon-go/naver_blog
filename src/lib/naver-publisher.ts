@@ -295,6 +295,11 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
     step("set-visibility");
     await setVisibility(page, input.visibility ?? "전체공개");
 
+    // 공감 버튼은 계정에 저장된 기본값을 따라간다 — 차곡이는 그 값이 꺼져 있어 글 300건의 공감이 전부 숨었다(2026-12-26).
+    // 못 켜도 발행은 계속한다.
+    step("allow-sympathy");
+    if (!(await allowSympathy(page))) console.warn("[naver-publisher] '공감허용'을 켜지 못했습니다 — 계정 기본값대로 발행합니다.");
+
     // 태그를 예약시각 입력보다 먼저 처리한다.
     // 이유: jQuery UI datepicker가 외부 클릭 시 함께 발행 패널을 닫아버리는 경우가 있어,
     // 시각 입력을 마지막에 두면 패널이 닫힌 상태로 다음 단계가 실패한다.
@@ -1302,6 +1307,17 @@ async function setVisibility(
 ) {
   await ensurePublishPanelOpen(page);
   await selectRadioByText(page, v);
+}
+
+/** 발행 패널의 '공감허용'을 켠다. 이미 켜져 있으면 그대로 둔다. 켜진 상태면 true. */
+export async function allowSympathy(page: Page): Promise<boolean> {
+  await ensurePublishPanelOpen(page);
+  const isOn = () => page.evaluate(() => (document.getElementById("publish-option-sympathy") as HTMLInputElement | null)?.checked ?? null).catch(() => null);
+  const before = await isOn();
+  if (before !== false) return before === true;
+  await page.evaluate(() => (document.querySelector("label[for='publish-option-sympathy']") as HTMLElement | null)?.click()).catch(() => {});
+  await page.waitForTimeout(250);
+  return (await isOn()) === true;
 }
 
 async function selectRadioByText(page: Page, label: string) {
