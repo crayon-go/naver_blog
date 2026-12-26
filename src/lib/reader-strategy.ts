@@ -2,13 +2,13 @@ import type { PublishTiming } from "./content-formats";
 
 // 계정 순서는 스튜디오의 탭 순서다. 광범위한 주제에서도 같은 사건을 설명하는 관점을 나눈다.
 const DESKS = [
-  { label: "생활과 제도", focus: /지원금|금융·절세|정치·정책|사회 이슈|부동산/, angle: "독자에게 바뀌는 조건과 예외, 지금 확인할 공식 창구를 우선한다." },
-  { label: "도구와 활용", focus: /IT·AI|부업|앱테크|드라마|예능/, angle: "처음 접하는 독자가 막히는 지점, 실행 순서와 대안을 우선한다." },
-  { label: "비교와 일정", focus: /주식|코인|자격증|스포츠|스타 소식/, angle: "선택지를 가르는 기준, 전후 차이와 다음 일정을 우선한다." },
+  { label: "건강과 생활", angle: "집에서 바로 해 볼 수 있는 방법, 하면 안 되는 것, 병원이나 기관에 가야 하는 기준을 우선한다." },
+  { label: "도구와 활용", angle: "처음 접하는 독자가 막히는 지점, 실행 순서와 대안을 우선한다." },
+  { label: "돈과 제도", angle: "대상과 예외 조건, 선택지를 가르는 기준, 마감 날짜와 공식 창구를 우선한다." },
 ];
 
 export function desk(index: number) {
-  return DESKS[index] ?? { label: "종합", focus: /(?!)/, angle: "독자가 바로 판단할 수 있는 확인 기준을 우선한다." };
+  return DESKS[index] ?? { label: "종합", angle: "독자가 바로 판단할 수 있는 확인 기준을 우선한다." };
 }
 
 export function rankCandidate(candidate: { title: string; keyword: string }, timing: PublishTiming,

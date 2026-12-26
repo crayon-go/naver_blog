@@ -273,7 +273,7 @@ export async function runScheduledRegistrations(
       const usedDraftIds = relatedPicks.map((p) => p.draftId);
       const bodyMd = it.draft_body_md ?? "";
       // 개편 카테고리(content-formats.ts) 글은 새 모양(왼쪽 정렬 문단형).
-      const layout: MarkdownLayout = formatOf(it.topic_category) ? "news" : "classic";
+      const layout: MarkdownLayout = formatOf(it.topic_category, it.topic_source) ? "news" : "classic";
       const html = mdToHtml(bodyMd, { layout });
       const tags = parseNaverTags(it.draft_tags);
       const productSlots = usesProductSlots(trackOfSource(it.topic_source), affiliateOn, it.topic_category);

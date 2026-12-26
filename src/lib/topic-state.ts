@@ -78,8 +78,8 @@ export function reviewCompletionIssues(topicId: number): string[] {
   }
   const expectedBodyImages = bodyImageHeadings(row.body_md ?? "", {
     productSlots: usesProductSlots(trackOfSource(row.topic_source), affiliateEnabled(), row.category),
-    checklistCard: categoryUsesChecklistCard(row.category),
-    bodyAiImages: categoryUsesBodyAiImages(row.category),
+    checklistCard: categoryUsesChecklistCard(row.category, row.topic_source),
+    bodyAiImages: categoryUsesBodyAiImages(row.category, row.topic_source),
   });
   const missingBodyImages = expectedBodyImages.filter((heading) => {
     const image = images.find((item) => item.sectionIndex === heading.sectionIndex);

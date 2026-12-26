@@ -6,7 +6,8 @@
 // 새 카테고리 상위 블로그 글 153편 실측(왼쪽 정렬·줄 30~50자 문단형·인사말과 이모지 거의 없음·사진 4~7장·금융은 인용구와 표).
 // 정리: memory project-overhaul-2026-12.
 
-export type ContentFormat = "issue" | "info" | "money" | "apptech" | "guide";
+// life = 건강·생활(12-26 사용자 결정으로 재개 — 예전 체험 서사 형식이 아니라 새 형식으로 쓴다).
+export type ContentFormat = "issue" | "info" | "money" | "apptech" | "guide" | "life";
 /** issue = 당일 이슈 창에서 바로 발행, evergreen = 전날 준비해 예약. 하루 10건 중 6:4(사용자 승인). */
 export type PublishTiming = "issue" | "evergreen";
 
@@ -37,13 +38,26 @@ export const OVERHAUL_CATEGORIES: readonly OverhaulCategory[] = [
   { key: "IT·AI::스마트폰·앱", format: "guide", timing: "evergreen", guide: "새 스마트폰·업데이트·앱 기능·SNS(유튜브·인스타) 사용 팁. 출시일·가격은 공식 발표 근거, 루머 스펙은 '유출'로 구분." },
   { key: "자기계발::자격증·시험", format: "guide", timing: "evergreen", guide: "자격증·공무원·어학 시험 일정·접수·합격 기준·준비 순서. 일정은 공고 근거와 기준 연도." },
   { key: "자기계발::부업·N잡", format: "guide", timing: "evergreen", guide: "블로그·스마트스토어·앱테크·재능마켓 같은 부업 시작 순서와 현실적인 기대치. '월 00만 원' 같은 금액은 비워 두고, 수익 보장·불법 부업·다단계는 다루지 않는다." },
+  { key: "생활건강::생활건강 가이드", format: "life", timing: "evergreen", guide: "흔한 증상(입냄새·어지러움·독감 등)의 원인과 집에서 할 일, 병원에 갈 기준. 검진 확인서·진료의뢰서·처방전처럼 병원·건강 서류를 떼는 법과 비용·유효기간도 다룬다." },
+  { key: "생활건강::몸 건강정보", format: "life", timing: "evergreen", guide: "식품·영양성분의 효능과 부작용, 먹는 법, 같이 먹으면 안 되는 것, 검사 수치 읽는 법. 특정 브랜드 추천·처방약 가격과 구입처는 다루지 않는다." },
+  { key: "생활건강::부모님 건강", format: "life", timing: "evergreen", guide: "부모님을 돌보는 자녀가 읽는 글. 장기요양 등급·요양병원 고르기·간병·보청기·틀니·노년기 질환의 초기 신호. 등급·금액은 기준 연도를 붙이고 확인처(건강보험공단 1577-1000 등)를 남긴다. 부모님을 무력하게 그리지 않는다." },
+  { key: "생활건강::건강 식단", format: "life", timing: "evergreen", guide: "제철 식재료의 손질·보관·조리법, 혈당·혈압을 생각한 한 끼 구성. 재료 5~7가지·3~5단계로 끝나는 것만, 계량은 숟가락·컵으로. 식단으로 병을 고친다고 쓰지 않는다." },
+  { key: "생활건강::운동 스트레칭", format: "life", timing: "evergreen", guide: "집에서 따라 하는 스트레칭·걷기·근력 운동. 준비 자세·움직임·버티는 시간·횟수를 순서대로. 통증이 생기면 멈추고, 디스크·관절 수술·어지럼이 있으면 진료가 먼저라고 쓴다. 교정·완치 단정 금지." },
+  { key: "생활건강::피부 두피 관리", format: "life", timing: "evergreen", guide: "건조·각질·탈모·새치 고민의 원인과 세안·보습·샴푸 습관. 화장품·샴푸 사용 후기처럼 쓰지 않고 고르는 기준만. 시술·약은 피부과 상담 수준으로만." },
+  { key: "생활건강::꿈 심리", format: "life", timing: "evergreen", guide: "특정 꿈을 꾸고 찾아온 독자에게 첫 문단에서 답을 주고, 심리·수면 관점으로 푼다. 전통 해몽은 '옛 해몽에서는 ~로 봤다'로 한 번만. 길몽·흉몽 단정, 복권·재물운, 태아 성별 예측, 죽음·사고 예언은 쓰지 않는다." },
+  { key: "생활건강::마음건강 심리", format: "life", timing: "evergreen", guide: "직장·가족·친구 관계에서 겪는 구체적인 상황과 말 꺼내는 법, 번아웃·잠 문제의 자가 점검. 우울·상실·사별·자해 소재는 고르지 않는다. 진단·낙인 금지." },
+  { key: "리빙::리빙 정보", format: "life", timing: "evergreen", guide: "청소·세탁·곰팡이·막힌 변기·분리수거·대형 폐기물·관리비처럼 집에서 바로 막히는 문제. 재질·상황별로 되는 방법과 하면 안 되는 방법, 섞으면 위험한 세제를 분명히 쓴다. 특정 제품 추천 대신 고르는 기준." },
 ];
+
+const LIFE_PREFIXES = ["생활건강::", "리빙::"];
 
 export function overhaulCategory(key: string): OverhaulCategory | null {
   return OVERHAUL_CATEGORIES.find((category) => category.key === key) ?? null;
 }
 
-export function formatOf(category: string): ContentFormat | null {
+/** 건강·생활은 예전 형식 글(12-13 이전 재고)과 카테고리가 같다 — 새 추천(topic_source 'overhaul')이 고른 글만 새 형식이다. */
+export function formatOf(category: string, topicSource?: string | null): ContentFormat | null {
+  if (LIFE_PREFIXES.some((prefix) => category.startsWith(prefix)) && !topicSource?.startsWith("overhaul")) return null;
   return overhaulCategory(category)?.format ?? null;
 }
 
@@ -123,6 +137,17 @@ export const FORMAT_SPECS: Record<ContentFormat, { label: string; length: string
       "- 담을 내용(소제목 수·순서·묶음은 [이번 글 구성]대로): ① 무엇인지·누구에게 맞는지 ② 시작 순서(번호 목록 3~6단계, 메뉴 이름은 따옴표) ③ 실패하기 쉬운 단계와 복구 방법 ④ 요금·한도·주의점 ⑤ 비슷한 서비스와 차이(선택).",
       "- 기능·요금·숫자는 근거 안에서만 쓴다. 기종·버전 차이는 해당할 때만 짚는다.",
       "- 비교가 있으면 마크다운 표 1개(항목·A·B).",
+    ],
+  },
+  life: {
+    label: "생활·건강 해결형",
+    length: "1,400~1,900자",
+    images: "대표 사진 1장",
+    rules: [
+      "- 첫 문단은 독자가 겪는 상황과 지금 할 일을 2~3문장으로.",
+      "- 담을 내용(소제목 수·순서·묶음은 [이번 글 구성]대로, 주제에 맞는 것만): ① 원인이나 이유 ② 집에서 하는 방법(순서가 있으면 번호 목록 3~6단계) ③ 하면 안 되는 것·주의할 사람 ④ 병원·기관에 가야 하는 기준과 준비물 ⑤ 상황·재질·종류별 차이(마크다운 표 1개).",
+      "- 효능·관리 효과는 '도움이 될 수 있다' 수준으로 쓴다. 치료·완치·예방을 단정하지 않고, 약의 용량을 정해 주지 않는다. 위험 신호가 있으면 진료가 먼저라고 분명히 쓴다.",
+      "- 경험담은 살림·준비 과정의 요령까지만. 증상이 나았다거나 수치가 좋아졌다는 체험은 쓰지 않는다.",
     ],
   },
 };

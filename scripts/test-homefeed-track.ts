@@ -655,7 +655,7 @@ test("IT/AI and 경제/재테크: latin abbreviations pass only there, and top-l
 });
 
 // 12-13 사용자 결정: 생활건강·리빙은 새 글을 멈춘다(카테고리는 유지).
-test("paused categories: health and living stop, the agent categories stay", async () => {
+test("paused categories: old-format health and living stock stays paused, the agent categories stay", async () => {
   const { PAUSED_CATEGORY_PREFIXES, categoryPaused } = await import("../src/lib/suggest-categories");
   assert.equal(categoryPaused("생활건강::몸 건강정보", PAUSED_CATEGORY_PREFIXES), true);
   assert.equal(categoryPaused("리빙::반려동물", PAUSED_CATEGORY_PREFIXES), true);
@@ -663,6 +663,7 @@ test("paused categories: health and living stop, the agent categories stay", asy
   assert.equal(categoryPaused("경제/재테크", PAUSED_CATEGORY_PREFIXES), false);
   assert.equal(categoryPaused("생활건강::몸 건강정보"), false, "tests keep old fixtures unpaused by default");
   const autopilot = fs.readFileSync(path.join(process.cwd(), "src/lib/autopilot.ts"), "utf8");
-  assert.match(autopilot, /topic\.status !== "drafting" && !categoryPaused\(topic\.category\)/, "stock in paused categories is not scheduled");
+  assert.match(autopilot, /planWeight\(currentAccountKey\(\), topic\.category\) === 0 : categoryPaused\(topic\.category\)/, "old-format stock follows the pause list, new topics follow the blog plan");
+  assert.match(autopilot, /topic\.status !== "drafting" && !stopped\(topic\)/);
 });
 

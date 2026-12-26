@@ -58,15 +58,15 @@ export const NO_AFFILIATE_CATEGORIES: readonly string[] = ["IT/AI", "경제/재�
 // 빼자"). 이 두 카테고리는 그림이 인포그래픽 일러스트라(thumbnails.ts) 주황 글자 카드가 따로 놀았다. 그 소제목에도 그림을 만든다.
 export const NO_CHECKLIST_CARD_CATEGORIES: readonly string[] = ["IT/AI", "경제/재테크"];
 
-export function categoryUsesChecklistCard(category?: string | null): boolean {
+export function categoryUsesChecklistCard(category?: string | null, source?: string | null): boolean {
   // 12-13 개편 카테고리(content-formats.ts)도 카드 없이 그 소제목에 그림을 둔다.
-  return !category || (!NO_CHECKLIST_CARD_CATEGORIES.includes(category) && !formatOf(category));
+  return !category || (!NO_CHECKLIST_CARD_CATEGORIES.includes(category) && !formatOf(category, source));
 }
 
 // 소제목마다 AI 본문 그림을 만드는지 — 12-19 사용자 지적("무슨 의미가 있는 사진이지?"): 개편 형식 글은 AI 본문 그림 없이
 // 표지만 AI로 만들고, 본문에는 내용을 그대로 옮긴 정보 카드(info-cards.ts)만 발행 때 넣는다.
-export function categoryUsesBodyAiImages(category?: string | null): boolean {
-  return !category || !formatOf(category);
+export function categoryUsesBodyAiImages(category?: string | null, source?: string | null): boolean {
+  return !category || !formatOf(category, source);
 }
 
 export function categoryAllowsAffiliate(category?: string | null): boolean {

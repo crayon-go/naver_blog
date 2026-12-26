@@ -5,20 +5,23 @@ import { bodyImageHeadings, mdToHtml } from "../src/lib/markdown";
 import { categoryUsesBodyAiImages } from "../src/lib/content-track";
 import { planInfoCards, renderInfoCard } from "../src/lib/info-cards";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
+import { planIssueShare, planWeight } from "../src/lib/blog-plan";
 import { formatVariation, stripSourceLines, variationPromptLines } from "../src/lib/format-variation";
 import { newsEvidenceLines, pressName } from "../src/lib/news-sources";
 
 // 12-13 사용자 승인 카테고리 17개 — 형식 배정과 6:4(정리:이슈) 비율의 기반.
-test("overhaul categories: 17 approved categories, each with a format and timing", () => {
-  assert.equal(OVERHAUL_CATEGORIES.length, 17);
-  assert.equal(new Set(OVERHAUL_CATEGORIES.map((category) => category.key)).size, 17);
+test("overhaul categories: approved categories, each with a format and timing; health only for new-style topics", () => {
+  assert.equal(OVERHAUL_CATEGORIES.length, 26);
+  assert.equal(new Set(OVERHAUL_CATEGORIES.map((category) => category.key)).size, 26);
   assert.equal(formatOf("스포츠::야구"), "issue");
   assert.equal(formatOf("연예·방송::드라마·OTT"), "info");
   assert.equal(formatOf("이슈·뉴스::정부지원금"), "money");
   assert.equal(formatOf("경제·재테크::앱테크·이벤트"), "apptech");
   assert.equal(formatOf("IT·AI::AI 서비스"), "guide");
   assert.equal(formatOf("IT/AI"), null, "old keys keep the old layout until the switch");
-  assert.equal(formatOf("생활건강::몸 건강정보"), null);
+  assert.equal(formatOf("생활건강::몸 건강정보"), null, "stock from the classic format stays classic");
+  assert.equal(formatOf("생활건강::몸 건강정보", "overhaul,evergreen"), "life");
+  assert.equal(categoryUsesBodyAiImages("생활건강::몸 건강정보", "overhaul,evergreen"), false);
   for (const category of OVERHAUL_CATEGORIES) assert.ok(FORMAT_SPECS[category.format], category.key);
 });
 
@@ -32,7 +35,8 @@ test("format prompt: no greeting, no emoji, no forced line breaks, facts only fr
   assert.doesNotMatch(prompt, /소제목 \d(?:~\d)?개 \+ 마무리/);
   assert.match(prompt, /본인·소속사가 공식 발표한 것만/);
   assert.match(formatSystemPrompt("경제·재테크::코인", "b")!, /투자 판단과 책임은 본인에게/);
-  assert.equal(formatSystemPrompt("생활건강::몸 건강정보", "b"), null);
+  assert.match(formatSystemPrompt("생활건강::몸 건강정보", "b")!, /증상이 나았다거나 수치가 좋아졌다는 체험은 쓰지 않는다/);
+  assert.equal(formatSystemPrompt("생활건강::건강 리뷰", "b"), null);
 });
 
 test("news layout: left-aligned paragraphs without forced breaks, one box for a multi-line quote, dividers; classic unchanged", () => {
@@ -118,4 +122,16 @@ test("format variation: consecutive posts differ in title shape and structure, c
 test("source lines are removed while speakers stay", () => {
   assert.equal(stripSourceLines("경찰은 3명을 조사했다고 밝혔습니다(출처: 한 매체).\n\n본문입니다.\n\n---\n\n출처: 뉴시스(12월 3일), 연합뉴스"), "경찰은 3명을 조사했다고 밝혔습니다.\n\n본문입니다.");
   assert.equal(stripSourceLines("자금 출처: 소명 기준을 봅니다"), "자금 출처: 소명 기준을 봅니다");
+});
+
+test("blog plan: three blogs share no category, entertainment and sports stop everywhere", () => {
+  const keys = ["hodubangjeong", "ai_daily", "moscato21"];
+  const planned = keys.map((key) => OVERHAUL_CATEGORIES.filter((category) => planWeight(key, category.key) > 0));
+  const all = planned.flat().map((category) => category.key);
+  assert.equal(new Set(all).size, all.length);
+  assert.ok(planned.every((list) => list.length >= 5));
+  assert.deepEqual(planned.map((list) => new Set(list.map((category) => category.format)).has("life")), [true, false, false]);
+  for (const key of [...keys, "new-blog"]) for (const category of ["스포츠::야구", "스포츠::축구", "연예·방송::드라마·OTT", "연예·방송::예능·방송", "연예·방송::스타 소식"]) assert.equal(planWeight(key, category), 0);
+  assert.deepEqual(keys.map((key) => planIssueShare(key, 6)), [0, 1, 1]);
+  assert.equal(planIssueShare("new-blog", 6), 2);
 });

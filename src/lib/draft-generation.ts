@@ -219,7 +219,7 @@ export function resolveDraftBlueprint(
 
 async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"]): Promise<void> {
   // 2026-12 개편 카테고리는 형식별 경로(content-formats.ts) — 생활건강용 경험 설계·제목 작업실·소제목 보정을 거치지 않는다.
-  const format = formatOf(topic.category);
+  const format = formatOf(topic.category, topic.topic_source);
   if (format) return runFormatDraftJob(job, topic, failureStatus, format);
   const timings = {
     studioMs: null as number | null,
@@ -542,6 +542,7 @@ const FORMAT_EVIDENCE: Record<ContentFormat, { max: number; days: number; minReq
   money: { max: 3, days: 30, minRequired: 0, references: true },
   apptech: { max: 3, days: 3, minRequired: 0, references: true },
   guide: { max: 2, days: 30, minRequired: 0, references: true },
+  life: { max: 2, days: 60, minRequired: 0, references: true },
 };
 
 async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["status"], format: ContentFormat): Promise<void> {

@@ -23,6 +23,7 @@
 
 import { Agent as UndiciAgent } from "undici";
 import { db, getSettings, setSetting } from "./db";
+import { planIssueShare, planWeight } from "./blog-plan";
 import { issueShare, issueWindowsEnabled, overhaulEnabled } from "./overhaul-setting";
 import { readyOverhaulCategories, runOverhaulSuggest } from "./overhaul-suggest";
 import { AGENT_QUOTA_CATEGORY, agentDailyQuotas, agentKoName, countsTowardAgentQuota, type QuotaAgent } from "./topic-focus";
@@ -608,10 +609,15 @@ export function startAutopilotTicker() {
   console.log("[autopilot] 자동 운전 ticker 시작 (1분 간격)");
 }
 
+/** 이 블로그의 하루 이슈 몫 — 이슈형 카테고리가 없으면 0이고, 그만큼 전날 정리형이 채운다(blog-plan.ts). */
+function accountIssueShare(daily: number): number {
+  return planIssueShare(currentAccountKey(), daily);
+}
+
 /** 전날 자동 운전이 채울 하루 몫 — 이슈 창이 켜진 개편 계정은 정리형 몫만. */
 export function batchDailyLimit(): number {
   const daily = getSettings().daily_publish_count;
-  return overhaulEnabled() && issueWindowsEnabled() ? daily - issueShare(daily) : daily;
+  return overhaulEnabled() && issueWindowsEnabled() ? daily - accountIssueShare(daily) : daily;
 }
 
 function todayLocal(): string {
@@ -1161,7 +1167,10 @@ function rankedStock() {
   // 새 글을 멈춘 카테고리(suggest-categories.ts categoryPaused — 12-13 생활건강·리빙)의 재고는 예약하지 않는다.
   // 이슈 창이 켜져 있으면 이슈 주제(topic_source 'overhaul,issue')는 창에서만 쓴다 — 매일 배치(다음 날 몫)가 지난 이슈를 집지 않게.
   const issueOnlyInWindows = overhaulEnabled() && issueWindowsEnabled();
-  return loadPendingTopics().filter((topic) => topic.status !== "drafting" && !categoryPaused(topic.category) &&
+  // 새 추천이 고른 글은 블로그별 주제표를, 그 전 형식의 글은 예전 멈춤 목록을 따른다.
+  const stopped = (topic: { category: string; topic_source: string | null }) => topic.topic_source?.startsWith("overhaul")
+    ? planWeight(currentAccountKey(), topic.category) === 0 : categoryPaused(topic.category);
+  return loadPendingTopics().filter((topic) => topic.status !== "drafting" && !stopped(topic) &&
     !(issueOnlyInWindows && topic.topic_source?.startsWith("overhaul,issue"))).map((topic) => ({
     topic,
     rank: reviewCompletionIssues(topic.id).length === 0 ? 0
@@ -1247,7 +1256,7 @@ function loadPendingTopics() {
 
 async function runOverhaulDaySuggest(need: number, avoidKeywords: string[], excludeCategories: string[]): Promise<SuggestRunResult> {
   // 이슈 창이 켜져 있으면 이슈형은 당일 창이 고른다 — 전날 실행은 정리형만.
-  const issue = issueWindowsEnabled() ? 0 : Math.min(need, issueShare(need));
+  const issue = issueWindowsEnabled() ? 0 : Math.min(need, accountIssueShare(need));
   const plan: { timing: "evergreen" | "issue"; count: number }[] = [
     { timing: "evergreen" as const, count: need - issue },
     { timing: "issue" as const, count: issue },
@@ -1695,6 +1704,7 @@ function markIssueWindowDone(date: string, index: number): void {
 
 export async function tickIssueWindow(now: Date = new Date()): Promise<void> {
   if (!overhaulEnabled() || !issueWindowsEnabled() || !getAutopilotConfig().enabled || isAutopilotRunning()) return;
+  if (accountIssueShare(getSettings().daily_publish_count) === 0) return;
   const accountIndex = Math.max(0, listAccounts().findIndex((account) => account.key === currentAccountKey()));
   const date = todayLocal();
   const minuteNow = now.getHours() * 60 + now.getMinutes();
@@ -1788,8 +1798,7 @@ export function scheduleIssueFallback(scope: PublishScope, now = new Date()): nu
   }).immediate();
 }
 
-export function issueWindowRoom(daily: number, index: number, alreadyPlanned: number, remaining: number) {
-  const target = issueShare(daily);
+export function issueWindowRoom(daily: number, index: number, alreadyPlanned: number, remaining: number, target = issueShare(daily)) {
   const untilNow = index === 0 ? Math.ceil(target / 2) : target;
   return Math.max(0, Math.min(2, remaining, untilNow - alreadyPlanned));
 }
@@ -1846,7 +1855,7 @@ async function runIssueWindow(now: Date, windowIndex: number): Promise<void> {
     `SELECT COUNT(*) AS n FROM publish_schedules ps JOIN drafts d ON d.id=ps.draft_id JOIN topics t ON t.id=d.topic_id
      WHERE date(ps.scheduled_at,'+9 hours')=? AND ps.status <> 'failed' AND t.topic_source LIKE 'overhaul,issue%'`
   ).get(today) as { n: number };
-  const room = issueWindowRoom(daily, windowIndex, planned.n, publishDayBudget(scope).newRemaining);
+  const room = issueWindowRoom(daily, windowIndex, planned.n, publishDayBudget(scope).newRemaining, accountIssueShare(daily));
   if (room <= 0) {
     logOperation({ kind: "publish", status: "progress", message: `${label} — 이번 이슈 창에 남은 자리가 없어 건너뜁니다` });
     return;

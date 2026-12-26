@@ -81,8 +81,8 @@ export function draftImageSlots(draftId: number): { productSlots: boolean; check
     .get(draftId) as { topic_source: string | null; category: string | null } | undefined;
   return {
     productSlots: usesProductSlots(trackOfSource(row?.topic_source), affiliateEnabled(), row?.category),
-    checklistCard: categoryUsesChecklistCard(row?.category),
-    bodyAiImages: categoryUsesBodyAiImages(row?.category),
+    checklistCard: categoryUsesChecklistCard(row?.category, row?.topic_source),
+    bodyAiImages: categoryUsesBodyAiImages(row?.category, row?.topic_source),
   };
 }
 
