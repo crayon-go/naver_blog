@@ -9,6 +9,7 @@ import { draftProblems, rankCandidate, readerWording, rejectTopic } from "../src
 import { kstDate, readerBoard } from "../src/lib/reader-metrics";
 import * as readersRoute from "../src/app/api/readers/route";
 import { allocateOverhaul, runOverhaulSuggest } from "../src/lib/overhaul-suggest";
+import { docOpportunity, docTier } from "../src/lib/blog-doc-count";
 import { distinctNews } from "../src/lib/news-sources";
 import { getPrepareStatus, issueWindowRoom, scheduleIssueFallback } from "../src/lib/autopilot";
 import { nextPublishingDate } from "../src/lib/scheduler";
@@ -162,6 +163,32 @@ test("manual stock only targets mapped evergreen categories and retries skip exh
       "<topic><category>"+category+"</category><title>영상 편집 방법</title><keyword>영상편집</keyword></topic>" });
   assert.equal(result.picked.length,0);
   assert.equal(result.rejected[0]?.reason,"앞 회차 탈락");
+}));
+
+test("less contested keywords come first; crowded ones only fill what is left", async () => main(async () => {
+  const topic = (keyword: string, title: string) => "<topic><category>"+category+"</category><title>"+title+"</title><keyword>"+keyword+"</keyword></topic>";
+  const generate = async () => topic("회의록 앱","회의록 앱 비교와 고르는 기준, 요금 조건 확인") + topic("녹취 화자 분리 오류","녹취 화자 분리 오류 고치는 법");
+  const docCounts = async () => new Map([["회의록앱",250_000],["녹취화자분리오류",40]]);
+  const first = await runOverhaulSuggest({count:1,timing:"evergreen",now,dryRun:true,generate,docCounts});
+  assert.deepEqual(first.picked.map(item => item.keyword),["녹취 화자 분리 오류"]);
+  assert.match(first.picked[0].reason,/경쟁 글 40개\(적음\)/);
+  const crowdedOnly = await runOverhaulSuggest({count:1,timing:"evergreen",now,generate:async () => topic("회의록 앱","회의록 앱 비교 기준"),docCounts});
+  assert.equal(crowdedOnly.ids.length,1);
+  const row = db().prepare("SELECT competition_score AS score, competition_summary AS summary FROM topics WHERE id=?").get(crowdedOnly.ids[0]) as {score:number;summary:string};
+  assert.equal(row.score,docOpportunity(250_000));
+  assert.match(row.summary,/많음/);
+  const failed = await runOverhaulSuggest({count:1,timing:"evergreen",now,dryRun:true,generate,docCounts:async () => { throw new Error("down"); }});
+  assert.equal(failed.picked.length,1);
+  assert.deepEqual([99,100,10_000,undefined].map(docTier),["open","fair","crowded","unknown"]);
+}));
+
+test("a narrow keyword the ad tool cannot measure is judged by its head term", async () => main(async () => {
+  const generate = async () => "<topic><category>"+category+"</category><title>통역 이어폰 배터리 교체 비용</title><keyword>통역 이어폰 배터리 교체</keyword></topic>";
+  const run = (head: number) => runOverhaulSuggest({count:1,timing:"evergreen",now,dryRun:true,generate,docCounts:async () => new Map(),
+    volumes:async () => new Map([["통역이어폰배터리교체",10],["통역이어폰",head]].map(([keyword,n]) =>
+      [String(keyword),{keyword:String(keyword),monthlyPcQcCnt:0,monthlyMobileQcCnt:Number(n),monthlyTotal:Number(n),compIdx:null}])) });
+  assert.equal((await run(5_000)).picked.length,1);
+  assert.match((await run(40)).rejected[0].reason,/검색량 부족/);
 }));
 
 test("a topic taken by a peer while generating is not queued twice", async () => main(async () => {
