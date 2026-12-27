@@ -27,7 +27,7 @@ const OPENINGS = [
   "독자가 막힌 장면을 한두 문장으로 그린 뒤 바로 답한다. 인용구는 쓰지 않는다.",
   "첫 문단으로 답하고, 이어서 '> ' 인용구 하나에 예외나 조건을 둔다.",
   "흔한 오해 하나를 짚고 사실로 바로잡으며 연다. 인용구는 본문 중간에 하나만 둔다.",
-  "핵심 숫자나 날짜를 앞세워 연다. 이어서 '> ' 인용구 하나에 핵심 요약 2~3줄을 둔다.",
+  "핵심 숫자나 날짜가 든 완결된 문장으로 연다('약 4만 8,360달러.'처럼 숫자만 끊어 쓰지 않는다). 첫 문장만 읽어도 무엇의 숫자인지 알게 한다. 이어서 '> ' 인용구 하나에 핵심 요약 2~3줄을 둔다.",
 ];
 
 const SECTIONS = [
@@ -57,7 +57,7 @@ export function formatVariation(seed: number): FormatVariation {
 export function variationPromptLines(variation: FormatVariation): string[] {
   return [
     "[이번 글 구성 — 형식 설명의 순서보다 이 지시가 먼저다]",
-    `- 제목: ${variation.titleShape.label}. ${variation.titleShape.rule}. 예시 문장을 베끼지 않는다.${variation.titleShape.comma ? "" : " 제목에 쉼표를 쓰지 않는다."}`,
+    `- 제목: ${variation.titleShape.label}. ${variation.titleShape.rule}. 예시 문장을 베끼지 않는다.${variation.titleShape.comma ? "" : " 제목에 쉼표를 쓰지 않는다."} 처음 보는 사람이 한 번에 알아듣는 말로 쓴다 — 단위·규격·업계 말('20J급')이나 뜻이 둘인 말('잔금')은 풀어 쓰고, 조건에 따라 달라지는 것을 하나로 단정하지 않는다.`,
     `- 여는 방식: ${variation.opening}`,
     `- 소제목: ${variation.sections}`,
     `- 끝맺음: ${variation.closing}`,
