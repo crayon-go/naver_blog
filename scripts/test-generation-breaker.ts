@@ -102,7 +102,7 @@ test("image outage stops new drafts and suggestions in the run and is not retrie
   assert.ok(logMessages().some((message) => message.includes("생성 중단") && message.includes("API 장애")));
 });
 
-test("24h draft budget caps new drafts at twice the daily publish count", async () => {
+test("draft budget caps new drafts at twice the daily publish count", async () => {
   draftLogs(10);
   assert.equal(autopilotDraftBudget(6), 2);
   for (let i = 0; i < 9; i++) topic();
@@ -110,6 +110,13 @@ test("24h draft budget caps new drafts at twice the daily publish count", async 
   await runAutopilotOnce(fake.services, now);
   assert.equal(fake.drafts.length, 2);
   assert.ok(logMessages().some((message) => message.includes("새 초안 상한 도달")));
+});
+
+// 12-27 호두방정: 어제 같은 시각의 정상 배치까지 세어 6건 중 4건만 썼다.
+test("yesterday's batch at the same hour does not eat today's budget", () => {
+  draftLogs(12);
+  db().prepare("UPDATE operation_logs SET created_at = datetime('now', '-23 hours', '-55 minutes') WHERE kind = 'draft'").run();
+  assert.equal(autopilotDraftBudget(6), 12);
 });
 
 test("an exhausted budget does not even ask for new topics", async () => {
@@ -121,7 +128,7 @@ test("an exhausted budget does not even ask for new topics", async () => {
 });
 
 // 11-14 호두방정: Opus 503에 주제 16개를 갈아 쓰며 실패 시도만으로 상한을 채워 503 재시도까지 막혔다.
-test("failed draft attempts do not consume the 24h draft budget", async () => {
+test("failed draft attempts do not consume the draft budget", async () => {
   draftLogs(12, "started");
   assert.equal(autopilotDraftBudget(6), 12, "글을 남기지 않은 시도는 상한에 세지 않는다");
 });

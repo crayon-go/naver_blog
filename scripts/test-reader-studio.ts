@@ -85,6 +85,8 @@ test("overview exposes no metric input endpoint or per-post forms", async () => 
 test("editorial weighting works without manual data", () => {
   assert.deepEqual(allocateOverhaul(["a","b"], 2, {}),{a:1,b:1});
   assert.deepEqual(allocateOverhaul(["a","b"], 1, {a:4,b:4}, {a:1,b:1.2}),{b:1});
+  assert.deepEqual(allocateOverhaul(["a","b","c","d"], 5, {b:9,c:9,d:9}),{a:2,b:1,c:1,d:1});
+  assert.deepEqual(allocateOverhaul(["a"], 3, {}),{a:3});
 });
 
 test("recommendations rank candidates before accepting the first eligible topic and save reasons", async () => main(async () => {

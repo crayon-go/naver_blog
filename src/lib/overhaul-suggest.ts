@@ -63,12 +63,16 @@ export function readyOverhaulCategories(timing: PublishTiming): OverhaulCategory
   return OVERHAUL_CATEGORIES.filter((category) => category.timing === timing && planWeight(currentAccountKey(), category.key) > 0 && resolveNaverCategoryNo(category.key).matched);
 }
 
-/** 최근 14일 분량을 편집 비중으로 나눠 부족한 카테고리부터 배정한다. */
+/**
+ * 최근 14일 분량을 편집 비중으로 나눠 부족한 카테고리부터 배정한다. 한 회차에 같은 카테고리는 2건까지(카테고리가 모자랄 때만 더) —
+ * 12-26 소담이 5건 중 3건이 자격증, 차곡이 5건 중 3건이 지원금이었다.
+ */
 export function allocateOverhaul(categories: readonly string[], count: number, recent: Readonly<Record<string, number>>, weights: Record<string, number> = {}): Record<string, number> {
   const out: Record<string, number> = Object.fromEntries(categories.map((category) => [category, 0]));
   const load = (key: string) => ((recent[key] ?? 0) + out[key] + 1) / (weights[key] ?? 1);
+  const cap = Math.max(2, Math.ceil(count / Math.max(1, categories.length)));
   for (let n = 0; n < count && categories.length; n++) {
-    const next = [...categories].sort((a, b) => load(a) - load(b) || categories.indexOf(a) - categories.indexOf(b))[0];
+    const next = categories.filter((key) => out[key] < cap).sort((a, b) => load(a) - load(b) || categories.indexOf(a) - categories.indexOf(b))[0];
     out[next] += 1;
   }
   return Object.fromEntries(Object.entries(out).filter(([, n]) => n > 0));

@@ -1423,7 +1423,7 @@ interface GenerationRun {
 // 10-16~20 Azure 이미지 장애 때 자동 운전이 실행마다 이미지 실패 글을 빼고 새 주제로 다시 채워
 // 하루 98건까지 초안을 썼다. 두 겹으로 막는다:
 //   ① 이미지가 성공 없이 연달아 실패하면 장애로 보고 그 실행의 새 추천·초안을 멈춘다
-//   ② 자동 운전의 새 초안은 24시간에 하루 발행 수 × AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH 건까지
+//   ② 자동 운전의 새 초안은 최근 20시간에 하루 발행 수 × AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH 건까지
 //   ③ 본문 생성 API가 성공 없이 연달아 서버 오류를 내면 장애로 보고 그 실행을 멈춘다 — 새 주제로 갈아타지 않고
 //      30·60분 뒤 같은 주제로 다시 시도한다(11-14 호두방정: 07:04~07:16 Opus 503에 주제 16개를 갈아 쓰며
 //      실패 시도만으로 ②의 상한을 채워, 원래 있던 503 재시도까지 막혀 11-15 예약 0건).
@@ -1438,10 +1438,12 @@ export function isDraftOutageError(err: unknown): boolean {
 
 // 상한은 실제로 만들어진 초안만 센다(status='success'). 실패한 시도는 글을 남기지 않으므로 폭주가 아니다 —
 // 세면 API 장애 15분 만에 상한이 차서 장애 재시도가 막힌다(③ 참고).
+// 20시간인 이유: 자동 운전은 날마다 같은 시각에 돈다. 24시간이면 어제 배치의 정상 초안까지 오늘 몫에 들어가
+// 12-27 호두방정이 6건 중 4건만 썼다(어제 6 + 이슈 2 + 오늘 4 = 12). 같은 날 폭주는 그대로 막힌다.
 export function autopilotDraftBudget(dailyLimit: number): number {
   const row = db().prepare(
     `SELECT COUNT(*) AS n FROM operation_logs
-     WHERE kind = 'draft' AND status = 'success' AND created_at >= datetime('now', '-24 hours')`
+     WHERE kind = 'draft' AND status = 'success' AND created_at >= datetime('now', '-20 hours')`
   ).get() as { n: number };
   return Math.max(0, dailyLimit * AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH - row.n);
 }
@@ -1463,7 +1465,7 @@ function takeDraftBudget(run: GenerationRun): boolean {
     logOperation({
       kind: "publish",
       status: "warn",
-      message: `새 초안 상한 도달 — 최근 24시간 자동 초안이 하루 발행 수의 ${AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH}배에 닿아 더 쓰지 않습니다(이미 쓴 글로 발행).`,
+      message: `새 초안 상한 도달 — 최근 20시간 자동 초안이 하루 발행 수의 ${AUTOPILOT_DRAFT_BUDGET_PER_PUBLISH}배에 닿아 더 쓰지 않습니다(이미 쓴 글로 발행).`,
     });
   }
   return false;
