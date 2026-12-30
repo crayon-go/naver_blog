@@ -1329,10 +1329,12 @@ test("scoped worker enriches elapsed posts under the publish lock before selecti
   }));
   assert.equal(result.success, 1);
   assert.equal(collections, 1);
-  assert.deepEqual(related.sort(), ["https://blog.naver.com/offline-test/1000", "https://blog.naver.com/offline-test/1001"]);
+  // 관련글은 내용이 가까운 1개만(12-30) — 방금 주소를 채운 "Elapsed Post"가 "New Post"와 낱말이 겹친다.
+  const [publishedUrl, elapsedUrl] = ["https://blog.naver.com/offline-test/1000", "https://blog.naver.com/offline-test/1001"];
+  assert.deepEqual(related, [elapsedUrl]);
   const after = schedules() as { id: number; naver_post_url: string | null }[];
   for (const row of before) {
-    const url = row.id === published.scheduleId ? related[0] : row.id === elapsed.scheduleId ? related[1] : row.naver_post_url;
+    const url = row.id === published.scheduleId ? publishedUrl : row.id === elapsed.scheduleId ? elapsedUrl : row.naver_post_url;
     const actual = after.find((item) => item.id === row.id) as unknown as { status: string; submitted_at: string | null };
     // 예약 시각이 지난 '확인 필요' 행은 같은 목록으로 '등록됨'까지 정리된다(10-03).
     const expected = row.id === elapsed.scheduleId ? { ...row, naver_post_url: url, status: "submitted", submitted_at: actual.submitted_at } : { ...row, naver_post_url: url };

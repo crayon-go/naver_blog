@@ -5,10 +5,10 @@
 // 규칙:
 //   - 관련글은 반드시 "같은 카테고리"의 글만. (건강 리뷰 글 → 건강 리뷰 글만)
 //   - 모든 카테고리에 적용.
-//   - 한 글에 중복 없는 최대 3개. 후보가 부족하면 있는 만큼만(1~2개), 0개면 안 붙임.
-//   - 내용이 가까운 글 먼저(2026-11-19): 키워드·제목 낱말이 겹치는 글에 가점. 허리복대 글 아래에 비타민D·구내염·들깨가
-//     붙어 독자가 이어 읽을 이유가 없었다. 겹치는 글이 없으면 예전처럼 덜 노출된 글부터.
-//   - 소외되는 글 없이 골고루: 관련글로 적게 노출된 글을 우선 선택(related_link_usage 추적).
+//   - 한 글에 1개만(2026-12-30 사용자 결정, 그 전 3개): 썸네일 카드 3장이 붙어 글이 쓸데없이 길어 보였다.
+//   - 내용이 가까운 글만(2026-11-19 가점 → 12-30 필수): 이 글 키워드의 낱말이 겹치거나 같은 묶음인 글. 허리복대 글 아래에
+//     비타민D·구내염·들깨가 붙어 독자가 이어 읽을 이유가 없었다. 가까운 글이 없으면 붙이지 않는다.
+//   - 비슷하게 가까운 글끼리는 골고루: 관련글로 적게 노출된 글을 우선 선택(related_link_usage 추적).
 //
 // 예약 발행 글은 게시 전까지 url이 비어 있으므로, 호출 전에 backfillPostUrls()로 채워야 한다.
 // 사용 횟수 기록(recordRelatedLinkUsage)은 실제 발행 성공 후 호출자가 부른다 — 미리보기/CLI는
@@ -17,8 +17,7 @@
 import { db } from "./db";
 import { requireBlogId } from "./blog-identity";
 
-// 최대 3개까지 붙인다. 후보가 부족하면 있는 만큼만(1~2개) 붙인다.
-const PICK_COUNT = 3;
+const PICK_COUNT = 1;
 
 interface PublishedPost {
   draftId: number;
@@ -86,13 +85,13 @@ function normalizePostUrl(raw: string): string {
 
 // 점수 = 같은 클러스터 가점 − 노출 횟수 감점. 공감·댓글·조회수 가점은 2026-09-06 제거 —
 // 성과 수집을 걷어냈고, 그 가점은 오래된 글(누적치 큼)에만 유리해 분배 취지와도 어긋났다.
-// 내용 가까움 가점은 노출 감점(최대 24)보다 크게 둔다 — 겹치는 글이 있으면 여러 번 쓰였어도 그 글이 먼저다.
+// 내용 가까움 가점(키워드 한 낱말 20)은 노출 감점(최대 12)보다 크게 둔다 — 겹치는 글이 있으면 여러 번 쓰였어도 그 글이 먼저다.
 export function scoreRelatedPost(input: { sameCluster: boolean; usedCount: number; keywordOverlap?: number; titleOverlap?: number }): number {
   let score = 50;
   if (input.sameCluster) score += 28;
-  score += Math.min(40, (input.keywordOverlap ?? 0) * 20);
+  score += Math.min(60, (input.keywordOverlap ?? 0) * 20);
   score += Math.min(16, (input.titleOverlap ?? 0) * 8);
-  score -= Math.min(24, input.usedCount * 6);
+  score -= Math.min(12, input.usedCount * 3);
   return Math.round(score);
 }
 
@@ -102,7 +101,11 @@ const RELATED_STOPWORDS = new Set([
   "증상", "원인", "먼저", "전에", "때문", "어떻게", "무엇", "어느", "경우", "부모님", "어르신", "노인", "우리", "집에서",
   "있을까", "될까", "할까", "까요", "하면", "보면", "때는", "이럴", "그리고", "종류", "관리", "관리법", "비교", "가지",
   "오래", "자주", "매일", "처음", "다시", "시간", "사기", "점검", "불편", "생기", "착용",
+  // 1개만 붙이면서 더한 말(12-30) — 이 낱말 하나로 '편도결석 → 혈당측정기(사용)', '임용 면접 → 안전지도사(준비)'가 이어졌다.
+  "사용", "사용법", "준비", "설정", "해결", "신청", "조건", "일정", "조회", "무료", "피부", "신호", "범위", "합격", "접수",
 ]);
+// 날짜·숫자("2027", "12월", "12월31일", "3가지")가 겹친 것은 내용이 가까운 게 아니다.
+const RELATED_NUMBER_RE = /^(\d+(년|월|일|시|분|원|만원|개|가지|회|차)?)+$/;
 
 const RELATED_PREDICATE_RE = /(까요|을까|일까|될까|할까|날까|올까|나요|세요|어요|아요|해요|예요|에요|니다|하면|으면|라면|다면|는데|지만|해서|하고|하기|해도|하는|되는|있는|없는|였어요|었어요|았어요|[가-힣]면|기는|리는)$/;
 const RELATED_PARTICLE_RE = /(에서|으로|부터|까지|보다|처럼|에게|은|는|이|가|을|를|의|에|도|만|로|와|과)$/;
@@ -112,7 +115,7 @@ export function relatedTokens(text: string | null | undefined): Set<string> {
   const out = new Set<string>();
   for (const raw of (text ?? "").toLowerCase().split(/[^가-힣a-z0-9]+/)) {
     // 서술어("맞을까요", "나올까", "달랐어요")는 내용 낱말이 아니다 — "…어느 쪽이 맞을까요"끼리 묶이지 않게 뺀다.
-    if (RELATED_PREDICATE_RE.test(raw)) continue;
+    if (RELATED_PREDICATE_RE.test(raw) || RELATED_NUMBER_RE.test(raw)) continue;
     // 조사를 떼어 낸다("앞코에는" → "앞코"). 떼고 나면 한 글자만 남는 짧은 말("쪽이", "먹는")은 버린다.
     let token = raw;
     while ([...token].length > 2 && RELATED_PARTICLE_RE.test(token)) token = token.replace(RELATED_PARTICLE_RE, "");
@@ -137,25 +140,29 @@ function sharedCount(a: Set<string>, b: Set<string>): number {
   return n;
 }
 
-function pickBalanced(posts: PublishedPost[], n: number, current: CurrentPostContext): PublishedPost[] {
-  const currentKeyword = relatedTokens(current.keyword);
+/** 내용이 가까운 글만 점수순으로 n개 — 가까운 글이 없으면 빈 목록. */
+export function pickRelatedPosts<T extends Pick<PublishedPost, "draftId" | "title" | "keyword" | "usedCount" | "topicCluster">>(posts: T[], n: number, current: CurrentPostContext): T[] {
+  const currentKeyword = relatedTokens(current.keyword?.trim() || current.title);
   const currentTitle = relatedTokens(current.title);
+  // 검색어의 첫 낱말이 대개 글의 대상이다("공인중개사 무료강의 기출") — 그 말이 겹치면 한 번 더 쳐 준다.
+  const subject = new Set([...currentKeyword].slice(0, 1));
   return [...posts]
     .map((post) => {
       const postKeyword = relatedTokens(post.keyword);
-      const keywordOverlap = sharedCount(currentKeyword, new Set([...postKeyword, ...relatedTokens(post.title)]));
+      const postWords = new Set([...postKeyword, ...relatedTokens(post.title)]);
+      const keywordOverlap = sharedCount(currentKeyword, postWords) + sharedCount(subject, postWords);
       // 제목끼리 겹침은 키워드로 이미 센 낱말을 빼고 센다.
       const titleOnly = new Set([...currentTitle].filter((token) => !currentKeyword.has(token)));
+      const titleOverlap = sharedCount(titleOnly, relatedTokens(post.title));
+      const sameCluster = Boolean(current.topicCluster && post.topicCluster && current.topicCluster === post.topicCluster);
       return {
         post,
-        score: scoreRelatedPost({
-          sameCluster: Boolean(current.topicCluster && post.topicCluster && current.topicCluster === post.topicCluster),
-          usedCount: post.usedCount,
-          keywordOverlap,
-          titleOverlap: sharedCount(titleOnly, relatedTokens(post.title)),
-        }),
+        // 제목끼리만 겹친 것("신호", "범위")은 우연인 경우가 많아 이 글의 키워드가 겹쳐야 가까운 글로 본다.
+        related: sameCluster || keywordOverlap > 0,
+        score: scoreRelatedPost({ sameCluster, usedCount: post.usedCount, keywordOverlap, titleOverlap }),
       };
     })
+    .filter((item) => item.related)
     .sort((a, b) => b.score - a.score || a.post.usedCount - b.post.usedCount || a.post.draftId - b.post.draftId)
     .slice(0, n)
     .map((item) => item.post);
@@ -168,7 +175,7 @@ export interface RelatedPick {
   url: string;
 }
 
-// 같은 카테고리에서 골고루 분배로 최대 PICK_COUNT개를 고른다. 부수효과 없음.
+// 같은 카테고리에서 내용이 가까운 글을 최대 PICK_COUNT개 고른다(없으면 빈 목록). 부수효과 없음.
 export function selectRelatedPosts(
   category: string,
   draftId: number
@@ -176,7 +183,7 @@ export function selectRelatedPosts(
   const published = fetchPublishedInCategory(category, draftId);
   if (published.length === 0) return [];
   const current = fetchCurrentContext(draftId);
-  return pickBalanced(published, Math.min(PICK_COUNT, published.length), current).map((p) => ({
+  return pickRelatedPosts(published, PICK_COUNT, current).map((p) => ({
     draftId: p.draftId,
     title: p.title,
     url: normalizePostUrl(p.url),

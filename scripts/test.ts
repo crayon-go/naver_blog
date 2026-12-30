@@ -55,7 +55,7 @@ import {
 } from "../src/lib/automation-interval";
 import { getAutopilotPreview, listAutopilotRuns, runAutopilotOnce } from "../src/lib/autopilot";
 import { staleTickerModules } from "../src/lib/ticker-boot";
-import { relatedTokens, scoreRelatedPost } from "../src/lib/related-posts";
+import { pickRelatedPosts, relatedTokens, scoreRelatedPost } from "../src/lib/related-posts";
 import { findNearDuplicate } from "../src/lib/topic-dedupe";
 import { analyzeImageQuality, scoreImageQualityItem } from "../src/lib/image-quality";
 import { dataPath, sessionPath as accountSessionPath } from "../src/lib/data-path";
@@ -4106,6 +4106,13 @@ function testRelatedPostScoring() {
   assert.ok(scoreRelatedPost({ sameCluster: false, usedCount: 0, titleOverlap: 1 }) > scoreRelatedPost({ sameCluster: false, usedCount: 0 }));
   assert.deepEqual([...relatedTokens("A형 독감 증상")].sort(), ["a형", "독감"], "흔한 말(증상)은 뺀다");
   assert.deepEqual([...relatedTokens("미끄럼방지테이프 계단 앞코에는 어느 쪽이 맞을까요")].sort(), ["계단", "미끄럼방지테이프", "앞코"], "조사·서술어는 뺀다");
+  // 12-30: 카드 1개만, 내용이 가까운 글이 없으면 붙이지 않는다. 흔한 말·날짜만 겹친 글은 가까운 글이 아니다.
+  assert.deepEqual([...relatedTokens("2027 12월31일 3가지 사용 준비")], []);
+  const post = (draftId: number, title: string) => ({ draftId, title, keyword: null, usedCount: 0, topicCluster: null });
+  const posts = [post(1, "혈당측정기 사용 준비 12월 일정"), post(2, "편도결석 가글 순서"), post(3, "편도결석 생기는 이유")];
+  const current = { topicCluster: null, title: "편도결석 흡입기 사용 12월", keyword: "편도결석 흡입기" };
+  assert.deepEqual(pickRelatedPosts(posts, 1, current).map((item) => item.draftId), [2]);
+  assert.deepEqual(pickRelatedPosts(posts.slice(0, 1), 1, current), []);
 }
 
 function testClosingStickerAndRelatedIntro() {

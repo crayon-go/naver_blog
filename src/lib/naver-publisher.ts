@@ -241,7 +241,7 @@ export async function publishToNaver(input: NaverPublishInput): Promise<NaverPub
       if (!(await setRepresentativeImage(page, 1))) throw new Error("대표 이미지를 표지로 지정하지 못했습니다(대가성 배너 사용 글).");
     }
 
-    // 본문 끝에 관련글 링크 주소만 추가(있으면). 마크다운 블록 ❌ — URL 3개 가운데 정렬.
+    // 본문 끝에 관련글 링크 주소만 추가(있으면). 마크다운 블록 ❌ — URL만 가운데 정렬.
     const relatedUrls = (input.relatedUrls ?? []).filter((u) => u && u.trim());
     if (relatedUrls.length > 0) {
       step("focus-body-end");

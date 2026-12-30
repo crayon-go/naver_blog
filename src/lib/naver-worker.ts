@@ -265,7 +265,7 @@ export async function runScheduledRegistrations(
           `카테고리 매핑 실패: '${it.topic_category}'. 네이버 블로그에 카테고리를 만든 뒤 \`npm run naver:categories\`를 실행하세요.`
         );
       }
-      // 글 끝에 같은 카테고리 발행글 링크 주소만 최대 3개 추가(골고루 분배 선택).
+      // 글 끝에 같은 카테고리에서 내용이 가까운 발행글 링크 주소 1개 추가(가까운 글이 없으면 생략).
       // 마크다운 블록(제목·하이퍼링크 목록) ❌ — URL 주소만 넣어 네이버가 썸네일 카드로 변환.
       // 사용 횟수 카운트는 발행 성공 후 recordRelatedLinkUsage로 반영한다.
       const relatedPicks = selectRelatedPosts(it.topic_category, it.draft_id);
