@@ -20,6 +20,7 @@ import { collectKeywordSignals, keywordSignalLine } from "./keyword-signals";
 import { resolveNaverCategoryNo } from "./naver-categories";
 import { searchNews } from "./news-sources";
 import { collectPeerTopics } from "./peer-topics";
+import { expectedPublishDate, publishDayLines } from "./publish-day";
 import { findNearDuplicate } from "./topic-dedupe";
 
 export const OVERHAUL_SOURCE = "overhaul";
@@ -248,6 +249,7 @@ export async function runOverhaulSuggest(input: {
   ].join("\n");
   const prompt = [
     `오늘(KST): ${new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "full", timeStyle: "short" }).format(now)}`,
+    ...publishDayLines(expectedPublishDate(input.timing, now), now),
     "",
     "## 요청",
     ...targets.map((category) => `- ${category}: ${allocation[category]}건 (형식 ${FORMAT_SPECS[OVERHAUL_CATEGORIES.find((c) => c.key === category)!.format].label}) — ${OVERHAUL_CATEGORIES.find((c) => c.key === category)!.guide}`),

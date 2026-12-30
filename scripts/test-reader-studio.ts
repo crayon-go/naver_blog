@@ -10,6 +10,7 @@ import { kstDate, readerBoard } from "../src/lib/reader-metrics";
 import * as readersRoute from "../src/app/api/readers/route";
 import { allocateOverhaul, runOverhaulSuggest } from "../src/lib/overhaul-suggest";
 import { docOpportunity, docTier } from "../src/lib/blog-doc-count";
+import { publishDayLines } from "../src/lib/publish-day";
 import { pickRelated, seedsForDay } from "../src/lib/keyword-signals";
 import { distinctNews } from "../src/lib/news-sources";
 import { getPrepareStatus, issueWindowRoom, scheduleIssueFallback } from "../src/lib/autopilot";
@@ -212,3 +213,11 @@ test("a topic taken by a peer while generating is not queued twice", async () =>
   assert.equal(result.picked.length,0);
   assert.equal(result.rejected[0]?.reason,"추천 중 이미 선정된 주제");
 }));
+
+test("publish day: a post released after a deadline treats it as over; same-day posts get only the date", () => {
+  const now = new Date("2026-12-30T22:00:00+09:00");
+  const later = publishDayLines("2027-01-01", now);
+  assert.match(later[0], /2027년 1월 1일/);
+  assert.ok(later.some((line) => line.includes("이미 끝난 일")));
+  assert.equal(publishDayLines("2026-12-30", now).length, 1);
+});

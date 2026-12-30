@@ -4107,7 +4107,7 @@ function testRelatedPostScoring() {
   assert.deepEqual([...relatedTokens("A형 독감 증상")].sort(), ["a형", "독감"], "흔한 말(증상)은 뺀다");
   assert.deepEqual([...relatedTokens("미끄럼방지테이프 계단 앞코에는 어느 쪽이 맞을까요")].sort(), ["계단", "미끄럼방지테이프", "앞코"], "조사·서술어는 뺀다");
   // 12-30: 카드 1개만, 내용이 가까운 글이 없으면 붙이지 않는다. 흔한 말·날짜만 겹친 글은 가까운 글이 아니다.
-  assert.deepEqual([...relatedTokens("2027 12월31일 3가지 사용 준비")], []);
+  assert.deepEqual([...relatedTokens("2027 12월31일 3가지 사용 준비 대상")], []);
   const post = (draftId: number, title: string) => ({ draftId, title, keyword: null, usedCount: 0, topicCluster: null });
   const posts = [post(1, "혈당측정기 사용 준비 12월 일정"), post(2, "편도결석 가글 순서"), post(3, "편도결석 생기는 이유")];
   const current = { topicCluster: null, title: "편도결석 흡입기 사용 12월", keyword: "편도결석 흡입기" };

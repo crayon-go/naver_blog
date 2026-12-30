@@ -6,6 +6,7 @@ import { draftProblems, readerWording, rejectTopic } from "./reader-strategy";
 import { formatOf, formatSystemPrompt, overhaulCategory, type ContentFormat } from "./content-formats";
 import { formatVariation, stripSourceLines, variationPromptLines } from "./format-variation";
 import { gatherNewsEvidence, newsEvidenceLines } from "./news-sources";
+import { expectedPublishDate, publishDayLines } from "./publish-day";
 import { analyzeDraftQuality } from "./content-quality";
 import { generateContentStudioSelection, readThinkingTokens, type ContentStudioGenerationMetrics } from "./content-studio-generation";
 import {
@@ -584,6 +585,7 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
     ).all(topic.category, topic.id) as { title: string }[]).map((row) => row.title);
     const userPrompt = [
       `오늘: ${today}`,
+      ...publishDayLines(expectedPublishDate(topic.topic_source?.includes("issue") ? "issue" : "evergreen")),
       `카테고리: ${overhaulCategory(topic.category)!.key.replace("::", " > ")}`,
       `검색어(키워드): ${query}`,
       `주제(제목 방향): ${topic.title}`,
