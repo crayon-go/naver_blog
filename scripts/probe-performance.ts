@@ -2,6 +2,7 @@
 // 정기 수집이 아니라 요청받았을 때만 손으로 돌린다(성과 자동 수집은 9월에 뺐다 — 다시 넣지 않는다).
 // 실행: tsx --env-file=.env.local scripts/probe-performance.ts --account <key> [--wait-login]
 //   --wait-login: 애드포스트가 로그인을 요구하면 창을 띄운 채 4분까지 사용자의 직접 로그인을 기다린다.
+//   --headless: 창 없이(12-31, 사용자가 다른 작업 중 포커스를 뺏기지 않게). --wait-login과 함께면 창을 띄운다.
 import "./_account-arg";
 import { chromium, type Page } from "playwright";
 import fs from "node:fs";
@@ -42,7 +43,7 @@ async function main() {
   const blogId = requireBlogId();
   const dir = path.join(OUT, blogId);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const browser = await chromium.launch(chromiumLaunchOptions(false));
+  const browser = await chromium.launch(chromiumLaunchOptions(process.argv.includes("--headless") && !waitLogin));
   const context = await newContextOrClose(browser, { ...desktopContextOptions(browser), storageState: sessionPath("naver.json") });
   attachNaverActivityLog(context, { module: "probe-performance" });
   const page = await context.newPage();
