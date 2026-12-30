@@ -1653,7 +1653,8 @@ function isPublishJobSummary(value: unknown): value is PublishJobSummary {
 // 글 생성까지 끝낸 하루치 자동 운전을 하트·댓글 몇 분 때문에 통째로 실패시키지 않으려는 것.
 // 재시작 뒤 이어 실행은 아무 시각에나 돌아 같은 계정 이웃 작업과 겹칠 수 있다(2026-10-09).
 // 발행 작업 자체가 돌고 있으면(수동 발행) 기다리지 않는다 — 호출부가 먼저 실패로 기록한다.
-const FOREIGN_LOCK_WAIT_MS = 45 * 60 * 1000;
+// 45분은 12-29 차곡이 13시 이슈 창이 소담이 이웃 신청+수락 동기화를 기다리다 1분 차로 넘겨 50분으로 늘림(사용자 결정 12-30).
+const FOREIGN_LOCK_WAIT_MS = 50 * 60 * 1000;
 const FOREIGN_LOCK_POLL_MS = 60 * 1000;
 
 export async function waitForNaverIdleBeforePublish(
