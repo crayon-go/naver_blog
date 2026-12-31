@@ -24,7 +24,7 @@ import { withNaverCliLock } from "./_naver-cli-lock";
 import { db } from "../src/lib/db";
 import { blogName, requireBlogId } from "../src/lib/blog-identity";
 import { prepareChecklistCard } from "../src/lib/checklist-card";
-import { draftUsesProductSlots } from "../src/lib/content-track-store";
+import { draftImageSlots, draftUsesProductSlots } from "../src/lib/content-track-store";
 import { currentAccountKeyOrNull } from "../src/lib/account-context";
 import type { BodyImagesPayload } from "../src/lib/db";
 import { mdToHtml, bodyImageHeadings } from "../src/lib/markdown";
@@ -206,7 +206,7 @@ async function main() {
     });
   }
 
-  // 글 끝에 같은 카테고리 발행글 링크 주소만 최대 3개 추가(골고루 분배 선택).
+  // 글 끝에 같은 카테고리 발행글 링크 주소만 1개 추가(내용이 가까운 글이 없으면 생략).
   // 마크다운 블록 ❌ — URL 주소만(publishToNaver의 relatedUrls). CLI는 사용 횟수 카운트 갱신 안 함.
   const relatedUrls = selectRelatedPosts(draft.topic_category, draft.id).map((p) => p.url);
   const bodyMd = draft.body_md ?? "";
@@ -236,7 +236,7 @@ async function main() {
   }
   // 예약 발행(naver-worker)과 같이 대가성 문구는 배너 이미지로(표지가 있을 때). PUBLISH_TEXT_DISCLOSURE=1이면 예전 글자 문구.
   const bannerPath = picks.length && !process.env.PUBLISH_TEXT_DISCLOSURE ? await ensureDisclosureBanner(AFFILIATE_DISCLOSURE) : null;
-  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, picks, "card", checklistCard, bannerPath);
+  const bodyBlocks = buildBodyBlocks(bodyMd, bodyImagesPayload, undefined, picks, "card", checklistCard, bannerPath, "classic", [], draftImageSlots(draft.id));
   const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
   // 통짜 폴백일 때만 대표이미지를 맨 앞에 삽입.
   const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(bodyImagesPayload);

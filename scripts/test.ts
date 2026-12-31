@@ -2754,9 +2754,15 @@ async function createResumeFixture(status: string, headings: string[]) {
   return { topicId, draftId, body, dir };
 }
 
+// 본문 사진은 최대 3장(소제목 5개면 0·2·4) — 다시 만들어야 하는 경우 네 가지를 두 번에 나눠 그 자리에 놓는다.
 async function testImageResumeSlots() {
+  await resumeSlotsCase({ status: "failed", name: null }, { status: "done", name: "missing.jpg" });
+  await resumeSlotsCase({ heading: "옛 소제목", status: "done", name: "old-heading.jpg" }, { status: "done", name: "other-draft" });
+}
+
+async function resumeSlotsCase(...broken: { heading?: string; status: "done" | "failed"; name: string | null }[]) {
   const conn = db();
-  const fixture = await createResumeFixture("thumbnailing", ["정상", "실패", "파일 없음", "바뀐 소제목", "다른 초안"]);
+  const fixture = await createResumeFixture("thumbnailing", ["정상", "하나", "둘", "셋", "넷"]);
   const { topicId, draftId, dir } = fixture;
   try {
     await fs.writeFile(path.join(dir, "cover.jpg"), "original cover");
@@ -2766,10 +2772,10 @@ async function testImageResumeSlots() {
     const images: BodyImage[] = [
       { sectionIndex: -1, heading: "", status: "done", imageUrl: url("cover.jpg") },
       { sectionIndex: 0, heading: "정상", status: "done", imageUrl: url("body-0.jpg") },
-      { sectionIndex: 1, heading: "실패", status: "failed", imageUrl: null },
-      { sectionIndex: 2, heading: "파일 없음", status: "done", imageUrl: url("missing.jpg") },
-      { sectionIndex: 3, heading: "옛 소제목", status: "done", imageUrl: url("old-heading.jpg") },
-      { sectionIndex: 4, heading: "다른 초안", status: "done", imageUrl: "/api/drafts/999999/thumbnails/images/other.jpg" },
+      ...broken.map((item, i): BodyImage => ({
+        sectionIndex: [2, 4][i], heading: item.heading ?? ["둘", "넷"][i], status: item.status,
+        imageUrl: item.name === null ? null : item.name === "other-draft" ? "/api/drafts/999999/thumbnails/images/other.jpg" : url(item.name),
+      })),
     ];
     conn.prepare("INSERT INTO draft_body_images (draft_id, payload) VALUES (?, ?)").run(draftId, JSON.stringify({ images }));
     const requested: number[][] = [];
@@ -2785,7 +2791,7 @@ async function testImageResumeSlots() {
     assert.ok(result.ok);
     await waitForJobFinal(result.job);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(requested, [[1, 2, 3, 4]]);
+    assert.deepEqual(requested, [[2, 4]]);
     assert.deepEqual(reviewCompletionIssues(topicId), []);
     assert.equal(await fs.readFile(path.join(dir, "cover.jpg"), "utf8"), "original cover");
     assert.equal(await fs.readFile(path.join(dir, "body-0.jpg"), "utf8"), "original body");
@@ -2802,7 +2808,7 @@ async function testImageResumeSlots() {
     assert.ok(full.ok);
     await waitForJobFinal(full.job);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(requested[1], [-1, 0, 1, 2, 3, 4], "manual full regeneration keeps its existing behavior");
+    assert.deepEqual(requested[1], [-1, 0, 2, 4], "manual full regeneration keeps its existing behavior");
   } finally {
     removeJob(jobKey("thumbnails", draftId));
     conn.prepare("DELETE FROM topics WHERE id = ?").run(topicId);
@@ -4496,8 +4502,7 @@ function testExperiencePromptContract() {
   assert.match(prompt, /인용구 4개는 참고이며 필요 없으면 생략/);
   assert.match(prompt, /체크리스트/);
   assert.match(prompt, /closing/);
-  assert.match(prompt, /closing을 제외한 모든 H2마다 이미지 1개/);
-  assert.match(prompt, /총 5개가 자동으로 붙는다/);
+  assert.match(prompt, /소제목 뒤에 사진 2~3장과 체크리스트 카드가 자동으로 붙는다/);
   assert.equal(JSON.stringify(plan), snapshot);
   assert.deepEqual(JSON.parse(JSON.stringify(metadata)), metadata);
   assert.equal(metadata.archetype, "실패후조정");
@@ -4555,7 +4560,7 @@ function testDraftUserPromptContract() {
   assert.match(prompt, /화자의 1인칭 경험 장면으로 연다/);
   assert.match(prompt, /최근 실제 초안 경험 유형[\s\S]*첫시도, 중단/);
   assert.match(prompt, /H2 5개, :::quote 4개/);
-  assert.match(prompt, /비마무리 H2마다 이미지 4개가 자동 배치/);
+  assert.match(prompt, /소제목 뒤에 사진 2~3장과 체크리스트 카드가 자동 배치/);
   assert.match(prompt, /Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선/);
   // storage는 정보성 의도 — 본문도 첫 H2에서 답을 먼저 내야 한다.
   assert.match(prompt, /\[정보성 검색 의도 계약\]/);

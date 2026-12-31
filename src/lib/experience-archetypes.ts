@@ -180,7 +180,7 @@ export function buildExperiencePrompt(plan: ExperiencePlan, counts: { h2Count: n
     `피할 최근 표현: ${plan.profile.avoidPhrases.join(" / ")}`,
     `구조 계획: H2 ${counts.h2Count}개(4~7개), 인용구 ${counts.quoteCount}개는 참고이며 필요 없으면 생략한다.`,
     "마지막 H2 바로 앞에는 체크리스트를 두고, 마지막 H2는 경험에서 얻은 판단과 다음 행동을 담은 closing으로 쓴다.",
-    `이미지 계약: 발행 단계에서 closing을 제외한 모든 H2마다 이미지 1개, 총 ${Math.max(0, counts.h2Count - 1)}개가 자동으로 붙는다. 본문에는 이미지 문법이나 이미지 설명을 추가하지 않는다.`,
+    `이미지 계약: 발행 단계에서 소제목 뒤에 사진 2~3장과 체크리스트 카드가 자동으로 붙는다. 본문에는 이미지 문법이나 이미지 설명을 추가하지 않는다.`,
   ].join("\n");
 }
 

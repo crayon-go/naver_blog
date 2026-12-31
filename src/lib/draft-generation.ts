@@ -766,7 +766,7 @@ export function buildDraftUserPrompt(
     `상황: ${situation}`,
     `계절·시기: ${season}`,
     `구조 유형: ${structure.label} (${structure.id})`,
-    `구조 계획: H2 ${structure.h2Count}개, :::quote ${structure.quoteCount}개는 참고 수량(내용에 따라 생략 가능), 마지막 H2 직전 체크리스트, 마지막 H2 마무리. 발행 단계에서 비마무리 H2마다 이미지 ${structure.h2Count - 1}개가 자동 배치되므로 본문에는 이미지 문법이나 설명을 쓰지 않는다.`,
+    `구조 계획: H2 ${structure.h2Count}개, :::quote ${structure.quoteCount}개는 참고 수량(내용에 따라 생략 가능), 마지막 H2 직전 체크리스트, 마지막 H2 마무리. 발행 단계에서 소제목 뒤에 사진 2~3장과 체크리스트 카드가 자동 배치되므로 본문에는 이미지 문법이나 설명을 쓰지 않는다.`,
     "Blueprint 구조 계약은 아래 일반 카테고리 가이드보다 우선합니다.",
     // 정보성 검색 의도는 두괄식이 검색 노출·체류의 전제다 — 답을 뒤로 미루는 체험 서사 구조를 막는다.
     ...(!homefeed && isInformationalIntent(blueprint.intent) ? [

@@ -283,13 +283,19 @@ export function checklistSection(md: string, options: ProductSlotOptions = {}): 
   return items.length >= 3 && items.length <= 6 ? { sectionIndex: last.sectionIndex, items } : null;
 }
 
+/** 글 한 편의 AI 본문 사진 상한 — 12-31 사용자 결정 "본문사진은 2~3으로"(표지·체크리스트 카드는 별도). */
+export const MAX_BODY_IMAGES = 3;
+
 /** AI 본문 이미지를 만들 소제목 — 마무리·상품 카드 자리·체크리스트 카드 자리(코드로 그린 요약 카드가 대신)를 뺀 나머지. */
 export function bodyImageHeadings(md: string, options: ProductSlotOptions = {}): BodyHeading[] {
   if (options.bodyAiImages === false) return [];
   const products = new Set(options.productSlots === false ? [] : productSectionIndexes(md));
   const checklist = checklistSection(md, options)?.sectionIndex;
-  return extractBodyHeadings(md).filter((heading) =>
+  const open = extractBodyHeadings(md).filter((heading) =>
     !heading.isClosing && !products.has(heading.sectionIndex) && heading.sectionIndex !== checklist);
+  if (open.length <= MAX_BODY_IMAGES) return open;
+  // 처음과 끝을 포함해 고르게 — 사진 없는 소제목이 한쪽에 몰리지 않게.
+  return Array.from({ length: MAX_BODY_IMAGES }, (_, i) => open[Math.round((i * (open.length - 1)) / (MAX_BODY_IMAGES - 1))]);
 }
 
 // 본문을 H2 소제목 경계로 분할. 각 블록은 "소제목 + 그 아래 본문"을 포함.

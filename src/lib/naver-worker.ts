@@ -13,7 +13,7 @@ import { db } from "./db";
 import { blogName, blogSignature, requireBlogId } from "./blog-identity";
 import { prepareChecklistCard } from "./checklist-card";
 import { currentAccountKeyOrNull } from "./account-context";
-import { BLANK_LINE_HTML, bodyImageHeadings, extractBodyHeadings, hookToHtml, mdToHtml, splitBodyByHeadings, type MarkdownLayout } from "./markdown";
+import { BLANK_LINE_HTML, bodyImageHeadings, extractBodyHeadings, hookToHtml, mdToHtml, splitBodyByHeadings, type MarkdownLayout, type ProductSlotOptions } from "./markdown";
 import { formatOf } from "./content-formats";
 import { resolveNaverCategoryNo } from "./naver-categories";
 import { publishToNaver, type BodyBlockInput, type BlockInsert } from "./naver-publisher";
@@ -21,6 +21,7 @@ import type { BodyImagesPayload } from "./db";
 import { selectRelatedPosts, recordRelatedLinkUsage } from "./related-posts";
 import { ensureDisclosureBanner } from "./disclosure-banner";
 import { prepareInfoCards } from "./info-cards";
+import { draftImageSlots } from "./content-track-store";
 import { categoryUsesChecklistCard, trackOfSource, usesProductSlots } from "./content-track";
 import { affiliateEnabled } from "./affiliate-setting";
 import { backfillPostUrls } from "./post-url-backfill";
@@ -319,7 +320,7 @@ export async function runScheduledRegistrations(
           bannerPath = null; // 마지막 시도는 가장 단순한 방식(글자 링크·글자 문구)
         }
         const cardPicks = picks?.filter((pick) => modeOf(pick) === "card") ?? [];
-        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath, layout, infoCards);
+        const bodyBlocks = buildBodyBlocks(bodyMd, it.body_images_payload, undefined, picks ?? [], modeOf, checklistCard, bannerPath, layout, infoCards, draftImageSlots(it.draft_id));
         const bannerUsed = Boolean(bodyBlocks?.[0]?.after?.some((ins) => ins.type === "image" && ins.role === "disclosure"));
         // 통짜 paste 폴백(블록 없음)일 때만 대표이미지를 맨 앞에 삽입.
         const thumbPath = bodyBlocks ? undefined : resolveRepresentativePath(it.body_images_payload);
@@ -571,7 +572,9 @@ export function buildBodyBlocks(
   // 개편 형식(content-formats.ts) 글은 'news' — 왼쪽 정렬 문단형, 스티커·인사말·후킹 글머리 없음.
   layout: MarkdownLayout = "classic",
   // 'news' 글의 본문 그림 — 본문 내용을 옮긴 정보 카드(info-cards.ts). AI 본문 그림은 쓰지 않는다(12-19).
-  infoCards: readonly { sectionIndex: number; filePath: string }[] = []
+  infoCards: readonly { sectionIndex: number; filePath: string }[] = [],
+  // 사진 자리를 정하는 옵션 — 이미지를 만들 때(draftImageSlots)와 같아야 한다. 다르면 만들지 않기로 한 소제목을 누락으로 보고 발행이 멈춘다.
+  imageSlots: ProductSlotOptions = {}
 ): BodyBlockInput[] | null {
   if (!bodyImagesPayload && imagesRequired) throw new Error("발행 필수 이미지 정보가 없습니다.");
 
@@ -583,7 +586,7 @@ export function buildBodyBlocks(
   }
   const requiredSections = !imagesRequired ? []
     : layout === "news" ? [-1]
-      : [-1, ...bodyImageHeadings(bodyMd).map((heading) => heading.sectionIndex)];
+      : [-1, ...bodyImageHeadings(bodyMd, imageSlots).map((heading) => heading.sectionIndex)];
   for (const sectionIndex of requiredSections) {
     const image = images.find((item) => item.sectionIndex === sectionIndex && item.status === "done" && item.imageUrl);
     if (!image || !imageUrlToLocalPath(image.imageUrl)) {

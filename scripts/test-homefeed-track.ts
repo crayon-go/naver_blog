@@ -165,7 +165,7 @@ test("no checklist card in IT/AI and 경제/재테크: the checklist section bec
   assert.equal(categoryUsesChecklistCard("경제/재테크"), false);
   assert.equal(categoryUsesChecklistCard("생활건강::몸 건강정보"), true);
   assert.equal(checklistSection(FIVE_SECTIONS, { productSlots: false, checklistCard: false }), null);
-  assert.deepEqual(bodyImageHeadings(FIVE_SECTIONS, { productSlots: false, checklistCard: false }).map((heading) => heading.sectionIndex), [0, 1, 2, 3]);
+  assert.deepEqual(bodyImageHeadings(FIVE_SECTIONS, { productSlots: false, checklistCard: false }).map((heading) => heading.sectionIndex), [0, 2, 3], "capped at three, first and last kept");
   const worker = fs.readFileSync(path.join(process.cwd(), "src/lib/naver-worker.ts"), "utf8");
   assert.match(worker, /checklistCard: categoryUsesChecklistCard\(it\.topic_category\)/);
 });

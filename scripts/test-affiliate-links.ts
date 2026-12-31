@@ -976,3 +976,20 @@ test("revenue report ties clicks and orders back to our posts by the linked prod
   assert.deepEqual(s.orderLines.map((line) => line.sameProduct), [false, true], "the 24-hour rule: most orders are other products");
   assert.equal(s.topPosts[0].post.title, "세탁세제 고르는 기준");
 });
+
+// 12-31: 본문 사진은 최대 3장 — 만들 때와 올릴 때가 같은 자리를 본다(다르면 뺀 자리를 누락으로 보고 발행이 멈춘다).
+test("body photos are capped at three and publishing asks for the same sections", () => {
+  const dir = path.join(root, "thumbnails", "78");
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = -1; i < 7; i++) fs.writeFileSync(path.join(dir, `s${i}.jpg`), "x");
+  for (let count = 1; count <= 7; count++) {
+    const body = "첫 문장.\n\n안녕하세요.\n\n도입.\n\n" + Array.from({ length: count }, (_, i) => `## 있으면 편한 것 ${i}\n\n고를 때 볼 것 ${i}.`).join("\n\n") +
+      "\n\n- 하나를 봤나요\n- 둘을 봤나요\n- 셋을 봤나요\n\n## 마무리\n\n끝.";
+    const slots = { productSlots: false, checklistCard: true, bodyAiImages: true };
+    const sections = bodyImageHeadings(body, slots).map((heading) => heading.sectionIndex);
+    assert.equal(sections.length, Math.min(3, count - 1));
+    const made = JSON.stringify({ images: [-1, ...sections].map((sectionIndex) => ({ sectionIndex, heading: "", status: "done", imageUrl: `/api/drafts/78/thumbnails/images/s${sectionIndex}.jpg` })) });
+    const blocks = buildBodyBlocks(body, made, true, [], "card", { sectionIndex: count - 1, filePath: "/tmp/check.jpg" }, null, "classic", [], slots)!;
+    assert.equal(blocks.flatMap((block) => block.after ?? []).filter((insert) => insert.type === "image").length, sections.length + 2, "cover + photos + checklist card");
+  }
+});
