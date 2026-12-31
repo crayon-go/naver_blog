@@ -1682,7 +1682,7 @@ test("agent quotas still land when ordinary stock fills the day: stock agent pos
 });
 
 // 12-13 사용자 승인: 하루 10건 = 정리형 6(전날) + 이슈형 4(당일 이슈 창 2회 × 2건), 창은 계정끼리 1시간씩 엇갈린다.
-test("issue windows: two a day per account, staggered an hour apart, 0-20 min jitter; the day-before batch keeps the issue share free", () => {
+test("issue windows: two a day per account, staggered an hour apart, 0-20 min jitter; with no issue category the day-before batch fills the day", () => {
   for (const accountIndex of [0, 1, 2]) {
     const windows = issueWindowsFor(accountIndex, "2026-12-16");
     assert.equal(windows.length, 2);
@@ -1696,7 +1696,8 @@ test("issue windows: two a day per account, staggered an hour apart, 0-20 min ji
   assert.equal(batchDailyLimit(), daily, "overhaul off: the batch fills the whole day");
   setSetting("overhaul_enabled", "true");
   try {
-    assert.equal(batchDailyLimit(), daily - Math.round(daily * 0.4), "overhaul on: the batch leaves the issue share for the windows");
+    // 12-31: 이슈형 카테고리를 쓰지 않으므로 이슈 몫이 없고, 전날 배치가 하루치를 모두 만든다.
+    assert.equal(batchDailyLimit(), daily, "no issue category planned: the batch fills the whole day");
     setSetting("issue_windows_enabled", "false");
     assert.equal(batchDailyLimit(), daily, "windows off: the batch fills the whole day again");
   } finally {

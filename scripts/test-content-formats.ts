@@ -6,13 +6,14 @@ import { categoryUsesBodyAiImages } from "../src/lib/content-track";
 import { planInfoCards, renderInfoCard } from "../src/lib/info-cards";
 import { buildBodyBlocks } from "../src/lib/naver-worker";
 import { planIssueShare, planWeight } from "../src/lib/blog-plan";
+import { seedsForDay } from "../src/lib/keyword-signals";
 import { formatVariation, stripSourceLines, variationPromptLines } from "../src/lib/format-variation";
 import { newsEvidenceLines, pressName } from "../src/lib/news-sources";
 
 // 12-13 사용자 승인 카테고리 17개 — 형식 배정과 6:4(정리:이슈) 비율의 기반.
 test("overhaul categories: approved categories, each with a format and timing; health only for new-style topics", () => {
-  assert.equal(OVERHAUL_CATEGORIES.length, 26);
-  assert.equal(new Set(OVERHAUL_CATEGORIES.map((category) => category.key)).size, 26);
+  assert.equal(OVERHAUL_CATEGORIES.length, 28);
+  assert.equal(new Set(OVERHAUL_CATEGORIES.map((category) => category.key)).size, 28);
   assert.equal(formatOf("스포츠::야구"), "issue");
   assert.equal(formatOf("연예·방송::드라마·OTT"), "info");
   assert.equal(formatOf("이슈·뉴스::정부지원금"), "money");
@@ -124,14 +125,17 @@ test("source lines are removed while speakers stay", () => {
   assert.equal(stripSourceLines("자금 출처: 소명 기준을 봅니다"), "자금 출처: 소명 기준을 봅니다");
 });
 
-test("blog plan: three blogs share no category, entertainment and sports stop everywhere", () => {
-  const keys = ["hodubangjeong", "ai_daily", "moscato21"];
-  const planned = keys.map((key) => OVERHAUL_CATEGORIES.filter((category) => planWeight(key, category.key) > 0));
-  const all = planned.flat().map((category) => category.key);
-  assert.equal(new Set(all).size, all.length);
-  assert.ok(planned.every((list) => list.length >= 5));
-  assert.deepEqual(planned.map((list) => new Set(list.map((category) => category.format)).has("life")), [true, false, false]);
-  for (const key of [...keys, "new-blog"]) for (const category of ["스포츠::야구", "스포츠::축구", "연예·방송::드라마·OTT", "연예·방송::예능·방송", "연예·방송::스타 소식"]) assert.equal(planWeight(key, category), 0);
-  assert.deepEqual(keys.map((key) => planIssueShare(key, 6)), [0, 1, 1]);
-  assert.equal(planIssueShare("new-blog", 6), 2);
+test("plan: every blog writes only health and living topics; the rest stay stopped", () => {
+  const planned = OVERHAUL_CATEGORIES.filter((category) => planWeight(category.key) > 0);
+  assert.equal(planned.length, 11);
+  assert.ok(planned.every((category) => /^(생활건강|리빙)::/.test(category.key) && category.format === "life" && category.timing === "evergreen"));
+  for (const category of ["이슈·뉴스::정부지원금", "이슈·뉴스::정치·정책", "연예·방송::스타 소식", "스포츠::야구", "경제·재테크::코인", "IT·AI::AI 서비스", "자기계발::자격증·시험", "IT/AI", "경제/재테크"]) assert.equal(planWeight(category), 0);
+  assert.equal(planIssueShare(6), 0);
+  // 세 블로그가 같은 날 같은 씨앗말에서 출발하지 않는다.
+  for (const { key } of planned) for (let day = 0; day < 12; day++) {
+    const now = new Date(Date.UTC(2027, 0, 1 + day));
+    const seeds = [0, 1, 2].flatMap((slot) => seedsForDay(key, now, slot));
+    assert.equal(seeds.length, 9, key);
+    assert.equal(new Set(seeds).size, 9, `${key} ${day}`);
+  }
 });

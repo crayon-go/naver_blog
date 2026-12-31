@@ -1,6 +1,6 @@
 import { listAccounts, runWithAccount } from "./account-context";
 import { db, getSettings } from "./db";
-import { desk, draftProblems } from "./reader-strategy";
+import { EDITORIAL_DESK, draftProblems } from "./reader-strategy";
 import { isRestDay } from "./scheduler";
 
 export const kstDate = (now = new Date(), offset = 0) =>
@@ -55,8 +55,8 @@ function recentDraftAudit(now: Date) {
 }
 
 export function readerBoard(now = new Date()) {
-  const blogs = listAccounts().map(({ key, label }, index) => {
-    const base = { key, label, desk: desk(index).label };
+  const blogs = listAccounts().map(({ key, label }) => {
+    const base = { key, label, desk: EDITORIAL_DESK.label };
     try {
       return { ...base, data: runWithAccount(key, () => snapshot(now)) };
     } catch {

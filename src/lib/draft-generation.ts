@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
 import { anthropic, DRAFT_MODEL_ID, OPTIONAL_CATEGORIES, REFERENCE_CATEGORIES, draftSystemPrompt, categoryGuide } from "./anthropic";
 import { blogName, ourBlogIds } from "./blog-identity";
-import { currentDesk } from "./reader-desk";
-import { draftProblems, readerWording, rejectTopic } from "./reader-strategy";
+import { EDITORIAL_DESK, draftProblems, readerWording, rejectTopic } from "./reader-strategy";
 import { formatOf, formatSystemPrompt, overhaulCategory, type ContentFormat } from "./content-formats";
 import { formatVariation, stripSourceLines, variationPromptLines } from "./format-variation";
 import { gatherNewsEvidence, newsEvidenceLines } from "./news-sources";
@@ -595,7 +594,7 @@ async function runFormatDraftJob(job: Job, topic: TopicRow, failureStatus: Topic
       ...(evidence.length === 0 ? ["[근거 기사 없음 — 날짜·숫자·발언은 아래 참고 자료에 있는 것만 쓰고, 없으면 쓰지 않는다]", ""] : []),
       ...(references.length ? referencePromptLines(references) : []),
       ...focus,
-      currentDesk().angle,
+      EDITORIAL_DESK.angle,
       "",
       ...variationPromptLines(variation),
       ...(recentTitles.length ? ["", "[이 카테고리 최근 글 제목 — 같은 각도·같은 제목을 피한다]", ...recentTitles.map((title) => `- ${title}`)] : []),

@@ -663,7 +663,7 @@ test("paused categories: old-format health and living stock stays paused, the ag
   assert.equal(categoryPaused("경제/재테크", PAUSED_CATEGORY_PREFIXES), false);
   assert.equal(categoryPaused("생활건강::몸 건강정보"), false, "tests keep old fixtures unpaused by default");
   const autopilot = fs.readFileSync(path.join(process.cwd(), "src/lib/autopilot.ts"), "utf8");
-  assert.match(autopilot, /planWeight\(currentAccountKey\(\), topic\.category\) === 0 : categoryPaused\(topic\.category\)/, "old-format stock follows the pause list, new topics follow the blog plan");
+  assert.match(autopilot, /planWeight\(topic\.category\) === 0 : categoryPaused\(topic\.category\)/, "old-format stock follows the pause list, new topics follow the blog plan");
   assert.match(autopilot, /topic\.status !== "drafting" && !stopped\(topic\)/);
 });
 

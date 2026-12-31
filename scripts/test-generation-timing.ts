@@ -33,6 +33,10 @@ before(async () => {
       export const currentAccount = () => account;
       export const currentAccountKey = () => account.key;
       export const listAccounts = () => [account];`,
+    // 공개 예정일(12-31)은 계정 설정·휴무일을 읽는다 — 오프라인에서는 프롬프트에 넣지 않는다.
+    "./publish-day": `
+      export const expectedPublishDate = () => "2026-12-31";
+      export const publishDayLines = () => [];`,
     // 이미지 생성 포함/미포함 스위치(10-20) — 공용 파일을 읽지 않게 기본값(포함)으로 고정.
     "./image-mode": `export const imageGenerationEnabled = () => true;`,
     // 연관 검색어는 네이버 자동완성(네트워크) — 오프라인 테스트에서는 빈 목록.

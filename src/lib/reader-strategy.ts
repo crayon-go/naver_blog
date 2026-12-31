@@ -1,15 +1,7 @@
 import type { PublishTiming } from "./content-formats";
 
-// 계정 순서는 스튜디오의 탭 순서다. 광범위한 주제에서도 같은 사건을 설명하는 관점을 나눈다.
-const DESKS = [
-  { label: "건강과 생활", angle: "집에서 바로 해 볼 수 있는 방법, 하면 안 되는 것, 병원이나 기관에 가야 하는 기준을 우선한다." },
-  { label: "도구와 활용", angle: "처음 접하는 독자가 막히는 지점, 실행 순서와 대안을 우선한다." },
-  { label: "돈과 제도", angle: "대상과 예외 조건, 선택지를 가르는 기준, 마감 날짜와 공식 창구를 우선한다." },
-];
-
-export function desk(index: number) {
-  return DESKS[index] ?? { label: "종합", angle: "독자가 바로 판단할 수 있는 확인 기준을 우선한다." };
-}
+/** 편집 방향 — 12-31부터 모든 블로그가 같다(그 전에는 블로그마다 관점을 나눴다). */
+export const EDITORIAL_DESK = { label: "건강과 생활", angle: "집에서 바로 해 볼 수 있는 방법, 하면 안 되는 것, 병원이나 기관에 가야 하는 기준을 우선한다." };
 
 export function rankCandidate(candidate: { title: string; keyword: string }, timing: PublishTiming,
   volume: number | undefined, signals: readonly string[]) {

@@ -24,7 +24,7 @@ import { collectNeighborKeywords } from "../src/lib/neighbor-keywords";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reader-studio-"));
 const now = new Date("2026-12-21T00:00:00+09:00");
 const main = <T>(fn: () => T) => runWithAccount("demo", fn);
-const category = "IT·AI::AI 서비스";
+const category = "리빙::리빙 정보";
 before(() => {
   process.env.NAVER_BLOG_DATA_DIR = dir;
   process.env.NAVER_BLOG_ID = "demo";
@@ -33,7 +33,7 @@ before(() => {
   fs.writeFileSync(path.join(dir,"accounts.json"), JSON.stringify({ accounts: ["two","three"].map(key => ({key, blogId:key})) }));
   fs.writeFileSync(path.join(dir,"image-mode.json"), '{"enabled":false}');
   fs.writeFileSync(path.join(dir,"naver-category-map.json"), JSON.stringify({
-    blogId:"demo", defaultCategoryNo:1, categories:[{name:"AI 서비스",categoryNo:1,parentCategoryNo:-1,open:true}],
+    blogId:"demo", defaultCategoryNo:1, categories:[{name:"리빙 정보",categoryNo:1,parentCategoryNo:-1,open:true}],
   }));
 });
 after(() => {
