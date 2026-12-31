@@ -32,11 +32,13 @@ function snapshot(now: Date) {
   return { slots, rest, goal, confirmed, alerts, published, next: next?.time ?? null };
 }
 
+// 개편 형식의 규칙으로 보는 점검이라 예전 형식으로 쓰는 생활건강·리빙 글은 뺀다(12-31).
 function recentDraftAudit(now: Date) {
   const rows = db().prepare(`
     SELECT d.title, d.body_md AS body, d.quality_report AS report
       FROM drafts d JOIN topics t ON t.id=d.topic_id
      WHERE t.topic_source LIKE 'overhaul,%' AND t.status <> 'archived'
+       AND t.category NOT LIKE '생활건강::%' AND t.category NOT LIKE '리빙::%'
        AND date(d.generated_at,'+9 hours') BETWEEN ? AND ?
        AND d.body_md IS NOT NULL AND d.title IS NOT NULL
   `).all(kstDate(now,-6), kstDate(now)) as { title: string; body: string; report: string | null }[];

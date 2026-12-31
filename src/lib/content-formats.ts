@@ -58,9 +58,16 @@ export function overhaulCategory(key: string): OverhaulCategory | null {
   return OVERHAUL_CATEGORIES.find((category) => category.key === key) ?? null;
 }
 
-/** 건강·생활은 예전 형식 글(12-13 이전 재고)과 카테고리가 같다 — 새 추천(topic_source 'overhaul')이 고른 글만 새 형식이다. */
+/**
+ * 생활건강·리빙을 개편 형식('life': 왼쪽 정렬·인사말 없음·정보 카드)으로 쓸지. 12-26~12-31에 썼고, 12-31 사용자 결정으로 끔 —
+ * "글, 이미지 콘텐츠 방식도 이전으로". 끄면 예전 형식(가운데 정렬·짧은 줄바꿈·인사말·이모티콘·소제목마다 사진)으로 쓴다.
+ * 주제 추천(overhaul-suggest.ts)은 그대로다.
+ */
+const LIFE_NEW_FORMAT = false;
+
+/** 글 형식 — null이면 예전 형식(draft-generation의 기본 경로, 발행 layout 'classic'). */
 export function formatOf(category: string, topicSource?: string | null): ContentFormat | null {
-  if (LIFE_PREFIXES.some((prefix) => category.startsWith(prefix)) && !topicSource?.startsWith("overhaul")) return null;
+  if (LIFE_PREFIXES.some((prefix) => category.startsWith(prefix)) && !(LIFE_NEW_FORMAT && topicSource?.startsWith("overhaul"))) return null;
   return overhaulCategory(category)?.format ?? null;
 }
 

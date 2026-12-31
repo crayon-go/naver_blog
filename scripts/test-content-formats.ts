@@ -21,8 +21,10 @@ test("overhaul categories: approved categories, each with a format and timing; h
   assert.equal(formatOf("IT·AI::AI 서비스"), "guide");
   assert.equal(formatOf("IT/AI"), null, "old keys keep the old layout until the switch");
   assert.equal(formatOf("생활건강::몸 건강정보"), null, "stock from the classic format stays classic");
-  assert.equal(formatOf("생활건강::몸 건강정보", "overhaul,evergreen"), "life");
-  assert.equal(categoryUsesBodyAiImages("생활건강::몸 건강정보", "overhaul,evergreen"), false);
+  // 12-31 사용자 결정: 생활건강·리빙은 새 추천 글도 예전 형식(가운데 정렬·줄바꿈·소제목 사진)으로 쓴다.
+  assert.equal(formatOf("생활건강::몸 건강정보", "overhaul,evergreen"), null);
+  assert.equal(formatOf("리빙::노후 준비", "overhaul,evergreen"), null);
+  assert.equal(categoryUsesBodyAiImages("생활건강::몸 건강정보", "overhaul,evergreen"), true);
   for (const category of OVERHAUL_CATEGORIES) assert.ok(FORMAT_SPECS[category.format], category.key);
 });
 

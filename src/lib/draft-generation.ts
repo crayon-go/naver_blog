@@ -336,13 +336,14 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     // 못 가져오면 '숫자를 쓰지 말라'는 지시만 붙는다 — 글 생성은 막지 않는다.
     // AI 에이전트 집중 주제(topic-focus.ts)도 최신 블로그 글을 참고 자료로 붙이고, 공식 도움말 사실·작성 계약을 앞에 둔다.
     const agentFocus = Boolean(activeTopicFocus()) && isAiAgentTopic(topic);
+    const dayLines = ["", ...publishDayLines(expectedPublishDate("evergreen"))];
     const referenceLines = REFERENCE_CATEGORIES.includes(topic.category) || agentFocus
       ? [
           ...focusDraftLines(topic),
           ...referencePromptLines(await fetchReferencePosts(topic.keyword?.trim() || topic.title, [...ourBlogIds()]).catch(() => [])),
         ]
       : [];
-    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries, track, referenceLines);
+    const userPrompt = buildDraftUserPrompt(topic, blueprint, experiencePrompt, recentArchetypes, studioSelection, editorialBrief, relatedQueries, track, [...dayLines, ...referenceLines]);
     // Opus 5는 thinking이 기본 on이고 max_tokens는 thinking+본문 합계 상한이다.
     // XML 본문은 이보다 짧다. 잘림 방지용 여유 상한이지 예상 사용량이 아니다.
     const maxTokens = 40000;
