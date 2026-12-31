@@ -150,6 +150,12 @@ test("neighbor suggestions exclude sensitive and previously used terms; comments
   addPost(yesterday,"published","이미지 편집");
   const candidates = await collectNeighborKeywords(new Set(["이미지 편집"]));
   assert.ok(!candidates.includes("주식 종목") && !candidates.includes("이미지 편집"));
+  // 12-31: 버린 카테고리 글은 쓰지 않고, 예전 형식으로 쓴 생활건강·리빙 글도 쓴다.
+  addPost(yesterday,"published","유리창 청소","homefeed");
+  addPost(yesterday,"published","연말정산 서류");
+  db().prepare("UPDATE topics SET category='경제·재테크::금융·절세' WHERE id=(SELECT MAX(id) FROM topics)").run();
+  const planned = await collectNeighborKeywords();
+  assert.ok(planned.includes("유리창 청소") && !planned.includes("연말정산 서류"));
   assert.equal(parseCommentOutput("설명 <comment>추천 글을 잘 읽었습니다.</comment>"),null);
   assert.equal(isSafeCommentText("자세한 안내는 https://example.org 에 있습니다"),false);
   assert.equal(await generateAiComment({title:"댓글 사절",excerpt:"긴 본문입니다. ".repeat(20)}),AI_COMMENT_SKIP);

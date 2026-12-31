@@ -14,6 +14,7 @@
 // 이제 관련성 유지는 발굴 풀이 카테고리 어휘로 스코프되는 것으로 담보하고, 내 주제 풀은
 // 소수의 앵커로만 남긴다. 발굴이 전부 실패하면 기존 동작(주제+트렌드)으로 자연 강등된다.
 
+import { planWeight } from "./blog-plan";
 import { overhaulEnabled } from "./overhaul-setting";
 import { db } from "./db";
 import { getTrends, filterTrends, type TrendsBundle } from "./trends";
@@ -45,19 +46,19 @@ interface TopicKeywordRow {
 // 수집이 돌아 수 초~수십 초 걸릴 수 있다. 실패해도 나머지 풀로 동작하도록 에러는 삼킨다.
 export async function collectNeighborKeywords(exclude: Set<string> = new Set(), total = 12): Promise<string[]> {
   if (overhaulEnabled()) {
-    // 개편 계정은 예전 생활·건강 키워드 대신 최근 발행한 비민감 정보 글에서만 추천한다.
+    // 최근 30일에 발행한 글 중 지금 새 글을 쓰는 카테고리(blog-plan.ts)의 키워드만 쓴다. 글 형식(topic_source)은 보지 않는다 —
+    // 12-31 생활건강·리빙 복귀 때 개편 형식만 보면 소담이·차곡이가 버린 돈·IT 주제로 이웃을 찾았다.
     const rows = db().prepare(
       `SELECT t.keyword, t.category FROM topics t JOIN drafts d ON d.topic_id=t.id
        JOIN publish_schedules ps ON ps.draft_id=d.id WHERE t.status='published'
-         AND ps.status='submitted' AND t.topic_source='overhaul,evergreen'
-         AND julianday(ps.scheduled_at) BETWEEN julianday('now','-30 days') AND julianday('now')
-         AND t.keyword IS NOT NULL ORDER BY ps.scheduled_at DESC LIMIT 100`
+         AND ps.status='submitted' AND t.keyword IS NOT NULL
+         AND julianday(ps.scheduled_at) BETWEEN julianday('now','-30 days') AND julianday('now') ORDER BY ps.scheduled_at DESC LIMIT 400`
     ).all() as { keyword: string; category: string }[];
     const avoided = new Set([...exclude].map(compactKeyword));
     const pool: PoolEntry[] = [];
     for (const {keyword, category} of rows) {
       const word = normalizeKeyword(keyword);
-      if (avoided.has(compactKeyword(word)) || !isUsableKeyword(word) || looksLikeProduct(word) ||
+      if (planWeight(category) === 0 || avoided.has(compactKeyword(word)) || !isUsableKeyword(word) || looksLikeProduct(word) ||
           /코인|주식|대출|피해|사기|채무|파산|질병|종목|급등|도박/.test(category + " " + word)) continue;
       avoided.add(compactKeyword(word));
       pool.push([word, 1, category]);
