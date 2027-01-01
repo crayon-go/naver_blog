@@ -290,6 +290,7 @@ async function runDraftJob(job: Job, topic: TopicRow, failureStatus: TopicRow["s
     const studioContext: ContentStudioContext = {
       primaryQuery: blueprint.primaryQuery,
       topicTitle: topic.title,
+      topicTitleReady: Boolean(topic.topic_source?.startsWith("overhaul")),
       entity: blueprint.entity,
       intent: blueprint.intent,
       angle: blueprint.angle,

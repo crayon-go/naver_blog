@@ -26,6 +26,8 @@ export interface StudioTitleCandidate {
   similarity: number;
   // 추천 주제의 핵심을 모두 버렸거나 주제에 없는 장면을 넣은 제목. 주제를 지킨 후보가 있으면 뽑지 않는다.
   offTopic?: boolean;
+  // 추천 제목 그대로라 다른 후보보다 먼저 쓴다.
+  ready?: boolean;
 }
 
 export interface StudioIntroCandidate {
@@ -86,6 +88,8 @@ export interface ContentStudioContext {
   relatedQueries?: readonly string[];
   // 글 갈래(content-track.ts). 홈판 갈래는 검색어 선두·연관 검색어 대신 피드에서 눌리는 제목 장치를 본다. 없으면 검색 갈래.
   track?: ContentTrack;
+  // 주제 제목이 추천 단계에서 완성된 문장인지(overhaul-suggest.ts). 긴 키워드(세 낱말 이상)면 이 제목을 그대로 쓴다.
+  topicTitleReady?: boolean;
   recentSnapshots: readonly RecentTitleIntroSnapshot[];
 }
 
@@ -497,11 +501,19 @@ export function titleRunOn(title: string, primaryQuery: string): "unfinished" | 
   return rest.split(/\s+/).filter(Boolean).length >= 7 ? "no-break" : null;
 }
 
+// 새 추천은 키워드가 길다("욕실 배수구 막힘 뜨거운물 머리카락"). 제목 작업실이 그 키워드를 통째로 앞에 세우면
+// "욕실 배수구 막힘 뜨거운물 부어도 느릴 때 머리카락 빼기"처럼 말이 안 이어진다(2027-01-01) → 추천 제목을 그대로 쓴다.
+function readyTopicTitle(context: ContentStudioContext): string | null {
+  if (!context.topicTitleReady || context.track === "homefeed" || tokens(context.primaryQuery).length < 3) return null;
+  return context.topicTitle?.replace(/\s+/g, " ").trim() || null;
+}
+
 export function scoreTitleCandidates(
   candidates: readonly RawStudioTitleCandidate[] | readonly StudioTitleCandidate[],
   context: ContentStudioContext
 ): StudioTitleCandidate[] {
   const queryTokens = tokens(context.primaryQuery);
+  const readyTitle = readyTopicTitle(context);
   const angleStems = context.topicTitle ? topicAngleStems(context.topicTitle, context.primaryQuery) : [];
   const topicKey = normalizedDuplicateKey(context.topicTitle ?? "");
   const overusedEndings = overusedTitleEndings(context.recentSnapshots.map((item) => item.title));
@@ -592,16 +604,19 @@ export function scoreTitleCandidates(
       if (length < 14 || length > 44) rejectionReasons.push("title length must be 14~44 characters");
     } else {
       if (length < 14 || length > 38) rejectionReasons.push("title length must be 14~38 characters");
-      if (!entityPresent) rejectionReasons.push("entity is required");
+      // 추천 제목은 키워드 낱말을 풀어 쓴 문장이라 소재 이름이 그대로 없어도 된다. 길이·과장·낚시 검사는 똑같이 받는다.
+      if (!entityPresent && candidate.text.trim() !== readyTitle) rejectionReasons.push("entity is required");
     }
     if (OVERCLAIM.test(candidate.text)) rejectionReasons.push("overclaim");
     if (CLICKBAIT.test(candidate.text)) rejectionReasons.push("clickbait");
     if (MARKUP.test(candidate.text)) rejectionReasons.push("markdown/html");
     if (!queryTokens.length) reasons.push("empty primary query");
+    const ready = readyTitle != null && candidate.text.trim() === readyTitle && rejectionReasons.length === 0;
+    if (ready) { score = 100; offTopic = false; reasons.push("topic title ready"); }
     return {
       id: candidate.id, text: candidate.text, archetype: candidate.archetype,
       score: Math.max(0, Math.min(100, score)), reasons, rejected: rejectionReasons.length > 0,
-      rejectionReasons, similarity, ...(offTopic ? { offTopic } : {}),
+      rejectionReasons, similarity, ...(offTopic ? { offTopic } : {}), ...(ready ? { ready } : {}),
     };
   });
 }
@@ -618,6 +633,10 @@ function repairOffTopicTitles(titles: StudioTitleCandidate[], context: ContentSt
     own.reasons.push("topic title candidate +6");
     return [...titles, own];
   }
+  // 추천 제목을 그대로 쓸 주제면 후보로 넣는다. 우선권은 scoreTitleCandidates의 ready 표시가 준다(선택 단계가 다시 채점하므로).
+  if (topicTitle && readyTopicTitle(context) && !titles.some((title) => title.ready)) {
+    return [...titles, ...scoreTitleCandidates([{ id: "topic-title", text: topicTitle, archetype: context.assignedTitleArchetype }], context)];
+  }
   if (!topicTitle || titles.some((title) => !title.rejected && !title.offTopic)) return titles;
   const [repair] = scoreTitleCandidates([{ id: "topic-title", text: topicTitle, archetype: context.assignedTitleArchetype }], context);
   repair.reasons.push("topic title repair");
@@ -625,6 +644,8 @@ function repairOffTopicTitles(titles: StudioTitleCandidate[], context: ContentSt
 }
 
 function preferOnTopic<T extends StudioTitleCandidate>(titles: T[]): T[] {
+  const ready = titles.filter((title) => title.ready);
+  if (ready.length > 0) return ready;
   const onTopic = titles.filter((title) => !title.offTopic);
   return onTopic.length > 0 ? onTopic : titles;
 }

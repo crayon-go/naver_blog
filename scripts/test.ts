@@ -4704,7 +4704,10 @@ async function testThumbnailCopy() {
 }
 
 function testRelatedQueries() {
-  assert.deepEqual(relatedQuerySeeds("5등급 요양원 비용", "5등급 요양원 비용"), ["5등급 요양원 비용", "요양원"]);
+  assert.deepEqual(relatedQuerySeeds("5등급 요양원 비용", "5등급 요양원 비용"), ["5등급 요양원 비용", "5등급 요양원"]);
+  // 긴 키워드는 앞머리로만 줄인다. 낱말 하나("고르는")로 찾으면 다른 소재가 섞인다.
+  assert.deepEqual(relatedQuerySeeds("고양이 털 흡입기 고르는 기준", "고양이 털 흡입기"), ["고양이 털 흡입기 고르는 기준", "고양이 털 흡입기", "고양이 털"]);
+  assert.deepEqual(relatedQuerySeeds("모과차 효능", null), ["모과차 효능", "모과차"]);
   assert.deepEqual(selectRelatedQueries("모과차 효능", [
     ["모과차 효능", ["모과차 효능", "모과차 효능 부작용", "다이소 모과차", "모과차 효능 노래"]],
     ["모과차", ["모과차 만드는 법", "유자차"]],
@@ -5739,6 +5742,16 @@ function testContentStudioTopicAngleTitle() {
   assert.equal(allDrifted.selectedTitleId, "topic-title");
   assert.equal(allDrifted.selectedTitle, "집진드기 없애는 법, 침구 세탁 온도와 주기");
   assert.equal(allDrifted.fallback, false);
+  // 긴 키워드 + 추천에서 완성된 제목: 키워드를 통째로 박은 후보보다 추천 제목을 쓴다(재채점해도 유지). 짧은 키워드는 예전 그대로 겨룬다.
+  const drain = contentStudioContext({ primaryQuery: "욕실 배수구 막힘 뜨거운물 머리카락", entity: "욕실 배수구", topicTitle: "욕실 배수구가 막혔을 때 뜨거운 물 부어도 될까", topicTitleReady: true });
+  const drainIntro = { id: "i1", hook: "욕실 배수구, 뜨거운 물만 부으면 되는 줄 알았어요", lead: "욕실 배수구 물이 천천히 내려갔습니다.\n머리카락이 먼저 걸려 있었어요.\n거름망부터 들어 올려 봤습니다.\n그다음에 물을 부어야 합니다.", archetype: "구체적장면" };
+  const stuffed = { titles: [{ id: "t1", text: "욕실 배수구 막힘 뜨거운물 부어도 느릴 때 머리카락 빼기", archetype: drain.assignedTitleArchetype }], intros: [drainIntro] };
+  const readyPick = createContentStudioSelection(stuffed, drain, "test-model");
+  assert.equal(readyPick.selectedTitle, "욕실 배수구가 막혔을 때 뜨거운 물 부어도 될까");
+  assert.equal(readyPick.fallback, false);
+  assert.notEqual(createContentStudioSelection(stuffed, { ...drain, primaryQuery: "욕실 배수구" }, "test-model").selectedTitleId, "topic-title");
+  // 길이·과장 검사에 걸린 추천 제목은 쓰지 않는다.
+  assert.equal(createContentStudioSelection(stuffed, { ...drain, topicTitle: "배수구 막힘" }, "test-model").selectedTitleId, "t1");
   // 주제를 지킨 후보가 문턱 아래여도, 문턱을 넘은 이탈 후보보다 먼저 뽑힌다.
   const lowContext = { ...context, recentSnapshots: [{ title: "집진드기 침구, 그냥 빨면 되는 줄 알았어요", intro: "", titleArchetype: null, introArchetype: null }] };
   const lowTitles = [

@@ -16,9 +16,15 @@ function longestToken(keyword: string): string {
   return keyword.trim().split(/\s+/).reduce((best, token) => (token.length >= best.length ? token : best), "");
 }
 
-/** 자동 완성 질의 순서: 키워드 → 엔티티 → 키워드의 가장 긴 낱말. 각 질의의 결과는 그 질의 말을 담은 것만 쓴다. */
+/**
+ * 자동 완성 질의 순서: 키워드 → 엔티티 → 키워드를 뒤에서부터 줄인 앞머리(네 낱말 이상이면 세 낱말, 두 낱말). 짧은 키워드는 가장 긴 낱말.
+ * 각 질의의 결과는 그 질의 말을 담은 것만 쓴다. 긴 키워드에서 낱말 하나만 떼면 소재를 잃는다 — "고양이 털 흡입기 고르는 기준"이
+ * "고르는"으로 줄어 글에 "안경테 고르는법"이 들어갔다(2027-01-01).
+ */
 export function relatedQuerySeeds(keyword: string, entity?: string | null): string[] {
-  const seeds = [keyword.trim(), entity?.trim() ?? "", longestToken(keyword)].filter((seed) => [...seed].length >= 2);
+  const tokens = keyword.trim().split(/\s+/);
+  const heads = tokens.length >= 4 ? [3, 2].map((count) => tokens.slice(0, count).join(" ")) : tokens.length === 3 ? [tokens.slice(0, 2).join(" ")] : [longestToken(keyword)];
+  const seeds = [keyword.trim(), entity?.trim() ?? "", ...heads].filter((seed) => [...seed].length >= 2);
   return [...new Map(seeds.map((seed) => [compactKeyword(seed), seed])).values()];
 }
 
