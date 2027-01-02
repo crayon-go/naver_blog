@@ -7,6 +7,7 @@
 //
 // 판정 기준(보수적 — 진짜 중복만 자르고 인접 소재는 허용):
 //   1) 정규화 키워드 완전 일치 → 중복
+//      (어미만 다른 것도 같은 키워드로 본다: "떨어지는 꿈 몸 움찔" = "떨어지는 꿈 몸 움찔하며 깸")
 //   2) 제목 소재 토큰(패턴어 제외) 겹침 3개 이상 → 중복 (사실상 같은 제목 수준)
 // 사용자 판정(2026-07-03): 같은 소재라도 각도가 다르면(오메가3 콜레스테롤 vs 부작용,
 // 오디 갱년기 vs 혈관) 중복이 아니다 — 소재 토큰 2개 겹침은 허용한다.
@@ -87,6 +88,14 @@ function strongOverlap(a: string[], b: string[]): string[] {
   return [...new Set(a)].filter((token) => setB.has(token) && !WEAK_TOKENS.has(token));
 }
 
+// 세 낱말 이상 키워드가 같은 순서로 어미만 달라진 경우(뒤에 한 낱말까지 더 붙어도 됨).
+// 낱말이 통째로 더해지기만 한 것("커큐민 하루 효능" → "… 효능 부작용")은 다른 각도라 막지 않는다.
+function sameKeywordDifferentEnding(a: string, b: string): boolean {
+  const [short, long] = [normalizeForDedupe(a).split(" "), normalizeForDedupe(b).split(" ")].sort((x, y) => x.length - y.length || x.join("").length - y.join("").length);
+  if (short.length < 3 || long.length - short.length > 1) return false;
+  return short.every((token, index) => long[index].startsWith(token)) && short.some((token, index) => long[index] !== token);
+}
+
 // candidate가 existing 중 하나와 근접 중복이면 해당 매치를 반환, 아니면 null.
 export function findNearDuplicate(candidate: DedupeCandidate, existing: DedupeCandidate[]): DedupeMatch | null {
   const candKeyword = candidate.keyword ? normalizeForDedupe(candidate.keyword).replace(/ /g, "") : null;
@@ -97,6 +106,9 @@ export function findNearDuplicate(candidate: DedupeCandidate, existing: DedupeCa
       const exKeyword = normalizeForDedupe(ex.keyword).replace(/ /g, "");
       if (exKeyword && exKeyword === candKeyword) {
         return { existingTitle: ex.title, reason: `키워드 일치("${candidate.keyword}")` };
+      }
+      if (sameKeywordDifferentEnding(candidate.keyword!, ex.keyword)) {
+        return { existingTitle: ex.title, reason: `어미만 다른 키워드("${candidate.keyword}" ↔ "${ex.keyword}")` };
       }
     }
     const exTokens = dedupeTokens(ex.title);

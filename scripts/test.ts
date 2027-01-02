@@ -4073,6 +4073,11 @@ function testTopicDedupe() {
   // 같은 카테고리의 인접(비중복) 소재는 허용
   const ok1 = findNearDuplicate({ title: "참외 효능과 고르는 법, 여름 수분 보충", keyword: "참외 효능" }, existing);
   assert.equal(ok1, null, "adjacent topic must pass");
+  // 어미만 다른 긴 키워드는 같은 검색어다(2027-01-02 소담이·차곡이 같은 날 중복). 낱말이 통째로 더해진 것은 다른 각도.
+  const falling = [{ title: "높은 곳에서 떨어지다 깜짝 놀라 깨는 이유", keyword: "떨어지는 꿈 몸 움찔하며 깸" }];
+  assert.ok(findNearDuplicate({ title: "잠들 무렵 추락하는 느낌", keyword: "떨어지는 꿈 몸 움찔" }, falling)?.reason.startsWith("어미만 다른 키워드"));
+  assert.equal(findNearDuplicate({ title: "A", keyword: "리포좀 커큐민 효능 부작용" }, [{ title: "B", keyword: "리포좀 커큐민 효능" }]), null);
+  assert.equal(findNearDuplicate({ title: "A", keyword: "새벽에 자꾸 깨는 이유" }, [{ title: "B", keyword: "새벽에 깨는 이유" }]), null);
   const ok2 = findNearDuplicate({ title: "수면 영양제 마그네슘 복용 시간", keyword: "마그네슘 수면" }, existing);
   assert.equal(ok2, null, "different angle topic must pass");
   // 12-06 실제 오탐 — 제목 문형·카테고리 공통어만 겹친 다른 소재는 통과해야 한다.

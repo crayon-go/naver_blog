@@ -18,21 +18,22 @@ export interface PeerTopic {
 
 const LIVE_STATUSES = ["queued", "drafting", "thumbnailing", "review", "review_done", "scheduled", "published"];
 
+/** 다른 계정의 살아 있는 주제. 최근 것부터 — 부르는 쪽이 앞에서 잘라 써도 오늘 만든 주제가 남는다. */
 export function collectPeerTopics(): PeerTopic[] {
   const self = currentAccountKey();
-  const out: PeerTopic[] = [];
+  const out: (PeerTopic & { createdAt: string })[] = [];
   for (const peer of listAccounts()) {
     if (peer.key === self) continue;
     try {
       const rows = runWithAccount(peer, () =>
         db()
-          .prepare(`SELECT title, keyword FROM topics WHERE status IN (${LIVE_STATUSES.map(() => "?").join(",")})`)
+          .prepare(`SELECT title, keyword, created_at AS createdAt FROM topics WHERE status IN (${LIVE_STATUSES.map(() => "?").join(",")})`)
           .all(...LIVE_STATUSES)
-      ) as { title: string; keyword: string | null }[];
-      for (const row of rows) out.push({ title: row.title, keyword: row.keyword, account: peer.key });
+      ) as { title: string; keyword: string | null; createdAt: string }[];
+      for (const row of rows) out.push({ title: row.title, keyword: row.keyword, account: peer.key, createdAt: row.createdAt ?? "" });
     } catch (error) {
       console.warn(`[peer-topics] ${peer.key} 주제를 못 읽었습니다: ${String(error)}`);
     }
   }
-  return out;
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ title, keyword, account }) => ({ title, keyword, account }));
 }

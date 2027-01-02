@@ -202,12 +202,14 @@ export async function runOverhaulSuggest(input: {
   ).all() as { title: string; keyword: string | null }[];
   const peers = collectPeerTopics();
   // 12-17: 후보 17건 중 11건이 이미 쓴 검색어(다른 블로그 포함)라 탈락했다 — 모델에게 먼저 알려 준다.
-  const usedKeywords = [...new Set([
-    ...(db().prepare(
+  const ownKeywords = (db().prepare(
       `SELECT keyword FROM topics WHERE keyword IS NOT NULL AND topic_source LIKE 'overhaul%' ORDER BY id DESC LIMIT 150`
-    ).all() as { keyword: string }[]).map((row) => row.keyword),
-    ...peers.filter((peer) => peer.keyword).map((peer) => peer.keyword!),
-  ])];
+    ).all() as { keyword: string }[]).map((row) => row.keyword);
+  const peerKeywords = peers.filter((peer) => peer.keyword).map((peer) => peer.keyword!);
+  const usedKeywords = [...new Set([...ownKeywords, ...peerKeywords])];
+  // 프롬프트에는 양쪽 최근 것을 나눠 넣는다. 합쳐서 앞 200개만 자르니 같은 날 다른 블로그가 고른 검색어가 빠져
+  // 소담이·차곡이가 같은 날 '떨어지는 꿈 몸 움찔' 글을 냈다(2027-01-02).
+  const promptKeywords = [...new Set([...ownKeywords.slice(0, 120), ...peerKeywords.slice(0, 120)])];
   const recentTitles = (db().prepare(
     `SELECT title FROM topics WHERE category IN (${targets.map(() => "?").join(",")}) ORDER BY id DESC LIMIT 40`
   ).all(...targets) as { title: string }[]).map((row) => row.title);
@@ -235,7 +237,7 @@ export async function runOverhaulSuggest(input: {
     "- <keyword>는 사람들이 네이버에 실제로 치는 검색어. 정리형은 대상·조건·상황까지 넣어 좁힌 3~5어절(예: '스마트스토어 창업' ❌ → '스마트스토어 통신판매업 신고 면제' ⭕, '청약 가점' ❌ → '세대분리 청약 가점 부양가족' ⭕), 이슈형은 사건·인물·작품 이름에 쟁점을 붙인 3~5어절. 아래 '연관 검색어'·'블로그 유입 상위 검색어'·'최신 기사 제목'에서 출발한다.",
     "- '연관 검색어'가 주어진 카테고리는 거기에 있는 말을 먼저 쓴다(띄어쓰기만 자연스럽게). 월 검색량이 있고 경쟁 글이 적으며 최근 느는(▲) 검색어를 우선하고, 그대로 쓰기 넓으면 조건 한 어절만 더한다. 이유에 고른 숫자를 적는다.",
     "- 우리 블로그는 경쟁 글이 많은 넓은 검색어로는 검색 결과에 나오지 않는다(실측). 같은 소재라도 다른 블로그가 아직 덜 다룬 좁은 질문·새로 바뀐 조건·특정 기종이나 대상을 고른다. 아무도 치지 않을 문장을 억지로 만들지는 않는다.",
-    "- 아래 '이미 쓴 검색어'(이 블로그·같은 운영자의 다른 블로그)와 같은 검색어는 다시 내지 않는다 — 같은 소재라면 다른 각도의 다른 검색어로.",
+    "- 아래 '이미 쓴 검색어'(이 블로그·같은 운영자의 다른 블로그)와 같은 검색어(어미·낱말 순서만 바꾼 것 포함)는 다시 내지 않는다 — 같은 소재라면 다른 각도의 다른 검색어로.",
     "- 이슈형 카테고리(정치·정책 등)는 최근 24~48시간 안에 나온 구체적인 사건·회차·인물 소식만. 확인 안 된 루머·사생활·피해자 신상은 고르지 않는다.",
     "- 정리형 카테고리(지원금·재테크·IT·자기계발·건강·생활)는 지금 시기에 찾는 정리 주제(신청 기간·금리 비교·사용법·시험 일정·제철·계절 증상).",
     "- 건강·생활은 독자가 집에서 막힌 구체적인 질문 하나를 고른다(예: '김치 곰팡이 먹어도 되나', '건강검진 확인서 발급'). 우울·상실·사망 소재, 병원·브랜드 이름, 처방약 가격은 고르지 않는다.",
@@ -262,7 +264,7 @@ export async function runOverhaulSuggest(input: {
     ...recentTitles.slice(0, 40).map((title) => `- ${title}`),
     "",
     "## 이미 쓴 검색어(다시 내지 않기)",
-    usedKeywords.slice(0, 200).join(", ") || "(없음)",
+    promptKeywords.join(", ") || "(없음)",
     ...(input.avoidKeywords?.length ? ["", "## 피할 키워드(앞 회차 탈락)", input.avoidKeywords.join(", ")] : []),
   ].join("\n");
 
